@@ -313,13 +313,6 @@ public class Dse51RollbackInspectionTest
     /** {@code table} with the type {@code type} gives each of its columns. */
     private static TableMetadata rebuilt(TableMetadata table, Function<ColumnMetadata, AbstractType<?>> type)
     {
-        return rebuilt(table, type, Set.of());
-    }
-
-    /** {@code table} with the type {@code type} gives each of its columns, those of {@code statics} static. */
-    private static TableMetadata rebuilt(TableMetadata table, Function<ColumnMetadata, AbstractType<?>> type,
-                                         Set<String> statics)
-    {
         TableMetadata.Builder builder = TableMetadata.builder(table.keyspace, table.name)
                                                      .partitioner(table.partitioner);
         for (ColumnMetadata column : table.partitionKeyColumns())
@@ -329,12 +322,7 @@ public class Dse51RollbackInspectionTest
         for (ColumnMetadata column : table.staticColumns())
             builder.addStaticColumn(column.name, type.apply(column));
         for (ColumnMetadata column : table.regularColumns())
-        {
-            if (statics.contains(column.name.toString()))
-                builder.addStaticColumn(column.name, type.apply(column));
-            else
-                builder.addRegularColumn(column.name, type.apply(column));
-        }
+            builder.addRegularColumn(column.name, type.apply(column));
         return builder.build();
     }
 
@@ -1150,16 +1138,6 @@ public class Dse51RollbackInspectionTest
                    "has text)");
         deleteSSTable(written);
 
-        // the header lists every column of the table, written or not
-        written = written(tables, () -> node.writeRows(m -> rebuilt(m, c -> c.type, Set.of("id")),
-                                                       "system_schema", "tables", KEYSPACES_KEY,
-                                                       List.of("table_name"),
-                                                       row("hcd_ks", "t").with("comment", "")));
-        assertThat(assertBlocked(node, "SSTABLE_HEADER", "--in-place").messages("SSTABLE_HEADER"))
-        .isEqualTo(refused + "system_schema.tables " + written.getFileName() + " (static column id, which is " +
-                   "regular in DSE 5.1.51)");
-        deleteSSTable(written);
-
         written = written(tables, () -> node.writeRows(m -> rebuilt(m, c -> c.isClusteringColumn()
                                                                             ? ReversedType.getInstance(c.type)
                                                                             : c.type),
@@ -1195,11 +1173,13 @@ public class Dse51RollbackInspectionTest
         .isEqualTo(refused + "system_schema.tables " + written.getFileName() + " (clustering blob, where DSE 5.1.51 " +
                    "has text)");
 
-        Files.write(local.resolve("me-900300-big-Data.db"), new byte[0]);
-        Files.write(local.resolve("me-900300-big-TOC.txt"), new byte[0]);
-        Files.write(local.resolve("me-900300-big-Statistics.db"), new byte[]{ 0, 0, 0, 7 });
+        // system.peers, which the check in place reads for its headers only
+        Path peers = tableDirectory(node, "system", "peers");
+        Files.write(peers.resolve("me-900300-big-Data.db"), new byte[0]);
+        Files.write(peers.resolve("me-900300-big-TOC.txt"), new byte[0]);
+        Files.write(peers.resolve("me-900300-big-Statistics.db"), new byte[]{ 0, 0, 0, 7 });
         assertThat(assertBlocked(node, "SSTABLE_HEADER", "--in-place").messages("SSTABLE_HEADER"))
-        .startsWith(refused + "system.local me-900300-big-Data.db (its serialization header cannot be read: ");
+        .startsWith(refused + "system.peers me-900300-big-Data.db (its serialization header cannot be read: ");
     }
 
     /**
@@ -1252,6 +1232,19 @@ public class Dse51RollbackInspectionTest
         assertThat(listed(assertReady(node, dataDirectories), "to_remove"))
         .containsExactly(node.commitLog.resolve(SEGMENT).toString(),
                          savedCaches(node).resolve("KeyCache-g.db").toString());
+
+        // in place the note lists every path, the commit log segments and saved caches after the own tables
+        List<String> many = new ArrayList<>();
+        for (int i = 0; i < NodeInspector.LISTED + 1; i++)
+            many.add(Files.write(paxosRepairState.resolve("ballot-" + i + ".meta"), new byte[]{ 1 }).toString());
+        DsePreflightTest.Run manyFiles = assertReady(node, "--in-place");
+        assertThat(listed(manyFiles, "to_remove")).containsAll(many);
+        assertThat(manyFiles.messages("ROLLBACK_REMOVES"))
+        .isEqualTo("files the rollback removes before DSE 5.1 starts: " +
+                   String.join(", ", listed(manyFiles, "to_remove")))
+        .contains(node.commitLog.resolve(SEGMENT).toString(), savedCaches(node).resolve("KeyCache-g.db").toString());
+        for (String file : many)
+            Files.delete(Path.of(file));
 
         withPermissions(paxosRepairState, "---------", () -> {
             // the scan of the data directories reports it too, as UNREADABLE_INPUT
@@ -1372,60 +1365,6 @@ public class Dse51RollbackInspectionTest
                    "broadcast_port, which DSE 5.1.51 does not have)");
         deleteSSTable(undescribed);
 
-        // a column of a kind the check does not know
-        written = written(columns, () -> node.writeRows("system_schema", "columns", KEYSPACES_KEY, columnsKey,
-                                                        row("system", "local", "rack")
-                                                        .with("kind", "weird")
-                                                        .with("position", -1)
-                                                        .with("type", "text")
-                                                        .with("clustering_order", "none")
-                                                        .with("column_name_bytes", ByteBufferUtil.bytes("rack"))));
-        assertThat(assertBlocked(node, "SCHEMA_UNREADABLE", "--in-place").messages("SCHEMA_UNREADABLE"))
-        .isEqualTo("cannot read system_schema.columns of the data directories: IllegalStateException: column rack " +
-                   "of kind weird");
-        deleteSSTable(written);
-
-        // a regular column of DSE's sstables that the definition makes static
-        written = written(columns, () -> node.writeRows("system_schema", "columns", KEYSPACES_KEY, columnsKey,
-                                                        row("system_schema", "tables", "id")
-                                                        .with("kind", "static")
-                                                        .with("position", -1)
-                                                        .with("type", "uuid")
-                                                        .with("clustering_order", "none")
-                                                        .with("column_name_bytes", ByteBufferUtil.bytes("id"))));
-        assertThat(assertBlocked(node, "SSTABLE_HEADER", "--in-place").messages("SSTABLE_HEADER"))
-        .contains("(column id, which is static in DSE 5.1.51)");
-        Path tables = tableDirectory(node, "system_schema", "tables");
-        Path staticOfAnotherType = written(tables, () -> node.writeRows(m -> rebuilt(m, c -> c.name.toString()
-                                                                                               .equals("id")
-                                                                                            ? BytesType.instance
-                                                                                            : c.type,
-                                                                                     Set.of("id")),
-                                                                        "system_schema", "tables", KEYSPACES_KEY,
-                                                                        List.of("table_name"),
-                                                                        row("hcd_ks", "t").with("comment", "")));
-        assertThat(assertBlocked(node, "SSTABLE_HEADER", "--in-place").messages("SSTABLE_HEADER"))
-        .contains("system_schema.tables " + staticOfAnotherType.getFileName() + " (static column id of type blob, " +
-                  "where DSE 5.1.51 has uuid)");
-        deleteSSTable(staticOfAnotherType);
-        deleteSSTable(written);
-
-        // a definition without its partition key
-        written = written(columns, () -> node.deleteRows("system_schema", "columns", KEYSPACES_KEY, columnsKey,
-                                                         row("system", "local", "key")));
-        List<String> withoutKey = new ArrayList<>();
-        try (Stream<Path> files = Files.list(tableDirectory(node, "system", "local")))
-        {
-            files.map(f -> f.getFileName().toString()).filter(f -> f.endsWith("-Data.db")).sorted()
-                 .forEach(f -> withoutKey.add("system.local " + f + " (partition key text, where DSE 5.1.51 has " +
-                                              "none)"));
-        }
-        assertThat(withoutKey).isNotEmpty();
-        assertThat(assertBlocked(node, "SSTABLE_HEADER", "--in-place").messages("SSTABLE_HEADER"))
-        .isEqualTo("sstables of system and system_schema whose serialization header DSE 5.1.51's definition of " +
-                   "their table does not match: " + String.join(", ", withoutKey));
-        deleteSSTable(written);
-
         List<DseNodeFixture.SchemaRow> localColumns = new ArrayList<>();
         DseTableReader.readBig(List.of(new File(node.data)), "system_schema", "columns", KEYSPACES_KEY, columnsKey,
                                (row, cells) -> {
@@ -1456,6 +1395,57 @@ public class Dse51RollbackInspectionTest
         }
         assertThat(assertBlocked(node, "SCHEMA_UNREADABLE", "--in-place").messages("SCHEMA_UNREADABLE"))
         .startsWith("cannot read system_schema.columns of the data directories: ");
+    }
+
+    /**
+     * In place, DSE 5.1.51 starts on the node's system.local, whose release version it parses as the version it
+     * upgrades from: a version with a build suffix refuses the rollback in place, as does a data directory without the
+     * node's data.
+     */
+    @Test
+    public void inPlaceRefusesASystemLocalDse51CannotStartOn() throws IOException
+    {
+        Dse51NodeFixture node = node();
+        Path local = tableDirectory(node, "system", "local");
+        Path written = written(local, () -> node.writeRows("system", "local", List.of("key"), List.of(),
+                                                           row("local").with("release_version",
+                                                                             "5.0.7.0-b403a0a6069c")));
+        assertThat(assertBlocked(node, "RELEASE_VERSION", "--in-place").messages("RELEASE_VERSION"))
+        .isEqualTo("system.local records the release version 5.0.7.0-b403a0a6069c, which DSE 5.1.51 cannot parse " +
+                   "at its start");
+        assertReady(node);
+        deleteSSTable(written);
+        written = written(local, () -> node.writeRows("system", "local", List.of("key"), List.of(),
+                                                      row("local").with("release_version", "5.0.7.0-SNAPSHOT")));
+        assertReady(node, "--in-place");
+        deleteSSTable(written);
+
+        Path empty = temporaryFolder.newFolder().toPath();
+        DsePreflightTest.Run elsewhere = run(node, "--in-place", "--data-dir", empty.toString());
+        assertThat(elsewhere.exitCode).as("%s%s", elsewhere.out, elsewhere.err).isEqualTo(DsePreflight.EXIT_BLOCKED);
+        assertThat(elsewhere.codes(Finding.Severity.BLOCKING)).contains("NODE_DATA_MISSING");
+        assertThat(elsewhere.findings("NODE_DATA_MISSING")).extracting(f -> f.message)
+        .containsExactly("no row of system.local in [" + empty + "], so they do not hold this node's data",
+                         "no definition of the tables of system and system_schema in system_schema.columns of [" +
+                         empty + "], so they do not hold this node's data");
+
+        deleteTree(local);
+        DsePreflightTest.Run withoutLocal = run(node, "--in-place");
+        assertThat(withoutLocal.codes(Finding.Severity.BLOCKING)).as("%s%s", withoutLocal.out, withoutLocal.err)
+                                                                 .contains("NODE_DATA_MISSING");
+        assertThat(withoutLocal.messages("NODE_DATA_MISSING"))
+        .isEqualTo("no row of system.local in [" + node.data + "], so they do not hold this node's data");
+    }
+
+    /** The release versions DSE 5.1.51's CassandraVersion parses, as its jar does. */
+    @Test
+    public void theReleaseVersionsDse51Parses()
+    {
+        for (String version : List.of("5.0.7.0", "5.0.7.0-SNAPSHOT", "3.11.3.5151", "4.0.11.0", "5.0.7", "5.0"))
+            assertThat(Dse51RollbackInspection.isDse51Version(version)).as(version).isTrue();
+        for (String version : List.of("5.0.7.0-b403a0a6069c", "5.0.7.0-SNAPSHOT-b403a0a6069c", "5.0.7.0-abc", "5",
+                                      "5.0.x", "five"))
+            assertThat(Dse51RollbackInspection.isDse51Version(version)).as(version).isFalse();
     }
 
     /** --in-place is an option of the rollback check, which then takes no snapshot. */

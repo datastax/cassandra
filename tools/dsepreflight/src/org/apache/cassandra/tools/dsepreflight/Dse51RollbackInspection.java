@@ -50,6 +50,7 @@ import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.CompositeType;
 import org.apache.cassandra.db.marshal.ReversedType;
 import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.io.FSError;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.format.StatsComponent;
@@ -119,6 +120,10 @@ final class Dse51RollbackInspection
     private static final String SNAPSHOT_PREFIX = PaxosRollback.SNAPSHOT_PREFIX;
     /** After the type of a clustering column in descending order. */
     private static final String DESC = " DESC";
+    /** DSE 5.1.51's {@code CassandraVersion.pattern}, and its pattern of an identifier */
+    private static final Pattern DSE_51_VERSION = Pattern.compile("(\\d+)\\.(\\d+)(?:\\.(\\w+))?(\\-[.\\w]+)?" +
+                                                                  "([.+][.\\w]+)?");
+    private static final Pattern WORD = Pattern.compile("\\w+");
     private static final Pattern TRANSACTION_LOG = Pattern.compile(".*_txn_.*\\.log");
     /** An SAI component: {@code SAI+} in its name, or {@code SAI_} for version aa. */
     private static final Pattern SAI_COMPONENT = Pattern.compile(".*-SAI[+_][^-]*");
@@ -181,8 +186,10 @@ final class Dse51RollbackInspection
         guarded("the data directories", this::checkDataDirectories);
         if (inPlace)
         {
+            guarded("system.local", this::checkLocalRow);
             guarded("the sstables of system and system_schema", this::checkLocalSystemTables);
             guarded("system_schema.indexes", this::checkIndexes);
+            guarded("system.paxos", this::checkPaxosTtl);
             guarded("this software's own tables of system and system_schema", this::listOwnTables);
         }
         guarded("system.batches", this::checkBatches);
@@ -194,9 +201,10 @@ final class Dse51RollbackInspection
         guarded("the metadata directory", this::checkMetadataDirectory);
         report.inputs.put("to_remove", toRemove);
         report.inputs.put("kept", kept);
+        // in place the list is the procedure: every path, not cut
         if (!toRemove.isEmpty())
             findings.add(info("ROLLBACK_REMOVES", "files the rollback removes before DSE 5.1 starts: " +
-                                                  list(toRemove)));
+                                                  (inPlace ? String.join(", ", toRemove) : list(toRemove))));
         if (!kept.isEmpty())
             findings.add(info("ROLLBACK_KEEPS", "kept by the rollback: " + list(kept)));
         findings.sort(Comparator.comparing(f -> f.severity));
@@ -320,6 +328,70 @@ final class Dse51RollbackInspection
     // ---- the sstables of system and system_schema, in place ----
 
     /**
+     * In place, DSE 5.1.51 starts on this {@code system.local}: it must be there (else the data directories are not
+     * this node's), and its {@code release_version}, which DSE 5.1.51 parses at its start as the version it upgrades
+     * from, must be one DSE 5.1.51 parses. The restore of the snapshot replaces {@code system.local}.
+     */
+    private void checkLocalRow()
+    {
+        List<NodesEntry> rows;
+        try
+        {
+            rows = NodesEntry.readSystemTable(layout.dataDirectories, null, false);
+        }
+        catch (IOException | RuntimeException e)
+        {
+            findings.add(blocking("UNREADABLE_INPUT", "cannot read system.local of the data directories: " +
+                                                      rootCause(e)));
+            return;
+        }
+        if (rows.isEmpty())
+        {
+            findings.add(blocking("NODE_DATA_MISSING", "no row of system.local in " + layout.dataDirectories +
+                                                       ", so they do not hold this node's data"));
+            return;
+        }
+        String release = rows.get(0).releaseVersion;
+        if (release != null && !isDse51Version(release))
+            findings.add(blocking("RELEASE_VERSION", "system.local records the release version " + release +
+                                                     ", which DSE 5.1.51 cannot parse at its start"));
+    }
+
+    /**
+     * Whether DSE 5.1.51's {@code CassandraVersion} parses {@code version}: without a {@code -SNAPSHOT}, major, minor
+     * and an optional word patch, an optional {@code -} pre-release and an optional {@code .} or {@code +} build,
+     * each a dot-separated list of words (a build suffix such as {@code -<sha>} after a fourth number is neither).
+     */
+    @VisibleForTesting
+    static boolean isDse51Version(String version)
+    {
+        Matcher matcher = DSE_51_VERSION.matcher(version.replaceFirst("-SNAPSHOT", ""));
+        if (!matcher.matches())
+            return false;
+        try
+        {
+            Integer.parseInt(matcher.group(1));
+            Integer.parseInt(matcher.group(2));
+            if (matcher.group(3) != null)
+                Integer.parseInt(matcher.group(3));
+        }
+        catch (NumberFormatException e)
+        {
+            return false;
+        }
+        for (int group = 4; group <= 5; group++)
+        {
+            String identifiers = matcher.group(group);
+            if (identifiers == null || identifiers.isEmpty())
+                continue;
+            for (String identifier : identifiers.substring(1).split("\\."))
+                if (!identifier.isEmpty() && !WORD.matcher(identifier).matches())
+                    return false;
+        }
+        return true;
+    }
+
+    /**
      * A table as the rows of {@code system_schema.columns} define it: CQL types, the key ones by position, a
      * clustering column in descending order followed by {@code DESC}.
      */
@@ -327,28 +399,17 @@ final class Dse51RollbackInspection
     {
         final Map<Integer, String> partitionKey = new TreeMap<>();
         final Map<Integer, String> clustering = new TreeMap<>();
-        final Map<String, String> statics = new HashMap<>();
-        final Map<String, String> regulars = new HashMap<>();
+        /** the other columns: neither DSE 5.1.51 nor this software defines a static column in these keyspaces */
+        final Map<String, String> columns = new HashMap<>();
 
         void add(String column, String kind, int position, String type, String clusteringOrder)
         {
-            switch (kind)
-            {
-                case "partition_key":
-                    partitionKey.put(position, type);
-                    break;
-                case "clustering":
-                    clustering.put(position, "desc".equals(clusteringOrder) ? type + DESC : type);
-                    break;
-                case "static":
-                    statics.put(column, type);
-                    break;
-                case "regular":
-                    regulars.put(column, type);
-                    break;
-                default:
-                    throw new IllegalStateException("column " + column + " of kind " + kind);
-            }
+            if ("partition_key".equals(kind))
+                partitionKey.put(position, type);
+            else if ("clustering".equals(kind))
+                clustering.put(position, "desc".equals(clusteringOrder) ? type + DESC : type);
+            else
+                columns.put(column, type);
         }
     }
 
@@ -386,6 +447,13 @@ final class Dse51RollbackInspection
         {
             findings.add(blocking("SCHEMA_UNREADABLE", "cannot read system_schema.columns of the data directories: " +
                                                        rootCause(e)));
+            return;
+        }
+        if (definitions.isEmpty())
+        {
+            findings.add(blocking("NODE_DATA_MISSING", "no definition of the tables of system and system_schema in " +
+                                                       "system_schema.columns of " + layout.dataDirectories +
+                                                       ", so they do not hold this node's data"));
             return;
         }
         List<String> foreign = new ArrayList<>();
@@ -444,6 +512,41 @@ final class Dse51RollbackInspection
         if (!sai.isEmpty())
             findings.add(blocking("SAI_INDEXES", "SAI indexes in system_schema.indexes, whose class DSE 5.1.51 does " +
                                                  "not have: " + list(sai)));
+    }
+
+    /**
+     * In place, DSE 5.1.51 keeps the rows of {@code system.paxos} as the node left them and purges them only by their
+     * TTL: a cell written without one ({@code paxos_state_purging} other than {@code legacy}) stays for good, and an
+     * accepted proposal of a failed round could be completed on the next lightweight transaction on its key. The
+     * restore of the snapshot replaces {@code system.paxos}.
+     */
+    private void checkPaxosTtl()
+    {
+        long now = FBUtilities.nowInSeconds();
+        long[] rows = { 0 };
+        try
+        {
+            DseTableReader.readBig(layout.dataDirectories, SchemaConstants.SYSTEM_KEYSPACE_NAME, SystemKeyspace.PAXOS,
+                                   List.of("row_key"), List.of("cf_id"), (row, cells) -> {
+                for (Cell<?> cell : cells.cells())
+                {
+                    if (cell.isLive(now) && !cell.isExpiring())
+                    {
+                        rows[0]++;
+                        return;
+                    }
+                }
+            });
+        }
+        catch (IOException | RuntimeException e)
+        {
+            findings.add(blocking("PAXOS_UNREADABLE", "cannot read system.paxos of the data directories: " +
+                                                      rootCause(e)));
+            return;
+        }
+        if (rows[0] > 0)
+            findings.add(blocking("PAXOS_WITHOUT_TTL", "rows of system.paxos with cells written without a TTL, which " +
+                                                       "DSE 5.1.51 never purges: " + rows[0]));
     }
 
     /** Whether an index class names SAI: its class, by its full or simple name, or its alias. */
@@ -522,23 +625,19 @@ final class Dse51RollbackInspection
         String keyTypes = cql(keyComponents);
         String definedKey = String.join(", ", definition.partitionKey.values());
         if (!keyTypes.equals(definedKey))
-            return "partition key " + keyTypes + ", where DSE 5.1.51 has " + (definedKey.isEmpty() ? "none"
-                                                                                                  : definedKey);
+            return "partition key " + keyTypes + ", where DSE 5.1.51 has " + definedKey;
         String clusteringTypes = cql(header.getClusteringTypes());
         String definedClustering = String.join(", ", definition.clustering.values());
         if (!clusteringTypes.equals(definedClustering))
             return "clustering " + (clusteringTypes.isEmpty() ? "none" : clusteringTypes) + ", where DSE 5.1.51 has " +
                    (definedClustering.isEmpty() ? "none" : definedClustering);
-        String mismatch = mismatch("static column ", header.getStaticColumns(), definition.statics,
-                                   definition.regulars, "regular");
-        return mismatch != null ? mismatch : mismatch("column ", header.getRegularColumns(), definition.regulars,
-                                                      definition.statics, "static");
+        String mismatch = mismatch(header.getStaticColumns(), definition.columns);
+        return mismatch != null ? mismatch : mismatch(header.getRegularColumns(), definition.columns);
     }
 
-    /** What of {@code columns} {@code defined} does not have; {@code other} are the columns of the other kind. */
+    /** The first of {@code columns} {@code defined} does not have, or has with another type; null when none. */
     @Nullable
-    private static String mismatch(String kind, Map<ByteBuffer, AbstractType<?>> columns, Map<String, String> defined,
-                                   Map<String, String> other, String otherKind)
+    private static String mismatch(Map<ByteBuffer, AbstractType<?>> columns, Map<String, String> defined)
     {
         for (Map.Entry<ByteBuffer, AbstractType<?>> column : columns.entrySet())
         {
@@ -546,10 +645,9 @@ final class Dse51RollbackInspection
             String type = column.getValue().asCQL3Type().toString();
             String definedType = defined.get(name);
             if (definedType == null)
-                return kind + name + (other.containsKey(name) ? ", which is " + otherKind + " in DSE 5.1.51"
-                                                              : ", which DSE 5.1.51 does not have");
+                return "column " + name + ", which DSE 5.1.51 does not have";
             if (!definedType.equals(type))
-                return kind + name + " of type " + type + ", where DSE 5.1.51 has " + definedType;
+                return "column " + name + " of type " + type + ", where DSE 5.1.51 has " + definedType;
         }
         return null;
     }

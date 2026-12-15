@@ -40,6 +40,7 @@ import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.compaction.CompactionManager;
+import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
@@ -48,6 +49,9 @@ import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.SchemaKeyspaceTables;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.DseUpgradeMarker;
+import org.apache.cassandra.service.paxos.Ballot;
+import org.apache.cassandra.service.paxos.Commit;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
@@ -175,6 +179,27 @@ public class Dse51RollbackInPlaceOfAFlushedNodeTest extends DseFlushedSystemTabl
         DsePreflightTest.Run withIndex = DsePreflightTest.run(json, node.rollbackCheckArgs("--in-place"));
         assertThat(withIndex.codes(Finding.Severity.BLOCKING)).as("%s%s", withIndex.out, withIndex.err)
                                                               .containsExactly("PENDING_BATCHES");
+
+        // the writers' Paxos rows carry the TTL of paxos_state_purging legacy; a proposal saved without it, as the
+        // Paxos paths save one under the other settings, is refused
+        ColumnFamilyStore paxos = Keyspace.open(SchemaConstants.SYSTEM_KEYSPACE_NAME)
+                                          .getColumnFamilyStore(SystemKeyspace.PAXOS);
+        Set<SSTableReader> beforePaxos = new HashSet<>(paxos.getLiveSSTables());
+        PartitionUpdate.SimpleBuilder builder = PartitionUpdate.simpleBuilder(currentTableMetadata(), 8)
+                                                               .timestamp(FBUtilities.timestampMicros());
+        builder.row(8).add("v", 8);
+        Ballot ballot = Ballot.atUnixMicrosWithLsb(FBUtilities.timestampMicros(), 0, Ballot.Flag.GLOBAL);
+        SystemKeyspace.savePaxosProposal(new Commit.Proposal(ballot, builder.build()));
+        paxos.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+        for (SSTableReader sstable : paxos.getLiveSSTables())
+            if (!beforePaxos.contains(sstable))
+                copy(sstable, node);
+        DsePreflightTest.Run withoutTtl = DsePreflightTest.run(json, node.rollbackCheckArgs("--in-place"));
+        assertThat(withoutTtl.codes(Finding.Severity.BLOCKING)).as("%s%s", withoutTtl.out, withoutTtl.err)
+                                                               .containsExactlyInAnyOrder("PENDING_BATCHES",
+                                                                                          "PAXOS_WITHOUT_TTL");
+        assertThat(withoutTtl.messages("PAXOS_WITHOUT_TTL"))
+        .isEqualTo("rows of system.paxos with cells written without a TTL, which DSE 5.1.51 never purges: 1");
     }
 
     /** Copies the components of {@code sstable} to the same table of {@code node}, under a generation above DSE's. */
