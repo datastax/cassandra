@@ -429,7 +429,7 @@ public class V5VectorPostingsWriter<T>
                       : Structure.ONE_TO_MANY;
             // override one-to-many to generic if there are too many holes, or if the JVector file format cannot
             // store them
-            if (structure == Structure.ONE_TO_MANY && (tooManyOrdinalMappingHoles(postingsMap.size(), maxRow) || !storesOrdinalGaps(version)))
+            if (structure == Structure.ONE_TO_MANY && cannotMapOneToMany(postingsMap.size(), maxRow, version))
                 structure = Structure.ZERO_OR_ONE_TO_MANY;
             logger.debug("Remapped postings include {} unique vectors and {} 'extra' rows sharing them. Structure is {}",
                          ordinalMap.size(), extraPostings.size(), structure);
@@ -440,6 +440,12 @@ public class V5VectorPostingsWriter<T>
             return createGenericRenumberedMapping(ordinalMap::containsKey, maxRow, maxOldOrdinal);
         var ordinalMapper = new BiMapMapper(maxNewOrdinal, ordinalMap);
         return new RemappedPostings(structure, maxNewOrdinal, maxRow, extraPostings, ordinalMapper);
+    }
+
+    /** Whether a one-to-many mapping is ruled out: too many holes, or a file format that cannot store them. */
+    private static boolean cannotMapOneToMany(int totalVectorsIndexed, int maxRow, Version version)
+    {
+        return tooManyOrdinalMappingHoles(totalVectorsIndexed, maxRow) || !storesOrdinalGaps(version);
     }
 
     /**
