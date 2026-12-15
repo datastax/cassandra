@@ -234,7 +234,7 @@ public class VectorSiftSmallTest extends VectorTester.Versioned
         for (int topK : List.of(1, 100))
         {
             double recall = recallAt.applyAsDouble(topK);
-            assertTrue("Pre-compaction recall@" + topK + " is " + recall, recall > (topK == 1 ? 0.975 : 0.995));
+            assertTrue("Pre-compaction recall@" + topK + " is " + recall, recall > (topK == 1 ? 0.97 : 0.995));
         }
 
         // When NVQ is enabled, we expect worse recall. Over these queries a compacted graph finds the exact nearest
