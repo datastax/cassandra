@@ -33,6 +33,7 @@ public class JVectorVersionUtil
     /** Whether to fuse quantized vectors into the graph when writing indexes, assuming all other conditions are met. */
     public static volatile boolean ENABLE_FUSED = CassandraRelevantProperties.SAI_VECTOR_ENABLE_FUSED.getBoolean();
     public static volatile boolean ENABLE_NVQ = CassandraRelevantProperties.SAI_VECTOR_ENABLE_NVQ.getBoolean();
+    public static volatile boolean FLUSH_ENABLE_NVQ = CassandraRelevantProperties.SAI_VECTOR_FLUSH_ENABLE_NVQ.getBoolean();
     public static final int NUM_SUB_VECTORS = CassandraRelevantProperties.SAI_VECTOR_NVQ_NUM_SUB_VECTORS.getInt();
 
     // the cassandra.sai.vector.reconnect_orphans value last applied to JVector; null until one is
