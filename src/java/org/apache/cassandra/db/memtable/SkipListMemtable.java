@@ -280,12 +280,6 @@ public class SkipListMemtable extends AbstractAllocatorMemtable
     }
 
     @Override
-    public boolean keepsCellValuesInPlace()
-    {
-        return true;
-    }
-
-    @Override
     public UnfilteredRowIterator rowIterator(DecoratedKey key, Slices slices, ColumnFilter selectedColumns, boolean reversed, SSTableReadsListener listener)
     {
         Partition p = getPartition(key);

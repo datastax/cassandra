@@ -17,6 +17,7 @@
  */
 package org.apache.cassandra.db.memtable;
 
+import java.nio.ByteBuffer;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Objects;
@@ -30,6 +31,7 @@ import com.google.common.collect.Iterators;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DataRange;
 import org.apache.cassandra.db.DecoratedKey;
@@ -46,6 +48,7 @@ import org.apache.cassandra.db.partitions.BTreePartitionUpdater;
 import org.apache.cassandra.db.partitions.Partition;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
+import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.EncodingStats;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.dht.AbstractBounds;
@@ -54,6 +57,7 @@ import org.apache.cassandra.dht.IncludingExcludingBounds;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.index.transactions.UpdateTransaction;
 import org.apache.cassandra.io.sstable.SSTableReadsListener;
+import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.TableMetadataRef;
 import org.apache.cassandra.utils.concurrent.OpOrder;
@@ -268,6 +272,15 @@ public class ShardedSkipListMemtable extends AbstractShardedMemtable
             iterator = Iterators.concat(iters);
         }
         return iterator;
+    }
+
+    /** Rows are cloned into this memtable's allocator when written, so cells stay in place. */
+    @Override
+    public ByteBuffer getStoredCellValue(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
+    {
+        AtomicBTreePartition partition = shards[boundaries.getShardForKey(partitionKey)].partitions.get(partitionKey);
+        Cell<?> cell = partition != null ? partition.getStoredCell(clustering, column) : null;
+        return cell != null ? cell.buffer() : null;
     }
 
     public Partition getPartition(DecoratedKey key)

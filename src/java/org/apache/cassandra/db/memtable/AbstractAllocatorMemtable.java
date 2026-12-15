@@ -18,6 +18,7 @@
 
 package org.apache.cassandra.db.memtable;
 
+import java.nio.ByteBuffer;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -29,12 +30,15 @@ import org.apache.cassandra.concurrent.ImmediateExecutor;
 import org.apache.cassandra.concurrent.ScheduledExecutors;
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.ClusteringComparator;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.commitlog.CommitLogPosition;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.index.transactions.UpdateTransaction;
+import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.TableMetadataRef;
 import org.apache.cassandra.utils.Clock;
@@ -218,6 +222,20 @@ public abstract class AbstractAllocatorMemtable extends AbstractMemtableWithComm
     public void performSnapshot(String snapshotName)
     {
         throw new AssertionError("performSnapshot must be implemented if shouldSwitch(SNAPSHOT) can return false.");
+    }
+
+    /**
+     * Every allocator memtable keeps its cells in place ({@link #keepsCellValuesInPlace}), so each must read them; see
+     * {@link Memtable#getStoredCellValue}.
+     */
+    @Override
+    public abstract ByteBuffer getStoredCellValue(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column);
+
+    /** Allocator memtables never reuse memory before they are discarded, so every cell they store stays in place. */
+    @Override
+    public boolean keepsCellValuesInPlace()
+    {
+        return true;
     }
 
     public void switchOut(OpOrder.Barrier writeBarrier, AtomicReference<CommitLogPosition> commitLogUpperBound)

@@ -369,7 +369,21 @@ public class StorageAttachedIndexGroup implements Index.Group, INotificationCons
         }
         else if (notification instanceof MemtableDiscardedNotification)
         {
-            indices.forEach(index -> index.getIndexContext().discardMemtable(((MemtableDiscardedNotification) notification).memtable));
+            // every index stops reading the memtable before its memory is freed, even if another index fails to
+            Memtable memtable = ((MemtableDiscardedNotification) notification).memtable;
+            Throwable failure = null;
+            for (StorageAttachedIndex index : indices)
+            {
+                try
+                {
+                    index.getIndexContext().discardMemtable(memtable);
+                }
+                catch (Throwable t)
+                {
+                    failure = Throwables.merge(failure, t);
+                }
+            }
+            Throwables.maybeFail(failure);
         }
     }
 

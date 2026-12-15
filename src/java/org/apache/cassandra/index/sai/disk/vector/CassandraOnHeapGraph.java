@@ -160,7 +160,6 @@ public class CassandraOnHeapGraph<T> implements Accountable
     private final GraphIndexBuilder builder;
     private final IndexContext context;
     private final Memtable memtable;
-    private final ColumnMetadata column;
     private final VectorType.VectorSerializer serializer;
     private final VectorSimilarityFunction similarityFunction;
     private final ConcurrentMap<VectorFloat<?>, VectorPostings<T>> postingsMap;
@@ -195,11 +194,10 @@ public class CassandraOnHeapGraph<T> implements Accountable
         similarityFunction = indexConfig.getSimilarityFunction();
         this.context = context;
         this.memtable = memtable;
-        this.column = context.getDefinition();
         // With the aint8 setting, a memtable index builds its graph with Affine INT8 codes and reranks with the
-        // full-precision vectors the memtable stores, read in place. Memtables that keep no cells in place, indexes
-        // built for writing (compaction, index builds), versions without V5 postings and the fp setting (the default)
-        // keep the full-precision graph.
+        // full-precision vectors the memtable stores, read in place. Memtables that keep no cells in place (none of
+        // Cassandra's own), indexes built for writing (compaction, index builds), versions without V5 postings and the
+        // fp setting (the default) keep the full-precision graph.
         boolean compressedLive = forSearching && memtable != null && memtable.keepsCellValuesInPlace()
                                  && usesCompressedLiveIndex(context.version());
         memtableVectors = compressedLive ? new MemtableVectorValues(dimension) : null;
@@ -624,6 +622,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
             return;
         PrimaryKey primaryKey = (PrimaryKey) key;
         pendingStoredCells.get().add(() -> {
+            ColumnMetadata column = context.getDefinition();
             Clustering<?> clustering = column.isStatic() ? Clustering.STATIC_CLUSTERING : primaryKey.clustering();
             long released = memtableVectors.attach(vector, memtable.getStoredCellValue(primaryKey.partitionKey(), clustering, column));
             // the incoming copy was charged to the memtable when added; return it now that the stored copy is read

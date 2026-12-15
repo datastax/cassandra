@@ -502,8 +502,8 @@ public class TrieMemtable extends AbstractShardedMemtable
     }
 
 
-    @Override
-    public Cell<?> getCellForKey(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
+    /** The trie's content for a cell: its cell data, or null. */
+    private Object cellContent(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
     {
         TableMetadata metadata = metadata();
         ByteComparable key = v -> ByteSource.concat(
@@ -515,7 +515,13 @@ public class TrieMemtable extends AbstractShardedMemtable
 
         // Only one shard can hold the key; go to it directly to use the fast get of the in-memory trie instead of
         // walking a merge cursor over all shards.
-        Object cell = shards[boundaries.getShardForKey(partitionKey)].data.get(key);
+        return shards[boundaries.getShardForKey(partitionKey)].data.get(key);
+    }
+
+    @Override
+    public Cell<?> getCellForKey(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
+    {
+        Object cell = cellContent(partitionKey, clustering, column);
         if (!(cell instanceof CellData))
             return null;
         return ((CellData<?, ?>) cell).toCell(column, null)
@@ -526,25 +532,15 @@ public class TrieMemtable extends AbstractShardedMemtable
     /**
      * Values too large for the trie's own cells, vectors among them, are stored outside it, in memory this memtable
      * frees only when it is discarded (see {@link CellDataBufferManager}), so they can be read in place until then.
+     * Smaller values move with the trie's cells and are {@link #NOT_IN_PLACE}.
      */
     @Override
     public ByteBuffer getStoredCellValue(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
     {
-        TableMetadata metadata = metadata();
-        ByteComparable key = v -> ByteSource.concat(
-            partitionKey.asComparableBytes(v),
-            metadata.comparator.asByteComparable(clustering).asComparableBytes(v),
-            TrieBackedRow.columnKey(clustering == Clustering.STATIC_CLUSTERING ? metadata.staticColumns()
-                                                                               : metadata.regularColumns(),
-                                    column));
-        Object cell = shards[boundaries.getShardForKey(partitionKey)].data.get(key);
-        return cell instanceof TrieCellData.External ? ((TrieCellData.External) cell).value() : null;
-    }
-
-    @Override
-    public boolean keepsCellValuesInPlace()
-    {
-        return true;
+        Object cell = cellContent(partitionKey, clustering, column);
+        if (cell == null)
+            return null;
+        return cell instanceof TrieCellData.External ? ((TrieCellData.External) cell).value() : NOT_IN_PLACE;
     }
 
     @Override

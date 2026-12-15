@@ -61,7 +61,9 @@ import org.apache.cassandra.index.sai.disk.vector.VectorMemtableIndex;
 import org.apache.cassandra.index.sai.metrics.ColumnQueryMetrics;
 import org.apache.cassandra.inject.Injections;
 import org.apache.cassandra.inject.InvokePointBuilder;
+import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.ObjectSizes;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -276,8 +278,7 @@ public class VectorLiveIndexTest extends VectorTester
 
     /**
      * An AINT8 index reads the memtable's stored vectors once each write completes, cold or not, and keeps no copies of
-     * its own; a full-precision index, which memtables that keep no cells in place (stage 1 trie) get whatever the
-     * setting, keeps one per distinct vector, as today.
+     * its own; a full-precision index keeps one per distinct vector, as today.
      */
     private void assertCopies()
     {
@@ -292,10 +293,10 @@ public class VectorLiveIndexTest extends VectorTester
             assertEquals(liveIndex, index.getRowCount(), index.vectorsHoldingCopies());
     }
 
-    /** Whether this case's memtable indexes are AINT8: the aint8 setting, on a memtable that keeps cells in place. */
+    /** Whether this case's memtable indexes are AINT8: the aint8 setting. */
     private boolean compressed()
     {
-        return !kind.equals("fp") && !memtable.equals("trie_stage1");
+        return !kind.equals("fp");
     }
 
     /** Reading a stored vector after its memtable was discarded fails, instead of reading freed memory. */
@@ -354,6 +355,22 @@ public class VectorLiveIndexTest extends VectorTester
         for (int pk = 0; pk < 50; pk++)
             execute("INSERT INTO %s (pk, v) VALUES (?, ?)", pk, vector(randomVector()));
         assertCopies();
+    }
+
+    /**
+     * A trie memtable keeps values of 15 bytes or less inside the trie, where they move, so a vector that small keeps
+     * its own copy, and searches still find it.
+     */
+    @Test
+    public void testSmallVectorsKeepCopiesOnTrie()
+    {
+        Assume.assumeTrue(compressed());
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, v vector<float, 3>) WITH memtable = 'trie'");
+        createVectorIndex("%s", "v", Map.of("similarity_function", "euclidean"), false);
+        for (int pk = 0; pk < 50; pk++)
+            execute("INSERT INTO %s (pk, v) VALUES (?, ?)", pk, vector(new float[]{ pk, pk + 1, pk + 2 }));
+        assertEquals(50, memtableIndex().vectorsHoldingCopies());
+        assertRows(execute("SELECT pk FROM %s ORDER BY v ANN OF [7, 8, 9] LIMIT 1"), row(7));
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -1182,10 +1199,13 @@ public class VectorLiveIndexTest extends VectorTester
         Assume.assumeTrue(allocationType == Config.MemtableAllocationType.offheap_objects);
         // live indexes that train in the background grow between writes
         Assume.assumeTrue(liveIndex.equals("fp-trie") || liveIndex.equals("aint8-cold-trie"));
-        // a cold AINT8 index gives back each vector's copy once it reads the stored cell, on every memtable that keeps
-        // cells in place
-        for (String type : liveIndex.equals("fp-trie") ? List.of("trie")
-                                                       : List.of("trie", "trie_stage2", "trie_stage3", "skiplist"))
+        // a cold AINT8 index gives back each vector's copy once it reads the stored cell, on every memtable type
+        // sharded memtables don't exist in storage compatibility mode CC4, the default for these tests; test-latest
+        // (mode NONE) runs them too
+        List<String> types = new ArrayList<>(List.of("trie", "trie_stage1", "trie_stage2", "trie_stage3", "skiplist"));
+        if (!StorageCompatibilityMode.current().isBefore(CassandraVersion.CASSANDRA_5_0.major))
+            types.add("skiplist_sharded");
+        for (String type : liveIndex.equals("fp-trie") ? List.of("trie") : types)
             assertWritesChargeIndexHeap(liveIndex + "/" + type, type);
     }
 
@@ -1202,6 +1222,8 @@ public class VectorLiveIndexTest extends VectorTester
 
         for (int pk = 1; pk <= 300; pk++)
             write(pk, 0, randomVector());
+        if (!liveIndex.startsWith("fp"))
+            assertEquals(label + ": vectors keeping their own copy", 0, memtableIndex().vectorsHoldingCopies());
         long insertsCharged = allocator.onHeap().owns() - charged, insertsMeasured = measureIndexHeap(graph) - measured;
         assertTrue(label + ": inserts charged " + insertsCharged + " bytes for " + insertsMeasured + " of index",
                    insertsCharged >= insertsMeasured / 2 && insertsCharged <= insertsMeasured * 3 / 2);
