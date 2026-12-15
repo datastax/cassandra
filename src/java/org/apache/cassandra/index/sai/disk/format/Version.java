@@ -47,6 +47,7 @@ import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 
 import static com.google.common.base.Preconditions.checkArgument;
@@ -382,9 +383,13 @@ public class Version implements Comparable<Version>
         Version DEFAULT_VERSION = Version.parse(CassandraRelevantProperties.SAI_CURRENT_VERSION.getString());
 
         /**
-         * Default version selector that uses the same version for all keyspaces.
+         * Default version selector that uses the same version for all keyspaces. Unless the version
+         * is set explicitly, a node in a storage compatibility mode before 5.0 uses {@link #EC},
+         * which every HCD 1.2 release reads, so the node can still roll back.
          */
-        Selector DEFAULT = keyspace -> DEFAULT_VERSION;
+        Selector DEFAULT = CassandraRelevantProperties.SAI_CURRENT_VERSION.isPresent()
+                           ? keyspace -> DEFAULT_VERSION
+                           : keyspace -> StorageCompatibilityMode.current().isBefore(5) ? EC : DEFAULT_VERSION;
 
         /**
          * @param keyspace the keyspace for which to select a version, assumed to belong to an existing keyspace.
