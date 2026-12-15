@@ -130,7 +130,3 @@ Follow [`TESTING.md`](TESTING.md). In short:
 - Never modify the dependencies in `lib/`.
 - Ask before modifying the CQL grammar (`src/antlr/Cql.g`): changes cascade widely.
 - Never commit secrets, credentials or API keys.
-
-
-
-
