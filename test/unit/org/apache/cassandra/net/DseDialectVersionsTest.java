@@ -47,6 +47,7 @@ import io.netty.buffer.Unpooled;
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures;
@@ -68,9 +69,11 @@ import org.apache.cassandra.nodes.Nodes;
 import org.apache.cassandra.service.DseUpgradeMarker;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.CassandraVersion;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.GOSSIP_DISABLE_THREAD_VALIDATION;
+import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_NET_VERSION_ON_DRAIN_MS;
 import static org.apache.cassandra.net.ConnectionType.LEGACY_MESSAGES;
 import static org.apache.cassandra.net.ConnectionType.URGENT_MESSAGES;
 import static org.apache.cassandra.net.MessagingService.VERSION_40;
@@ -311,7 +314,7 @@ public class DseDialectVersionsTest
             // a node of this software, and a DSE node that left the ring, are not DSE peers
             Gossiper.instance.initializeNodeUnsafe(upgraded, UUID.randomUUID(), VERSION_40, 1);
             versions.set(upgraded, current_version);
-            Gossiper.instance.initializeNodeUnsafe(left, UUID.randomUUID(), 1536, 1);
+            DseFixtures.gossipDse6Node(left, DseVersion.DSE_6_9_26, 1536);
             Gossiper.instance.endpointStateMap.get(left)
                                               .addApplicationState(ApplicationState.STATUS_WITH_PORT,
                                                                    StorageService.instance.valueFactory.left(Collections.singleton(DatabaseDescriptor.getPartitioner().getRandomToken()),
@@ -327,7 +330,7 @@ public class DseDialectVersionsTest
             assertThat(DsePeers.knownDsePeers()).isEmpty();
 
             // a gossiped DSE NET_VERSION
-            Gossiper.instance.initializeNodeUnsafe(gossipingDse, UUID.randomUUID(), 1536, 1);
+            DseFixtures.gossipDse6Node(gossipingDse, DseVersion.DSE_6_9_26, 1536);
             assertThat(DsePeers.knownDsePeers()).containsExactly(gossipingDse);
 
             appender.list.clear();
@@ -342,6 +345,191 @@ public class DseDialectVersionsTest
             Gossiper.instance.unsafeAnnulEndpoint(gossipingDse);
             versions.reset(upgraded);
             versions.reset(dsePeer);
+        }
+    }
+
+    /**
+     * Only a missing release or a DSE 6 one (4.0.0.build) lets a DSE NET_VERSION count: not this software's, HCD 1.2's,
+     * a three-part 4.0.0 or one that does not parse.
+     */
+    @Test
+    public void onlyADse6ReleaseOrNoneLetsADseNetVersionCount()
+    {
+        for (String release : new String[]{ null, DseVersion.DSE_6_8_65.releaseVersion, DSE_RELEASE, "4.0.0.603" })
+            assertThat(DsePeers.gossipedDseVersion(stateWith("1536", release))).as(release).isEqualTo(1536);
+        for (String release : new String[]{ FBUtilities.getReleaseVersionString(), "4.0.11.0", "4.0.0", "5.0.7",
+                                            FBUtilities.UNKNOWN_RELEASE_VERSION, "" })
+            assertThat(DsePeers.gossipedDseVersion(stateWith("1536", release))).as(release).isEqualTo(-1);
+    }
+
+    private static EndpointState stateWith(String netVersion, String release)
+    {
+        Map<ApplicationState, VersionedValue> states = new EnumMap<>(ApplicationState.class);
+        states.put(ApplicationState.NET_VERSION, VersionedValue.unsafeMakeVersionedValue(netVersion, 1));
+        if (release != null)
+            states.put(ApplicationState.RELEASE_VERSION, VersionedValue.unsafeMakeVersionedValue(release, 1));
+        return new EndpointState(new HeartBeatState(1, 1), states);
+    }
+
+    private static int selfNetVersion()
+    {
+        InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
+        return DsePeers.gossipedNetVersion(Gossiper.instance.getEndpointStateForEndpoint(self));
+    }
+
+    private static void publishOwnNetVersion()
+    {
+        Gossiper.instance.addLocalApplicationState(ApplicationState.NET_VERSION,
+                                                   StorageService.instance.valueFactory.networkVersion());
+    }
+
+    private static void addStatus(InetAddressAndPort endpoint, VersionedValue status)
+    {
+        Gossiper.instance.endpointStateMap.get(endpoint).addApplicationState(ApplicationState.STATUS_WITH_PORT, status);
+    }
+
+    /**
+     * Before a drain announces the shutdown, a node in the DSE 6 mode gossips the lowest DSE NET_VERSION of its live
+     * DSE peers instead of 12, so that a DSE peer, which keeps that version while the node is down, does not dial the
+     * node at a pre-4.0 version if it comes back rolled back to DSE. DSE nodes that left the ring, were removed or are
+     * down do not count, nor does a node of this software gossiping a DSE version (as it does while it drains), nor
+     * this node; nothing in DSE_5_1, NONE, or without a live DSE peer; the wait comes from its property.
+     */
+    @Test
+    public void aDrainingNodeGossipsTheLowestDseVersionOfItsDsePeers() throws Exception
+    {
+        InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
+        InetAddressAndPort dse69 = InetAddressAndPort.getByName("127.0.0.240:7000");
+        InetAddressAndPort dse68 = InetAddressAndPort.getByName("127.0.0.241:7000");
+        InetAddressAndPort upgraded = InetAddressAndPort.getByName("127.0.0.242:7000");
+        InetAddressAndPort left = InetAddressAndPort.getByName("127.0.0.243:7000");
+        InetAddressAndPort down = InetAddressAndPort.getByName("127.0.0.244:7000");
+        InetAddressAndPort removed = InetAddressAndPort.getByName("127.0.0.245:7000");
+        InetAddressAndPort upgradedDraining = InetAddressAndPort.getByName("127.0.0.246:7000");
+        boolean hadLocalState = Gossiper.instance.getEndpointStateForEndpoint(self) != null;
+        Gossiper.instance.maybeInitializeLocalState(1);
+        publishOwnNetVersion();
+        try
+        {
+            Gossiper.instance.initializeNodeUnsafe(upgraded, UUID.randomUUID(), VERSION_40, 1);
+            DseFixtures.gossipDse6Node(dse69, DseVersion.DSE_6_9_26, 1536);
+
+            none();
+            assertThat(DsePeers.gossipDseVersionBeforeShutdown(1)).isEqualTo(-1);
+            assertThat(selfNetVersion()).isEqualTo(current_version);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+            assertThat(DsePeers.gossipDseVersionBeforeShutdown(1)).isEqualTo(-1);
+            assertThat(DsePeers.refusingPre40Handshakes()).isFalse();
+
+            dse6();
+            publishOwnNetVersion();
+            assertThat(DsePeers.gossipDseVersionBeforeShutdown(0)).isEqualTo(-1);
+            DseFixtures.gossipDse6Node(dse68, DseVersion.DSE_6_8_65, 1024);
+            // a DSE node that left the ring does not count, nor one that was removed
+            DseFixtures.gossipDse6Node(left, DseVersion.DSE_6_8_65, 768);
+            Token token = DatabaseDescriptor.getPartitioner().getRandomToken();
+            addStatus(left, StorageService.instance.valueFactory.left(Collections.singleton(token), Long.MAX_VALUE));
+            DseFixtures.gossipDse6Node(removed, DseVersion.DSE_6_8_65, 768);
+            addStatus(removed, StorageService.instance.valueFactory.removedNonlocal(UUID.randomUUID(), Long.MAX_VALUE));
+            // nor does a DSE node that is down
+            DseFixtures.gossipDse6Node(down, DseVersion.DSE_6_8_65, 512);
+            Gossiper.instance.endpointStateMap.get(down).markDead();
+            // nor a node of this software that drains at the same time
+            Gossiper.instance.initializeNodeUnsafe(upgradedDraining, UUID.randomUUID(), 768, 1);
+            assertThat(DsePeers.lowestGossipedDseVersion()).isEqualTo(1024);
+            assertThat(DsePeers.knownDsePeers()).doesNotContain(upgradedDraining);
+
+            assertThat(selfNetVersion()).isEqualTo(DseCompat.NET_VERSION_PUBLISHED);
+            assertThat(DsePeers.refusingPre40Handshakes()).isFalse();
+            assertThat(DsePeers.gossipDseVersionBeforeShutdown(1)).isEqualTo(1024);
+            assertThat(selfNetVersion()).isEqualTo(1024);
+            assertThat(DsePeers.refusingPre40Handshakes()).isTrue();
+            // this node, which now gossips 1024 itself, is not one of its DSE peers (its address, and its release)
+            assertThat(DsePeers.lowestGossipedDseVersion()).isEqualTo(1024);
+            DsePeers.unsafeSetRefusingPre40Handshakes(false);
+
+            // the wait comes from the property; a malformed one is logged, and the drain goes on
+            publishOwnNetVersion();
+            try (WithProperties properties = drainWait("1"))
+            {
+                assertThat(DsePeers.gossipDseVersionBeforeShutdown()).isEqualTo(1024);
+            }
+            DsePeers.unsafeSetRefusingPre40Handshakes(false);
+            publishOwnNetVersion();
+            try (WithProperties properties = drainWait("0"))
+            {
+                assertThat(DsePeers.gossipDseVersionBeforeShutdown()).isEqualTo(-1);
+            }
+            try (WithProperties properties = drainWait("five"))
+            {
+                assertThat(DsePeers.gossipDseVersionBeforeShutdown()).isEqualTo(-1);
+                none();
+                assertThat(DsePeers.gossipDseVersionBeforeShutdown()).isEqualTo(-1);
+                dse6();
+            }
+            assertThat(selfNetVersion()).isEqualTo(DseCompat.NET_VERSION_PUBLISHED);
+            assertThat(DsePeers.refusingPre40Handshakes()).isFalse();
+
+            // without live DSE peers, the published 12 stays
+            Gossiper.instance.unsafeAnnulEndpoint(dse69);
+            Gossiper.instance.unsafeAnnulEndpoint(dse68);
+            assertThat(DsePeers.gossipDseVersionBeforeShutdown(1)).isEqualTo(-1);
+            assertThat(selfNetVersion()).isEqualTo(DseCompat.NET_VERSION_PUBLISHED);
+            assertThat(DsePeers.refusingPre40Handshakes()).isFalse();
+        }
+        finally
+        {
+            for (InetAddressAndPort endpoint : new InetAddressAndPort[]{ dse69, dse68, upgraded, left, down, removed,
+                                                                         upgradedDraining })
+                Gossiper.instance.unsafeAnnulEndpoint(endpoint);
+            DsePeers.unsafeSetRefusingPre40Handshakes(false);
+            none();
+            if (hadLocalState)
+                publishOwnNetVersion();
+            else
+                Gossiper.instance.unsafeAnnulEndpoint(self);
+        }
+    }
+
+    private static WithProperties drainWait(String millis)
+    {
+        return new WithProperties().set(STORAGE_COMPATIBILITY_MODE_DSE_NET_VERSION_ON_DRAIN_MS, millis);
+    }
+
+    /**
+     * A DSE NET_VERSION gossiped by a node of this software, as it does while it drains, is not recorded, and a
+     * pre-4.0 handshake with it does not lower its version: it stays the one a 4.0-style handshake negotiated. The
+     * same value from a DSE 6 node is recorded at the dialect.
+     */
+    @Test
+    public void aDseNetVersionGossipedByANodeOfThisSoftwareIsNotRecorded() throws Exception
+    {
+        EndpointMessagingVersions versions = MessagingService.instance().versions;
+        InetAddressAndPort upgraded = InetAddressAndPort.getByName("127.0.0.247:7000");
+        InetAddressAndPort dse = InetAddressAndPort.getByName("127.0.0.248:7000");
+        dse6();
+        try
+        {
+            Gossiper.instance.initializeNodeUnsafe(upgraded, UUID.randomUUID(), VERSION_40, 1);
+            versions.set(upgraded, current_version);
+            DseDialectVersions.recordGossipedNetVersion(upgraded, "1536");
+            assertThat(versions.getRawIfKnown(upgraded)).isEqualTo(current_version);
+            // nor does a pre-4.0 handshake it began before it drained lower its version once it gossips 1536
+            Gossiper.instance.injectApplicationState(upgraded, ApplicationState.NET_VERSION,
+                                                     StorageService.instance.valueFactory.networkVersion(1536));
+            DseDialectVersions.recordHandshakeVersion(upgraded, DSE_DIALECT, DSE_DIALECT, URGENT_MESSAGES);
+            assertThat(versions.getRawIfKnown(upgraded)).isEqualTo(current_version);
+
+            DseFixtures.gossipDse6Node(dse, DseVersion.DSE_6_9_26, 1536);
+            DseDialectVersions.recordGossipedNetVersion(dse, "1536");
+            assertThat(versions.getRawIfKnown(dse)).isEqualTo(DSE_DIALECT);
+        }
+        finally
+        {
+            Gossiper.instance.unsafeAnnulEndpoint(upgraded);
+            Gossiper.instance.unsafeAnnulEndpoint(dse);
+            versions.reset(upgraded);
+            versions.reset(dse);
         }
     }
 
@@ -458,7 +646,7 @@ public class DseDialectVersionsTest
             assertThat(versions.getRaw(upgraded)).isEqualTo(current_version);
 
             versions.set(rolledBack, DSE_DIALECT);
-            Gossiper.instance.initializeNodeUnsafe(rolledBack, UUID.randomUUID(), 1536, 2);
+            DseFixtures.gossipDse6Node(rolledBack, DseVersion.DSE_6_9_26, 1536);
             StorageService.instance.onRestart(rolledBack, stateWithNetVersion(String.valueOf(VERSION_40)));
             assertThat(versions.getRaw(rolledBack)).isEqualTo(DSE_DIALECT);
 
@@ -525,7 +713,7 @@ public class DseDialectVersionsTest
         InetAddressAndPort unknown = InetAddressAndPort.getByName("127.0.0.221:7000");
         EndpointMessagingVersions versions = MessagingService.instance().versions;
         Gossiper.instance.initializeNodeUnsafe(upgraded, UUID.randomUUID(), VERSION_40, 1);
-        Gossiper.instance.initializeNodeUnsafe(dse, UUID.randomUUID(), 1536, 1);
+        DseFixtures.gossipDse6Node(dse, DseVersion.DSE_6_9_26, 1536);
         try
         {
             versions.set(upgraded, current_version);

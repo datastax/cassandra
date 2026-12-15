@@ -21,6 +21,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
+import java.net.ConnectException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -922,6 +923,73 @@ public class DseHandshakeTest
         finally
         {
             inbound.close().await(1L, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * Once a draining node is about to gossip a DSE version (DsePeers#gossipDseVersionBeforeShutdown), DSE's first
+     * message and a plain one at 11 are closed without an answer, and no connection at the dialect is made, so that the
+     * DSE peer keeps the DSE version for this node; before, they are answered and made. 4.0-style connections are made
+     * either way.
+     */
+    @Test
+    public void noDsePeerTakesTheDialectOnceADrainGossipsADseVersion() throws Exception
+    {
+        dse6();
+        byte[] dseFirstMessage = DseFixtures.handshakes(DseVersion.DSE_6_9_26).get(0).msg1;
+        InboundSockets inbound = openInbound();
+        try
+        {
+            InetAddressAndPort endpoint = bindAddress(inbound);
+            assertConnects(endpoint, DseCompat.DSE_DIALECT);
+            assertAnswered(endpoint, dseFirstMessage);
+            assertAnswered(endpoint, plainFirstMessage(DseCompat.DSE_DIALECT));
+
+            DsePeers.unsafeSetRefusingPre40Handshakes(true);
+            try
+            {
+                assertThatThrownBy(() -> connect(endpoint, DseCompat.DSE_DIALECT).get(20, TimeUnit.SECONDS))
+                .hasRootCauseInstanceOf(ConnectException.class)
+                .hasRootCauseMessage("pre-4.0 connection refused while the node drains");
+                for (byte[] firstMessage : new byte[][]{ dseFirstMessage, plainFirstMessage(DseCompat.DSE_DIALECT) })
+                {
+                    try (Socket socket = new Socket(endpoint.getAddress(), endpoint.getPort()))
+                    {
+                        socket.setSoTimeout(10_000);
+                        socket.getOutputStream().write(firstMessage);
+                        socket.getOutputStream().flush();
+                        assertThat(socket.getInputStream().read()).as("closed without a second message").isEqualTo(-1);
+                    }
+                }
+                assertConnects(endpoint, current_version);
+            }
+            finally
+            {
+                DsePeers.unsafeSetRefusingPre40Handshakes(false);
+            }
+        }
+        finally
+        {
+            inbound.close().await(1L, TimeUnit.SECONDS);
+        }
+    }
+
+    private static void assertConnects(InetAddressAndPort endpoint, int requestMessagingVersion) throws Exception
+    {
+        Result<MessagingSuccess> made = connect(endpoint, requestMessagingVersion).get(20, TimeUnit.SECONDS);
+        assertThat(made.outcome).isEqualTo(Result.Outcome.SUCCESS);
+        made.success().channel.close();
+    }
+
+    /** {@code firstMessage} is answered with the dialect. */
+    private static void assertAnswered(InetAddressAndPort endpoint, byte[] firstMessage) throws IOException
+    {
+        try (Socket socket = new Socket(endpoint.getAddress(), endpoint.getPort()))
+        {
+            socket.setSoTimeout(10_000);
+            socket.getOutputStream().write(firstMessage);
+            socket.getOutputStream().flush();
+            assertThat(new DataInputStream(socket.getInputStream()).readInt()).isEqualTo(DseCompat.DSE_DIALECT);
         }
     }
 

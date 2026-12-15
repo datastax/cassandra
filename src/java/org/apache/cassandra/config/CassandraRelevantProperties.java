@@ -1107,6 +1107,13 @@ public enum CassandraRelevantProperties
     START_NATIVE_TRANSPORT("cassandra.start_native_transport"),
     /** Lifts the freeze of the DSE modes: schema, role and permission changes and TRUNCATE run; default false. */
     STORAGE_COMPATIBILITY_MODE_ALLOW_DDL("cassandra.storage_compatibility_mode.allow_ddl", "false"),
+    /**
+     * How long a draining node in the DSE 6 mode waits for the DSE {@code NET_VERSION} it gossips before its shutdown
+     * to reach its DSE peers, refusing pre-4.0 handshakes with them meanwhile; default 5000 ms, at most 60000, 0 or
+     * less skips that gossip and the refusals.
+     */
+    STORAGE_COMPATIBILITY_MODE_DSE_NET_VERSION_ON_DRAIN_MS(
+        "cassandra.storage_compatibility_mode.dse_net_version_on_drain_ms", "5000"),
     /** The {@code dse_version} a node in the DSE 6 mode gossips: 6.8.1 (default) or none; refused in DSE_5_1. */
     STORAGE_COMPATIBILITY_MODE_DSE_VERSION("cassandra.storage_compatibility_mode.dse_version", "6.8.1"),
     /** Let a node start outside the DSE 6 compatibility mode while the DSE 6 upgrade marker exists; default false. */
