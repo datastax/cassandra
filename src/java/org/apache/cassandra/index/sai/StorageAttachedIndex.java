@@ -536,11 +536,10 @@ public class StorageAttachedIndex implements Index
     public static String vectorUnsupportedByCurrentVersionError(Version currentVersion)
     {
         return String.format("The current configured on-disk format version %s does not support vector indexes. " +
-                             "The minimum version that supports vectors is %s. " +
-                             "The on-disk format version can be set via the -D%s system property.",
+                             "The minimum version that supports vectors is %s. %s",
                              currentVersion,
                              Version.JVECTOR_EARLIEST,
-                             CassandraRelevantProperties.SAI_CURRENT_VERSION.getKey());
+                             selectVectorVersion());
     }
 
     public static String vectorUnsupportedByExistingVersionError(Version existingVersion)
