@@ -345,7 +345,9 @@ public class SerializationHeaderTest
      * without extended deletion times (12, the version of the rows of {@code system.paxos} and
      * {@code system.batches}). At the
      * other versions, and in the other modes at every version from 4.0 on, LIVE is written as without a version; other
-     * deletion times are written as without a version at every version.
+     * deletion times are written as without a version at every version. {@code DSE_5_1} writes the LIVE of a message
+     * at the versions without extended deletion times as the DSE 6 modes do, and the LIVE of an sstable as without a
+     * version.
      */
     @Test
     public void testLiveDeletionTimeForPre40Peers() throws IOException
@@ -396,17 +398,45 @@ public class SerializationHeaderTest
                 for (SerializationHeader header : new SerializationHeader[]{ forMessaging, forSSTable })
                     assertThat(written(header, deletion, version.value)).isEqualTo(written(header, deletion));
             }
-            // the other modes keep the default encoding in every message from 4.0 on, 12 included
+            // the other modes keep the default encoding in every message from 4.0 on, 12 included, but DSE_5_1 at the
+            // versions without extended deletion times
             for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
             {
                 if (mode.isDse6())
                     continue;
                 DatabaseDescriptor.setStorageCompatibilityMode(mode);
                 for (MessagingService.Version version : MessagingService.Version.values())
-                    if (version.value >= MessagingService.VERSION_40)
-                        assertThat(written(forMessaging, DeletionTime.LIVE, version.value))
-                        .as("%s %s", mode, version)
-                        .isEqualTo(written(forMessaging, DeletionTime.LIVE));
+                {
+                    if (version.value < MessagingService.VERSION_40)
+                        continue;
+                    byte[] live = written(forMessaging, DeletionTime.LIVE, version.value);
+                    if (mode.isDse51() && !version.supportsExtendedDeletionTime)
+                    {
+                        try (DataInputBuffer in = new DataInputBuffer(live))
+                        {
+                            assertThat(forMessaging.readTimestamp(in)).isEqualTo(Long.MIN_VALUE);
+                            assertThat((int) in.readUnsignedVInt() + (int) minLocalDeletionTime)
+                                .as("%s %s", mode, version)
+                                .isEqualTo(Integer.MAX_VALUE);
+                            assertThat(in.available()).isZero();
+                        }
+                        try (DataInputBuffer in = new DataInputBuffer(live))
+                        {
+                            assertThat(forMessaging.readDeletionTime(in)).isEqualTo(DeletionTime.LIVE);
+                        }
+                    }
+                    else
+                    {
+                        assertThat(live).as("%s %s", mode, version).isEqualTo(written(forMessaging, DeletionTime.LIVE));
+                    }
+                    // a deletion that is not LIVE is written as without a version
+                    assertThat(written(forMessaging, deletion, version.value))
+                    .as("%s %s", mode, version)
+                    .isEqualTo(written(forMessaging, deletion));
+                    assertThat(written(forSSTable, DeletionTime.LIVE, version.value))
+                    .as("%s %s", mode, version)
+                    .isEqualTo(written(forSSTable, DeletionTime.LIVE));
+                }
             }
             DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
 
@@ -442,6 +472,13 @@ public class SerializationHeaderTest
                 .hasMessage(String.format(refusal, MessagingService.VERSION_40));
             assertThat(written(pastCapForMessaging, DeletionTime.LIVE, MessagingService.VERSION_50))
                 .isEqualTo(written(pastCapForMessaging, DeletionTime.LIVE));
+            // and in DSE_5_1, which writes them in the same form at 12; its sstables are not written for DSE 6
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+            assertThatThrownBy(() -> written(pastCapForMessaging, DeletionTime.LIVE, MessagingService.VERSION_40))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage(String.format(refusal, MessagingService.VERSION_40));
+            assertThat(written(pastCapForSSTable, DeletionTime.LIVE, MessagingService.VERSION_40))
+                .isEqualTo(written(pastCapForSSTable, DeletionTime.LIVE));
 
             DatabaseDescriptor.setStorageCompatibilityMode(previous);
             for (int version : pre40)
@@ -483,7 +520,8 @@ public class SerializationHeaderTest
      * The header of a big me sstable (DSE 5.1's version, written in the DSE 5.1 compatibility mode) writes a LIVE
      * deletion time as Cassandra 3.x writes it: a 32-bit reader, which adds the delta to the header's minimum in 32-bit
      * arithmetic and takes {@code Integer.MAX_VALUE} for LIVE, reads it as LIVE, and so does this software; a deletion
-     * that is not LIVE, and the headers of the other versions and of messages, keep the default encoding, a zero delta.
+     * that is not LIVE, the headers of the other versions and the versionless encoding of a messaging header keep the
+     * default encoding, a zero delta.
      */
     @Test
     public void aLiveDeletionTimeIsWrittenForA32BitReaderInMe() throws IOException

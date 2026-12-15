@@ -101,15 +101,16 @@ public class DseBatchlogReplayTest extends CQLTester
     private static final String RECEIVED_TABLE_ID = "5c1a0e20-0000-4000-8000-000000000001";
     /**
      * The mutation of such a batch as the batchlog stores it, {@code KKKKKKKK} its key: the same at 110 and 12, and at
-     * 12 in a DSE 6 mode with the LIVE complex deletion of {@code s2} in the form a 32-bit reader takes for LIVE
+     * 12 in a DSE mode with the LIVE complex deletion of {@code s2} in the form a 32-bit reader takes for LIVE
      * ({@code f01aac0eff}, {@code Integer.MAX_VALUE} less the minimum deletion time, where the others write the zero
-     * delta {@code 00}).
+     * delta {@code 00}). {@link #STORED_DSE} is also the serialization of DSE 5.1.51 for the same mutation, as checked
+     * with its classes.
      */
     private static final String STORED =
         "015c1a0e2000004000800000000000000104KKKKKKKK10fffffadfb5522583e7ef535700f017d784" +
         "00030176027331027332024000000000010100000104010400000001ff7ffffffffffffc19000104" +
         "0104000000020c00000000020100f017d78400061a017801";
-    private static final String STORED_DSE6 =
+    private static final String STORED_DSE =
         "015c1a0e2000004000800000000000000104KKKKKKKK10fffffadfb5522583e7ef535700f017d784" +
         "00030176027331027332024000000000010100000104010400000001ff7ffffffffffffc19f01aac" +
         "0eff01040104000000020c00000000020100f017d78400061a017801";
@@ -271,12 +272,14 @@ public class DseBatchlogReplayTest extends CQLTester
     /**
      * A batch this node receives is stored, under the storage messaging version of the mode, and replayed. Outside the
      * DSE 6 modes one that arrives at the current version (110) keeps its bytes, also where the storage version is 12
-     * ({@code HCD_1}, {@code CASSANDRA_4}, {@code DSE_5_1}): no fix is needed there, as the layout of a mutation does
-     * not depend on the version between 12 and 110 outside the DSE 6 modes, and those modes cap deletion times at
-     * 2038, so the bytes at 110 are those serialization at 12 gives ({@link #STORED}). A batch at another version (12,
-     * HCD 1.x's 101, DSE's 11 in the DSE modes) is decoded and encoded again. In a DSE 6 mode one received at 12, the
-     * storage version, keeps its bytes (here from a sender in the same mode, so in the LIVE form DSE 6 reads), and
-     * one received at any other version is encoded again in that form ({@link #STORED_DSE6}).
+     * ({@code HCD_1}, {@code CASSANDRA_4}, {@code DSE_5_1}), as {@link #STORED}. In {@code HCD_1} and
+     * {@code CASSANDRA_4} those are the bytes serialization at 12 gives: the layout of a mutation does not depend on
+     * the version between 12 and 110 there, and those modes cap deletion times at 2038. In {@code DSE_5_1} they differ
+     * from them only in the zero delta of the LIVE complex deletion, which DSE 5.1 reads as the LIVE form, so the kept
+     * bytes are those DSE 5.1 accepts. A batch at another version (12, HCD 1.x's 101, DSE's 11 in the DSE modes) is
+     * decoded and encoded again: in the DSE modes in the LIVE form DSE reads ({@link #STORED_DSE}). In a DSE 6 mode
+     * one received at 12, the storage version, keeps its bytes (here from a sender in the same mode, so in that form),
+     * and one received at any other version is encoded again in it.
      */
     @Test
     public void aReceivedBatchIsStoredAtTheStorageVersionAndReplayedInEveryMode() throws Throwable
@@ -289,7 +292,7 @@ public class DseBatchlogReplayTest extends CQLTester
             boolean current = mode == StorageCompatibilityMode.NONE || mode == StorageCompatibilityMode.UPGRADING;
             int storage = current ? MessagingService.current_version : MessagingService.VERSION_40;
             assertEquals(mode.name(), storage, mode.storageMessagingVersion());
-            String expected = mode.isDse6() ? STORED_DSE6 : STORED;
+            int kept = mode.isDse6() ? storage : MessagingService.current_version;
             int k = mode.ordinal();
             Mutation mutation = receivedBatchMutation(metadata, k);
             List<Integer> versions = new ArrayList<>(List.of(MessagingService.current_version,
@@ -305,7 +308,7 @@ public class DseBatchlogReplayTest extends CQLTester
                 Batch received = received(Batch.createLocal(id, id.unix(MILLISECONDS) * 1000, List.of(mutation)),
                                           version);
                 String what = mode + ", received at " + version;
-                int kept = mode.isDse6() ? storage : MessagingService.current_version;
+                String expected = mode.isDse6() || (mode.isDse() && version != kept) ? STORED_DSE : STORED;
                 assertEquals(what, version == kept, !received.isLocal());
                 BatchlogManager.store(received);
                 UntypedResultSet.Row row = execute("SELECT version, mutations FROM system.batches WHERE id = ?",
@@ -327,15 +330,16 @@ public class DseBatchlogReplayTest extends CQLTester
     }
 
     /**
-     * The batches received and stored in {@code HCD_1}, {@code DSE_6_8} and {@code DSE_6_9} (at 12, kept as received
-     * at 110 or encoded again for DSE 6) are replayed after the switch to {@code UPGRADING}, and to {@code NONE}.
+     * The batches received and stored in {@code HCD_1}, {@code DSE_5_1}, {@code DSE_6_8} and {@code DSE_6_9} (at 12,
+     * kept as received at 110 or encoded again for DSE) are replayed after the switch to {@code UPGRADING}, and to
+     * {@code NONE}.
      */
     @Test
     public void receivedBatchesAreReplayedAfterTheSwitchOfTheMode() throws Throwable
     {
         TableMetadata metadata = createReceivedBatchTable();
-        StorageCompatibilityMode[] stored = { StorageCompatibilityMode.HCD_1, StorageCompatibilityMode.DSE_6_8,
-                                              StorageCompatibilityMode.DSE_6_9 };
+        StorageCompatibilityMode[] stored = { StorageCompatibilityMode.HCD_1, StorageCompatibilityMode.DSE_5_1,
+                                              StorageCompatibilityMode.DSE_6_8, StorageCompatibilityMode.DSE_6_9 };
         int n = 0;
         int k = 100;
         for (StorageCompatibilityMode after : new StorageCompatibilityMode[]{ StorageCompatibilityMode.UPGRADING,
