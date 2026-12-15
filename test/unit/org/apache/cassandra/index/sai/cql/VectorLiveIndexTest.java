@@ -314,13 +314,14 @@ public class VectorLiveIndexTest extends VectorTester
     }
 
     /**
-     * A memtable whose index reads the memtable's vectors flushes to a version without V5 postings, whose writer looks
-     * each node's postings up by its vector.
+     * A memtable flushes to an older version than it was created for: one without NVQ, which then writes full
+     * precision whatever the NVQ flags, and without V5 postings, whose writer looks each node's postings up by its vector.
      */
     @Test
-    public void testFlushToVersionWithoutV5Postings()
+    public void testFlushToOlderVersion()
     {
-        Assume.assumeTrue(compressed());
+        SAIUtil.setEnableNVQ(true);
+        SAIUtil.setEnableFlushNVQ(true);
         createVectorTable("cosine");
         load(10, 10);
         Version current = SAIUtil.currentVersion();
