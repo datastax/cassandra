@@ -251,29 +251,7 @@ public class CassandraDiskAnn
         SearchScoreProvider ssp = null;
         try
         {
-            var view = (ImmutableGraphIndex.ScoringView) searcher.getView();
-            if (features.contains(FeatureId.FUSED_PQ))
-            {
-                var rr = isRerankless ? null : view.rerankerFor(queryVector, similarityFunction);
-                var asf = view.approximateScoreFunctionFor(queryVector, similarityFunction);
-                ssp = new DefaultSearchScoreProvider(asf, rr);
-            }
-            else if (compressedVectors == null)
-            {
-                // no compression, so we ignore isRerankless (except for setting rerankK to limit)
-                ssp = new DefaultSearchScoreProvider(view.rerankerFor(queryVector, similarityFunction));
-            }
-            else
-            {
-                // unit vectors defined with dot product should switch to cosine similarity for compressed
-                // comparisons, since the compression does not maintain unit length
-                var sf = pqUnitVectors && similarityFunction == VectorSimilarityFunction.DOT_PRODUCT
-                         ? VectorSimilarityFunction.COSINE
-                         : similarityFunction;
-                var rr = isRerankless ? null : view.rerankerFor(queryVector, similarityFunction);
-                var asf = compressedVectors.precomputedScoreFunctionFor(queryVector, sf);
-                ssp = new DefaultSearchScoreProvider(asf, rr);
-            }
+            ssp = scoreProviderFor((ImmutableGraphIndex.ScoringView) searcher.getView(), queryVector, isRerankless);
             long start = nanoTime();
             var result = searcher.search(ssp, limit, rerankK, threshold, context.getAnnRerankFloor(), ordinalsMap.ignoringDeleted(acceptBits));
             long elapsed = nanoTime() - start;
@@ -307,6 +285,38 @@ public class CassandraDiskAnn
                 ssp.release();
             throw t;
         }
+    }
+
+    /**
+     * The score provider for a search of {@code queryVector} on {@code view}: fused PQ, exact (no compression), or
+     * PQ with an exact reranker unless the search is rerankless.
+     */
+    private SearchScoreProvider scoreProviderFor(ImmutableGraphIndex.ScoringView view, VectorFloat<?> queryVector, boolean isRerankless)
+    {
+        SearchScoreProvider ssp;
+        if (features.contains(FeatureId.FUSED_PQ))
+        {
+            var rr = isRerankless ? null : view.rerankerFor(queryVector, similarityFunction);
+            var asf = view.approximateScoreFunctionFor(queryVector, similarityFunction);
+            ssp = new DefaultSearchScoreProvider(asf, rr);
+        }
+        else if (compressedVectors == null)
+        {
+            // no compression, so we ignore isRerankless (except for setting rerankK to limit)
+            ssp = new DefaultSearchScoreProvider(view.rerankerFor(queryVector, similarityFunction));
+        }
+        else
+        {
+            // unit vectors defined with dot product should switch to cosine similarity for compressed
+            // comparisons, since the compression does not maintain unit length
+            var sf = pqUnitVectors && similarityFunction == VectorSimilarityFunction.DOT_PRODUCT
+                     ? VectorSimilarityFunction.COSINE
+                     : similarityFunction;
+            var rr = isRerankless ? null : view.rerankerFor(queryVector, similarityFunction);
+            var asf = compressedVectors.precomputedScoreFunctionFor(queryVector, sf);
+            ssp = new DefaultSearchScoreProvider(asf, rr);
+        }
+        return ssp;
     }
 
     public VectorCompression getCompression()
