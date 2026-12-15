@@ -859,16 +859,17 @@ one more rolling restart sets `NONE` (below).
   and start the node (the DSE 5.1 mode completes the logs it wrote), then F2 again from the drain. Then delete
   `<metadata_directory>/dse-upgrade-in-progress` (keep `dse51-resource-index-fill-owed`: F4 needs it); `systemctl start
   hcd`. `nodetool compatstatus` must say `Storage compatibility mode   : UPGRADING`, every node `UN`, table counts at
-  `ALL` equal as at section 3b step 7, monitoring green. The start logs `Detected version upgrade from <numbers> to
-  <release>, snapshotting system keyspaces`, as the DSE 5.1 mode records only the numbers of the release, and takes the
-  snapshot `<timestamp>-upgrade-<numbers>-<release>` of `system` and `system_schema`: remove it with `nodetool
-  clearsnapshot -t <tag>` once the node is in `NONE`. From now on the node writes big `oa` sstables (the `me` sstables
-  already on disk stay until compacted or rewritten), commit log segments of version 110 and hints files of the current
-  version, and no rollback is possible; the first start adds to the replicated system keyspaces the tables DSE 5.1
-  lacks, as [RUNBOOK-DSE6.md F2](RUNBOOK-DSE6.md#s5-f2) lists them. A counter write whose counter leader has just
-  started in `UPGRADING` can fail with `UnavailableException` at `QUORUM`: a client retry covers it. If the start fails:
-  look the text up in appendix A, fix the cause and start the node again in `UPGRADING`; never set `DSE_5_1` back (the
-  files the start wrote are refused in the DSE 5.1 mode).
+  `ALL` equal as at section 3b step 7, monitoring green. When the release of the node has a build suffix after its
+  numbers (`nodetool version` shows it), the start logs `Detected version upgrade from <numbers> to <release>,
+  snapshotting system keyspaces`, as the DSE 5.1 mode records only the numbers of the release, and takes the snapshot
+  `<timestamp>-upgrade-<numbers>-<release>` of `system` and `system_schema`: remove it with `nodetool clearsnapshot -t
+  <tag>` once the node is in `NONE`. A release of numbers only logs no upgrade and takes no snapshot. From now on the
+  node writes big `oa` sstables (the `me` sstables already on disk stay until compacted or rewritten), commit log
+  segments of version 110 and hints files of the current version, and no rollback is possible; the first start adds to
+  the replicated system keyspaces the tables DSE 5.1 lacks, as [RUNBOOK-DSE6.md F2](RUNBOOK-DSE6.md#s5-f2) lists them. A
+  counter write whose counter leader has just started in `UPGRADING` can fail with `UnavailableException` at `QUORUM`: a
+  client retry covers it. If the start fails: look the text up in appendix A, fix the cause and start the node again in
+  `UPGRADING`; never set `DSE_5_1` back (the files the start wrote are refused in the DSE 5.1 mode).
 
   **During this rolling restart.** Set `stream_entire_sstables: false` in `cassandra.yaml` on each node as it leaves
   `DSE_5_1`, while other nodes are still in `DSE_5_1`; set it back (or remove it) once no node runs `DSE_5_1`, for
