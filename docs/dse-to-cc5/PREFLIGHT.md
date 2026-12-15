@@ -76,7 +76,7 @@ The usage, as the tool holds it (`--help` prints it 120 columns wide, so the thi
 usage: dsepreflight [options]   inspect this DSE 6 or DSE 5.1 node
        dsepreflight --aggregate <directory> [--json <file>]   check the reports of a cluster
        dsepreflight --paxos-rollback [options]   list the open Paxos rounds and lost commits of a node to roll back to DSE
-       dsepreflight --rollback-check [options]   check a node to roll back to DSE 5.1
+       dsepreflight --rollback-check [options]   check a node to roll back to DSE 5.1 (--in-place: without the restore)
        dsepreflight --truncation-records [options]   copy the truncation records of a node to roll back to DSE 6
 ```
 
@@ -110,10 +110,10 @@ Typical command lines:
 | `--data-dir <dir>` (repeatable), `--metadata-dir <dir>` | all but aggregate | Instead of those of `cassandra.yaml` |
 | `--commitlog-dir <dir>`, `--hints-dir <dir>` | node, rollback check | Instead of those of `cassandra.yaml` |
 | `--json <file>` | all but truncation records | Also write the report as JSON |
-| `--snapshot <tag>` | both rollback modes | The snapshot the rollback restores; default: the only `pre-hcd-*` |
+| `--snapshot <tag>` | both rollback modes | The snapshot the rollback restores (not with `--in-place`); default: the only `pre-hcd-*` |
 | `--dc <name>`, `--serial-consistency <ks>=<level>`, `--cql <file>` | Paxos rollback | Section 5 |
 | `--jvm-options <file>` | node, DSE 5.1 nodes only | "7. DSE 5.1 nodes" |
-| `--saved-caches-dir <dir>` | rollback check | "7. DSE 5.1 nodes" |
+| `--saved-caches-dir <dir>`, `--in-place` | rollback check | "7. DSE 5.1 nodes" |
 | `-h`, `--help` | all | Print the help |
 
 An option a mode does not take is a usage error (exit 2), and so is an option the tool does not have
@@ -991,10 +991,11 @@ node's own report blocks on what concerns that node.
 
 ### 7.3 Paxos rollback of a node going back to DSE 5.1
 
-`--paxos-rollback` works as section 5 says, its options, results and exit codes the same; on a node going back to DSE
-5.1 (told as the node inspection tells one) the report is titled
-`DSE 5.1 rollback: open Paxos rounds of this node and the commits the restore drops`, its JSON has
-`rollback_to: DSE 5.1`, this node's data center comes from `--dc`, else `system.local` of the snapshot, else
+The rollback in place ([RUNBOOK-DSE51.md](RUNBOOK-DSE51.md) section 4) keeps `system.paxos` as HCD 2.0 left it, which
+DSE 5.1 reads: it needs no run of this mode. On the rollback from the snapshot, `--paxos-rollback` works as section 5
+says, its options, results and exit codes the same; on a node going back to DSE 5.1 (told as the node inspection tells
+one) the report is titled `DSE 5.1 rollback: open Paxos rounds of this node and the commits the restore drops`, its JSON
+has `rollback_to: DSE 5.1`, this node's data center comes from `--dc`, else `system.local` of the snapshot, else
 `cassandra-rackdc.properties`, and the nodes of each data center from `system.local` and `system.peers` of the snapshot
 (DSE 5.1 has no nodes files). A proposal at messaging version 10 or 11 is DSE 5.1's, one at `VERSION_40` HCD 2.0's. It
 reads the `big` sstables of DSE 5.1 and of HCD 2.0 in the DSE 5.1 mode, each from a scratch copy in a temporary
@@ -1012,18 +1013,24 @@ format as one it cannot read (`<sstable> is in the <format> format, which DSE 5.
 
 ### 7.4 Rollback check (`--rollback-check`)
 
-Run on the node after the drain of HCD 2.0 in the DSE 5.1 mode (`nodetool drain` exits 0, `DRAINED` in
-`system.log`), before the restore of `system` and `system_schema`, DSE 5.1 not started (runbook section 4; the tool
-does not check it). It reads file names, the descriptors and entries of the hints files, the entries of the commit
-log segments (counted, never decoded) and `system.local` and `system.peers` from scratch copies, and writes nothing
-to the node. Its directories come from DSE's `cassandra.yaml`: pass `--commitlog-dir`, `--hints-dir`,
-`--metadata-dir` and `--saved-caches-dir` where HCD 2.0's `cassandra.yaml` sets others, and `--snapshot <tag>` when
-the node has several `pre-hcd-*` snapshots. It takes no other option but `--dse-home`, `--conf-dir`,
-`--cassandra-yaml`, `--data-dir`, `--json` and `--help`, and refuses a node inspected as DSE 6 (exit 2). Exit 0: the
-node can go back to DSE 5.1 (warnings allowed); 1: a blocking finding; 2: a usage or inspection error. Never start
-DSE 5.1 while a blocking finding remains. The report is a node report of `kind` `rollback_check` (format 2), with
-`inputs.to_remove`, `inputs.kept` and `inputs.dse_home`; the screen output is titled `DSE 5.1 rollback check of this
-node`.
+Run on the node after the drain of HCD 2.0 in the DSE 5.1 mode (`nodetool drain` exits 0, `DRAINED` in `system.log`),
+DSE 5.1 not started (runbook section 4; the tool does not check it): without `--in-place`, for the rollback from the
+snapshot, before the restore of `system` and `system_schema`; with `--in-place`, for the rollback in place, which
+restores nothing. It reads file names, the descriptors and entries of the hints files, the entries of the commit log
+segments (counted, never decoded), with `--in-place` the serialization headers of the sstables of DSE 5.1.51's tables of
+`system` and `system_schema`, and `system.local`, `system.peers`, `system.batches` and, with `--in-place`,
+`system_schema.columns` and `system_schema.indexes` from scratch copies, and writes nothing to the node. Its directories
+come from DSE's `cassandra.yaml`: pass `--commitlog-dir`, `--hints-dir`, `--metadata-dir` and `--saved-caches-dir` where
+HCD 2.0's `cassandra.yaml` sets others, and, without `--in-place`, `--snapshot <tag>` when the node has several
+`pre-hcd-*` snapshots (with `--in-place` it is a usage error: `--snapshot does not apply to --rollback-check
+--in-place`). It takes no other option but `--dse-home`, `--conf-dir`, `--cassandra-yaml`, `--data-dir`, `--json` and
+`--help`, and refuses a node inspected as DSE 6 (exit 2). `--in-place` without `--rollback-check` is a usage error too:
+`--in-place applies only to --rollback-check`, or with another mode `--in-place does not apply to --<mode>`. Exit 0: the
+node can go back to DSE 5.1 (warnings allowed); 1: a blocking finding; 2: a usage or inspection error. Never start DSE
+5.1 while a blocking finding remains. The report is a node report of `kind` `rollback_check` (format 2), with
+`inputs.to_remove`, `inputs.kept`, `inputs.dse_home` and, with `--in-place`, `inputs.rollback` `in place`; the screen
+output is titled `DSE 5.1 rollback check of this node`, with `, in place` after it with `--in-place`. The findings below
+are those of both, but where one says it is of one of them.
 
 - **`UNREADABLE_INPUT`**, blocking: `cannot read cassandra.yaml ..., so the directories are DSE's defaults or those
   given`: run the tool as the user DSE runs as (or root), or point it at the file (`--cassandra-yaml`, `--conf-dir`,
@@ -1048,16 +1055,44 @@ node`.
   first.
 - **`SAI_FILES`**, warning: `SAI component files, which DSE 5.1.51 ignores: <list>`. Remove them before DSE 5.1
   starts if you choose to: DSE 5.1.51 removes them with their sstable; the rollback goes on either way.
-- **`SNAPSHOT_MISSING`**, blocking: `no pre-hcd-* snapshot under system or system_schema`, `the snapshot <tag> lacks
-  <tables>`. Without `--snapshot`, the snapshot is the only `pre-hcd-*` one under any table of `system` or
-  `system_schema`; with several, `SNAPSHOT_AMBIGUOUS` until `--snapshot` names one. Find the snapshot taken on DSE 5.1
-  before the upgrade (pass `--data-dir` if the data directories are not those of DSE's `cassandra.yaml`, `--snapshot
-  <tag>` for a tag of another form): without it this node cannot go back to DSE 5.1. A table counts as held when any
-  data directory holds its snapshot: with several data directories, check that each directory holding sstables of
-  `system.local`, `system.peers` or a `system_schema` table holds its snapshot too.
-- **`SNAPSHOT_AMBIGUOUS`**, blocking: `several pre-hcd-* snapshots: <list>`. Pass `--snapshot <tag>`, the snapshot
-  taken on DSE 5.1 right before this upgrade (an incomplete leftover counts too).
-- **`SNAPSHOT`**, info: `the restore of system and system_schema takes the snapshot <tag>`.
+- **`SNAPSHOT_MISSING`**, blocking, not with `--in-place`: `no pre-hcd-* snapshot under system or system_schema`, `the
+  snapshot <tag> lacks <tables>`. Without `--snapshot`, the snapshot is the only `pre-hcd-*` one under any table of
+  `system` or `system_schema`; with several, `SNAPSHOT_AMBIGUOUS` until `--snapshot` names one. Find the snapshot taken
+  on DSE 5.1 before the upgrade (pass `--data-dir` if the data directories are not those of DSE's `cassandra.yaml`,
+  `--snapshot <tag>` for a tag of another form): without it this node cannot go back to DSE 5.1. A table counts as held
+  when any data directory holds its snapshot: with several data directories, check that each directory holding sstables
+  of `system.local`, `system.peers` or a `system_schema` table holds its snapshot too.
+- **`SNAPSHOT_AMBIGUOUS`**, blocking, not with `--in-place`: `several pre-hcd-* snapshots: <list>`. Pass `--snapshot
+  <tag>`, the snapshot taken on DSE 5.1 right before this upgrade (an incomplete leftover counts too).
+- **`SNAPSHOT`**, info, not with `--in-place`: `the restore of system and system_schema takes the snapshot <tag>`.
+- **`SSTABLE_HEADER`**, blocking, with `--in-place` only: `sstables of system and system_schema whose serialization
+  header DSE 5.1.51's definition of their table does not match: <keyspace>.<table> <file> (<what>)`, where `<what>` is
+  `column <c>, which DSE 5.1.51 does not have`, `column <c>, which is static in DSE 5.1.51`, `column <c> of type <t>,
+  where DSE 5.1.51 has <t'>` (each also as `static column …`, then `which is regular in DSE 5.1.51` for the second),
+  `partition key <types>, where DSE 5.1.51 has <types>`, `clustering <types>, where DSE 5.1.51 has <types>` (`none` for
+  no column, `<type> DESC` for a column in descending order), `no definition of the table in system_schema` or `its
+  serialization header cannot be read: <error>`; or `<keyspace>.<table> <directory> (its files cannot be listed:
+  <error>)` for a table directory without a transaction log whose files cannot be listed. The definitions are the rows
+  of the node's `system_schema.columns` for DSE 5.1.51's tables of `system` and `system_schema`; an sstable needs that
+  definition's partition key and clustering and no column it lacks. A table created or altered in the mode with
+  `allow_ddl` writes `system_schema.tables` with a column DSE 5.1.51 does not have; the other schema changes made with
+  `allow_ddl` (drops, types, functions, aggregates, keyspaces) are not detected (take the rollback from the snapshot
+  after any of them). The tables DSE 5.1.51 does not have are not checked (`ROLLBACK_REMOVES` lists the files of HCD
+  2.0's own), nor the sstables of snapshots and backups. On this finding the node does not go back in place: take the
+  rollback from the snapshot ([RUNBOOK-DSE51.md](RUNBOOK-DSE51.md) section 4), whose restore replaces those tables.
+- **`SCHEMA_DEFINITIONS`**, blocking, with `--in-place` only: `system_schema defines tables of system and system_schema
+  DSE 5.1.51 does not have, so its definitions of these keyspaces were written by this software: <list>`. The sstables
+  are then not checked against them. Take the rollback from the snapshot.
+- **`SCHEMA_UNREADABLE`**, blocking, with `--in-place` only: `cannot read system_schema.columns of the data directories:
+  <error>` (also for a column of a kind the tool does not know), `cannot read system_schema.indexes of the data
+  directories: <error>`. Run the tool as the user HCD 2.0 runs as (or root); if it stays, take the rollback from the
+  snapshot.
+- **`SAI_INDEXES`**, blocking, with `--in-place` only: `SAI indexes in system_schema.indexes, whose class DSE 5.1.51
+  does not have: <keyspace>.<table>.<index>, …` (an index whose `class_name` is SAI's class or its alias `sai`, created
+  on a node started with `allow_ddl`). Take the rollback from the snapshot, whose restore replaces `system_schema`.
+- **`OWN_TABLES_UNREADABLE`**, blocking, with `--in-place` only: `cannot list the directories of this software's own
+  tables, whose files the rollback removes: <list>`. Run the tool as the user HCD 2.0 runs as (or root); if the finding
+  stays, stop and report it to the upgrade owner.
 - **`COMMITLOG_DIRECTORY_MISSING`**, **`HINTS_DIRECTORY_MISSING`**, blocking: `no commit log directory at <dir>`, `no
   hints directory at <dir>`. HCD 2.0 always has both, so it is not HCD 2.0's directory, and its segments or hints files
   were not checked: pass `--commitlog-dir` or `--hints-dir` with the directory of HCD 2.0's `cassandra.yaml`.
@@ -1065,29 +1100,34 @@ node`.
   <dir>`. Pass `--saved-caches-dir` with the directory of HCD 2.0's `cassandra.yaml`; if it is that directory, the
   rollback goes on.
 - **`PENDING_BATCHES`**, blocking: `batches in system.batches, which the drain does not replay and the restore replaces:
-  <n>`; **`BATCHES_UNREADABLE`**, blocking: `cannot read system.batches of the data directories: <cause>`. The mutations
-  of those batches not yet applied would be lost. `PENDING_BATCHES`: start HCD 2.0 again on this node (`systemctl start
-  hcd`, still in the `DSE_5_1` mode) and repeat the rollback from [RUNBOOK-DSE51.md section 4 step
-  0](RUNBOOK-DSE51.md#s4-step0), which replays them (`nodetool replaybatchlog`) before the client port is closed again;
-  the tool then runs again after the next drain. A batch the node keeps for a replica it could not reach (its log shows
-  `DSE 5.1 compatibility mode: batch <id> is kept in the batchlog and replayed again …`) stays until that replica is up
-  again or has left the ring: report it to the upgrade owner. A batch the node keeps for its version or cannot decode
-  (`nodetool replaybatchlog` fails naming it; the log shows `Batch <id> of system.batches was written by another version
-  of the software, …` or `Batch <id> of system.batches (messaging version <v>) cannot be decoded; …`; the later batches
-  wait behind one that cannot be decoded) stays too: at [RUNBOOK-DSE51.md section 4 step 0](RUNBOOK-DSE51.md#s4-step0),
-  save it and report it to the upgrade owner, and delete it ([RUNBOOK-DSE6.md section 6](RUNBOOK-DSE6.md#s6-batch)) only
-  once its writes are found on their replicas or the upgrade owner accepts their loss; a repair (F3, or on DSE 5.1 once
-  no node runs HCD 2.0) restores only the writes that reached at least one replica. `BATCHES_UNREADABLE`: report to the
-  upgrade owner.
+  <n>` (with `--in-place`: `batches in system.batches, which the drain does not replay: <n>`); **`BATCHES_UNREADABLE`**,
+  blocking: `cannot read system.batches of the data directories: <cause>`. The mutations of those batches not yet
+  applied would be lost. `PENDING_BATCHES`: start HCD 2.0 again on this node (`systemctl start hcd`, still in the
+  `DSE_5_1` mode) and repeat the rollback from [RUNBOOK-DSE51.md section 4 step 0](RUNBOOK-DSE51.md#s4-step0), which
+  replays them (`nodetool replaybatchlog`) before the client port is closed again; the tool then runs again after the
+  next drain. A batch the node keeps for a replica it could not reach (its log shows `DSE 5.1 compatibility mode: batch
+  <id> is kept in the batchlog and replayed again …`) stays until that replica is up again or has left the ring: report
+  it to the upgrade owner. A batch the node keeps for its version or cannot decode (`nodetool replaybatchlog` fails
+  naming it; the log shows `Batch <id> of system.batches was written by another version of the software, …` or `Batch
+  <id> of system.batches (messaging version <v>) cannot be decoded; …`; the later batches wait behind one that cannot be
+  decoded) stays too: at [RUNBOOK-DSE51.md section 4 step 0](RUNBOOK-DSE51.md#s4-step0), save it and report it to the
+  upgrade owner, and delete it ([RUNBOOK-DSE6.md section 6](RUNBOOK-DSE6.md#s6-batch)) only once its writes are found on
+  their replicas or the upgrade owner accepts their loss; a repair (F3, or on DSE 5.1 once no node runs HCD 2.0)
+  restores only the writes that reached at least one replica. `BATCHES_UNREADABLE`: report to the upgrade owner.
 - **`COMMITLOG_UNREADABLE`**, blocking: `cannot list the commit log directory <dir>`: run the tool as the user HCD
   2.0 runs as (or root), or pass `--commitlog-dir`. `commit log segments that cannot be read to their end: <list>`:
   as `COMMITLOG_UNFLUSHED`; a segment that stays unreadable is investigated before the rollback.
 - **`COMMITLOG_UNFLUSHED`**, blocking: `commit log segments holding mutations the restore does not replace (count), so
-  the node was not drained after they were written: <seg> (<n>)`. Not counted: DSE 5.1's own segments
-  (`CommitLog-6-*.log`), and the writes to the local system tables the restore replaces or DSE 5.1 does not have, such
-  as those of a start refused at a schema or access-control check (`system.paxos` and `system.batches` count). The
-  rollback removes HCD 2.0's segments: start HCD 2.0 again on this node in the `DSE_5_1` mode, drain it (`nodetool
-  drain` exits 0 and logs `DRAINED`), stop it, and run the check again.
+  the node was not drained after they were written: <seg> (<n>)` (with `--in-place`: `… mutations the rollback would
+  lose (count), …`). Not counted: DSE 5.1's own segments (`CommitLog-6-*.log`), and the writes to `system.local`,
+  `system.peers`, `system.peer_events`, `system.compaction_history`, `system.size_estimates`,
+  `system.prepared_statements` and to HCD 2.0's `peers_v2`, `peer_events_v2`, `available_ranges_v2`,
+  `transferred_ranges_v2`, `sstable_activity_v2` and `table_estimates`, such as those of a start refused at a schema or
+  access-control check (`system.paxos` and `system.batches` count). The restore replaces those tables; in place their
+  writes since the last flush are lost: DSE 5.1 writes `system.local` again at its start and updates `system.peers` from
+  gossip, and the others hold statistics, estimates and prepared statements. The rollback removes HCD 2.0's segments:
+  start HCD 2.0 again on this node in the `DSE_5_1` mode, drain it (`nodetool drain` exits 0 and logs `DRAINED`), stop
+  it, and run the check again.
 - **`HINTS_UNREADABLE`**, blocking: `cannot list the hints directory <dir>`. Run the tool as the user HCD 2.0 runs as
   (or root), or pass `--hints-dir`.
 - **`HINTS_DESCRIPTOR_UNREADABLE`**, blocking: `hints files whose descriptor is empty or cannot be read: <list>`. Move
@@ -1138,10 +1178,12 @@ node`.
 - **`MIXED_PHASE_MARKER`**, info: `the upgrade marker <path>, kept by the rollback`. Keep it while any node runs HCD
   2.0 and while this node may be upgraded again; DSE 5.1 does not read it.
 - **`ROLLBACK_REMOVES`**, info: `files the rollback removes before DSE 5.1 starts: <list>` (HCD 2.0's commit log
-  segments, `CommitLog-7-*.log`, the saved caches). Remove them before DSE 5.1 starts.
-- **`ROLLBACK_KEEPS`**, info: `kept by the rollback: <list>` (the snapshot, which the restore takes, DSE 5.1's own
-  commit log segments, `CommitLog-6-*.log`, which DSE 5.1 replays, the version-1 hints with their companions, the
-  marker, `dse51-resource-index-fill-owed`). Keep them.
+  segments, `CommitLog-7-*.log`, the saved caches and, with `--in-place`, the files of HCD 2.0's own tables of `system`
+  and `system_schema`, which DSE 5.1.51 does not have, `peers_v2` and `_paxos_repair_state` among them, not those of
+  their snapshots and backups). Remove them before DSE 5.1 starts.
+- **`ROLLBACK_KEEPS`**, info: `kept by the rollback: <list>` (without `--in-place` the snapshot, which the restore
+  takes; DSE 5.1's own commit log segments, `CommitLog-6-*.log`, which DSE 5.1 replays, the version-1 hints with their
+  companions, the marker, `dse51-resource-index-fill-owed`). Keep them.
 - **`INSPECTION_ERROR`**, blocking: `the check of <part> failed: <error>`. Report the error with the output of the
   tool; the node is not ready for its rollback until the check completes.
 
