@@ -16,8 +16,6 @@
 
 package org.apache.cassandra.index.sai.disk.vector;
 
-import java.util.concurrent.atomic.AtomicBoolean;
-
 import com.google.common.annotations.VisibleForTesting;
 
 import io.github.jbellis.jvector.management.GraphIndexBuilderConfig;
@@ -38,17 +36,23 @@ public class JVectorVersionUtil
     public static volatile boolean FLUSH_ENABLE_NVQ = CassandraRelevantProperties.SAI_VECTOR_FLUSH_ENABLE_NVQ.getBoolean();
     public static final int NUM_SUB_VECTORS = CassandraRelevantProperties.SAI_VECTOR_NVQ_NUM_SUB_VECTORS.getInt();
 
-    private static final AtomicBoolean graphBuilderSettingsApplied = new AtomicBoolean();
+    // the cassandra.sai.vector.reconnect_orphans value last applied to JVector; null until one is
+    private static volatile String appliedReconnectOrphans;
 
     /**
      * Applies the node's graph builder settings to JVector, whose graph builders read them from a process-wide,
      * JMX-managed configuration when they are created. Called before every SAI graph builder is created, it applies
-     * them once, so changes made later through JMX are kept.
+     * a setting only when its property has changed since it was last applied, so changes made through JVector's JMX are
+     * kept until then.
      */
     public static void applyGraphBuilderSettings()
     {
-        if (graphBuilderSettingsApplied.compareAndSet(false, true))
+        String reconnectOrphans = CassandraRelevantProperties.SAI_VECTOR_RECONNECT_ORPHANS.getString();
+        if (reconnectOrphans != null && !reconnectOrphans.equals(appliedReconnectOrphans))
+        {
             applyGraphBuilderSettings(GraphIndexBuilderConfig.getInstance());
+            appliedReconnectOrphans = reconnectOrphans;
+        }
     }
 
     /**

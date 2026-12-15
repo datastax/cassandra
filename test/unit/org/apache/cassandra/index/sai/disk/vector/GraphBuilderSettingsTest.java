@@ -78,4 +78,32 @@ public class GraphBuilderSettingsTest
             config.setReconnectOrphans(original);
         }
     }
+
+    @Test
+    public void testReconnectOrphansAppliedAgainOnlyWhenTheSaiSettingChanges()
+    {
+        var config = GraphIndexBuilderConfig.getInstance();
+        boolean original = config.isReconnectOrphans();
+        try
+        {
+            try (WithProperties properties = new WithProperties().set(SAI_VECTOR_RECONNECT_ORPHANS, true))
+            {
+                JVectorVersionUtil.applyGraphBuilderSettings();
+            }
+            try (WithProperties properties = new WithProperties().set(SAI_VECTOR_RECONNECT_ORPHANS, false))
+            {
+                // a changed setting is applied
+                JVectorVersionUtil.applyGraphBuilderSettings();
+                assertFalse(config.isReconnectOrphans());
+                // a change through JVector's JMX is kept while the setting is unchanged
+                config.setReconnectOrphans(true);
+                JVectorVersionUtil.applyGraphBuilderSettings();
+                assertTrue(config.isReconnectOrphans());
+            }
+        }
+        finally
+        {
+            config.setReconnectOrphans(original);
+        }
+    }
 }
