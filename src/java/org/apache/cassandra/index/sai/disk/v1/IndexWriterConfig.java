@@ -443,19 +443,7 @@ public class IndexWriterConfig
                 enableHierarchy = Boolean.parseBoolean(value);
             }
 
-            String value = options.get(QUANTIZATION);
-            if (value != null)
-            {
-                try
-                {
-                    quantization = Quantization.valueOf(value.toUpperCase(Locale.ROOT));
-                }
-                catch (IllegalArgumentException e)
-                {
-                    throw new InvalidRequestException(String.format("Quantization must be %s%s, was '%s'",
-                                                                  VALID_QUANTIZATIONS, forIndex(indexName), value));
-                }
-            }
+            quantization = parseQuantization(options.get(QUANTIZATION), indexName);
 
             quantizedBytes = quantizationOption(options, QUANTIZED_BYTES, Quantization.PQ, quantization, 1, ((VectorType<?>) type).dimension, indexName);
         }
@@ -467,6 +455,24 @@ public class IndexWriterConfig
      * An integer option of the {@code required} quantization, between {@code min} and {@code max}; null when it is
      * not given.
      */
+    /** The {@code quantization} option's value, or the default if it is not set. */
+    private static Quantization parseQuantization(String value, String indexName)
+    {
+        if (value != null)
+        {
+            try
+            {
+                return Quantization.valueOf(value.toUpperCase(Locale.ROOT));
+            }
+            catch (IllegalArgumentException e)
+            {
+                throw new InvalidRequestException(String.format("Quantization must be %s%s, was '%s'",
+                                                              VALID_QUANTIZATIONS, forIndex(indexName), value));
+            }
+        }
+        return DEFAULT_QUANTIZATION;
+    }
+
     private static Integer quantizationOption(Map<String, String> options, String name, Quantization required, Quantization quantization,
                                               int min, int max, String indexName)
     {
