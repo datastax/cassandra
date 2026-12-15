@@ -907,6 +907,38 @@ public class QueryMetricsTest extends AbstractMetricsTest
             assertMetricDoesNotExist(name);
     }
 
+    /**
+     * A postings reader reports its decodes when it closes, so a query's postings decodes are in its metrics only if
+     * the query records them after closing its iterators. Each query here is the first on its index, so the decodes
+     * its index saw are the query's own.
+     */
+    @Test
+    public void testPerQueryPostingsDecodesIncludeTheQuerysPostingLists()
+    {
+        String table = "test_per_query_postings_decodes";
+        String numericIndex = "test_per_query_postings_decodes_v1_index";
+        String literalIndex = "test_per_query_postings_decodes_v2_index";
+
+        String keyspace = createKeyspace(CREATE_KEYSPACE_TEMPLATE);
+        createTable(String.format(CREATE_TABLE_TEMPLATE, keyspace, table));
+        createIndex(String.format(CREATE_INDEX_TEMPLATE, numericIndex, keyspace, table, "v1"));
+        createIndex(String.format(CREATE_INDEX_TEMPLATE, literalIndex, keyspace, table, "v2"));
+
+        for (int i = 0; i < 10; i++)
+            execute("INSERT INTO " + keyspace + "." + table + " (id1, v1, v2) VALUES (?, ?, ?)", Integer.toString(i), i, Integer.toString(i % 2));
+        flush(keyspace, table);
+
+        assertEquals(5, executeNet("SELECT id1 FROM " + keyspace + "." + table + " WHERE v1 >= 5").all().size());
+        long numericDecodes = (long) getMetricValue(objectName("PostingDecodes", keyspace, table, numericIndex, "KDTreePostings"));
+        assertTrue(numericDecodes > 0);
+        waitForHistogramMaxEquals(objectNameNoIndex("KDTreePostingsDecodes", keyspace, table, PER_QUERY_METRIC_TYPE), numericDecodes);
+
+        assertEquals(5, executeNet("SELECT id1 FROM " + keyspace + "." + table + " WHERE v2 = '1'").all().size());
+        long literalDecodes = (long) getMetricValue(objectName("PostingDecodes", keyspace, table, literalIndex, "Postings"));
+        assertTrue(literalDecodes > 0);
+        waitForHistogramMaxEquals(objectNameNoIndex("PostingsDecodes", keyspace, table, PER_QUERY_METRIC_TYPE), literalDecodes);
+    }
+
     private long getPerQueryMetrics(String keyspace, String table, String metricsName)
     {
         return (long) getMetricValue(objectNameNoIndex(metricsName, keyspace, table, PER_QUERY_METRIC_TYPE));
