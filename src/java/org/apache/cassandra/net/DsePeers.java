@@ -18,6 +18,7 @@ package org.apache.cassandra.net;
 
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -26,11 +27,11 @@ import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
-import com.google.common.util.concurrent.Uninterruptibles;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
@@ -40,8 +41,7 @@ import org.apache.cassandra.service.DseUpgradeMarker;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.FBUtilities;
-
-import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_DSE_NET_VERSION_ON_DRAIN_MS;
+import org.apache.cassandra.utils.concurrent.CountDownLatch;
 
 /**
  * Gossip helpers that tell DSE peers apart, where a DSE peer is a peer whose recorded messaging version, or gossiped
@@ -52,10 +52,8 @@ public final class DsePeers
 {
     private static final Logger logger = LoggerFactory.getLogger(DsePeers.class);
     private static final Set<InetAddressAndPort> WARNED_PRE40 = ConcurrentHashMap.newKeySet();
-    /** Set when a draining node is about to gossip a DSE version: from then on it makes no pre-4.0 handshake. */
+    /** Set when a draining node is about to send a DSE version: from then on it makes no pre-4.0 handshake. */
     private static volatile boolean refusingPre40Handshakes;
-    /** Upper bound of the wait of {@link #gossipDseVersionBeforeShutdown()}, whatever the property says. */
-    private static final long MAX_DRAIN_WAIT_MILLIS = TimeUnit.SECONDS.toMillis(60);
 
     /** The {@code dse_version} entry of the JSON DSE gossips as {@code DSE_GOSSIP_STATE}. */
     private static final Pattern DSE_VERSION_IN_GOSSIP_STATE = Pattern.compile("\"dse_version\"\\s*:\\s*\"([^\"]+)\"");
@@ -77,8 +75,8 @@ public final class DsePeers
     /**
      * DSE's own messaging version (256 or more) a node gossips as its {@code NET_VERSION}, or -1; -1 too when the node
      * gossips a release that is not DSE 6's ({@link #gossipsNonDse6Release}): a node of this software that drains in
-     * the DSE 6 mode gossips a DSE version for its DSE peers ({@link #gossipDseVersionBeforeShutdown}), not for nodes
-     * of this software.
+     * the DSE 6 mode sends a DSE version to its DSE peers ({@link #sendDseVersionBeforeShutdown}), not to nodes of
+     * this software.
      */
     public static int gossipedDseVersion(EndpointState state)
     {
@@ -98,94 +96,159 @@ public final class DsePeers
     }
 
     /**
-     * The lowest DSE messaging version that the other live DSE nodes gossip ({@link #gossipedDseVersion}), those that
-     * left the ring excepted, or -1 when none does. A DSE node that is down is skipped: it learns this node's
-     * {@code NET_VERSION} from gossip when it comes back. The DSE nodes all run one release during an upgrade, so the
-     * lowest version is theirs.
+     * The other live DSE nodes, those that left the ring excepted, with the DSE messaging version each gossips
+     * ({@link #gossipedDseVersion}).
+     */
+    private static Map<InetAddressAndPort, Integer> liveDsePeers()
+    {
+        InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
+        Map<InetAddressAndPort, Integer> peers = new TreeMap<>();
+        for (Map.Entry<InetAddressAndPort, EndpointState> e : Gossiper.instance.endpointStateMap.entrySet())
+        {
+            int version = gossipedDseVersion(e.getValue());
+            if (version >= 0 && e.getValue().isAlive() && !e.getKey().equals(self) && !hasLeftTheRing(e.getValue()))
+                peers.put(e.getKey(), version);
+        }
+        return peers;
+    }
+
+    /**
+     * The lowest DSE messaging version that the other live DSE nodes gossip ({@link #liveDsePeers}), or -1 when none
+     * does. The DSE nodes all run one release during an upgrade, so the lowest version is theirs.
      */
     @VisibleForTesting
     static int lowestGossipedDseVersion()
     {
-        InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
-        int lowest = -1;
-        for (Map.Entry<InetAddressAndPort, EndpointState> e : Gossiper.instance.endpointStateMap.entrySet())
-        {
-            int version = gossipedDseVersion(e.getValue());
-            if (version >= 0 && e.getValue().isAlive() && !e.getKey().equals(self) && !hasLeftTheRing(e.getValue())
-                && (lowest < 0 || version < lowest))
-                lowest = version;
-        }
-        return lowest;
+        return liveDsePeers().values().stream().min(Integer::compare).orElse(-1);
     }
 
     /**
-     * {@link #gossipDseVersionBeforeShutdown(long)} with the wait of
-     * {@code cassandra.storage_compatibility_mode.dse_net_version_on_drain_ms} (default 5000; 0 or less skips it all;
-     * at most 60 s), in the DSE 6 mode only, where the property is read. Failures are logged, not thrown: the drain
-     * goes on.
-     *
-     * @return the version gossiped, or -1
+     * {@link #sendDseVersionBeforeShutdown(long)}, waiting for the answers as long as an {@code ECHO_REQ} lives (the
+     * request timeout), in the DSE 6 mode only. Failures are logged, not thrown: the drain goes on.
      */
-    public static int gossipDseVersionBeforeShutdown()
+    public static void sendDseVersionBeforeShutdown()
     {
         if (!DseCompat.isDse6())
-            return -1;
+            return;
         try
         {
-            long waitMillis = Math.min(STORAGE_COMPATIBILITY_MODE_DSE_NET_VERSION_ON_DRAIN_MS.getLong(),
-                                       MAX_DRAIN_WAIT_MILLIS);
-            return gossipDseVersionBeforeShutdown(waitMillis);
+            sendDseVersionBeforeShutdown(TimeUnit.NANOSECONDS.toMillis(Verb.ECHO_REQ.expiresAfterNanos()));
         }
         catch (RuntimeException e)
         {
-            logger.warn("Could not gossip a DSE NET_VERSION before the shutdown; the drain goes on", e);
-            return -1;
+            logger.warn("Could not send a DSE NET_VERSION to the DSE peers before the shutdown; the drain goes on", e);
         }
     }
 
     /**
-     * In the DSE 6 mode, before a drain announces the shutdown: gossips as {@code NET_VERSION} the lowest DSE version
-     * the live DSE peers gossip ({@link #lowestGossipedDseVersion}), then waits {@code waitMillis} for it to reach
-     * them. The wait is fixed: only the digests of the gossip rounds a peer happens to start with this node would show
-     * that it has the version, which it learns through any node, about log(N) rounds of one second after it is set,
-     * and which keeps spreading after the shutdown, as long as the peers gossip with each other.
+     * In the DSE 6 mode, before a drain announces the shutdown: sets as this node's {@code NET_VERSION} the lowest DSE
+     * version the live DSE peers gossip ({@link #lowestGossipedDseVersion}), sends that state, with this node's
+     * heartbeat and any later state, straight to each of them as a {@code GOSSIP_DIGEST_ACK2}, followed by an
+     * {@code ECHO_REQ} on the same connection, and waits up to {@code timeoutMillis} for their answers. DSE applies an
+     * ACK2 without a gossip round of its own and handles the messages of one connection in order on its single gossip
+     * thread, so an answer means that the peer took the version before the shutdown is announced. Only the new states
+     * are sent: DSE fires its listeners for every state it receives, and would handle this node's other states, its
+     * STATUS among them, as new ({@code DseGossipStates#sendsAllOwnStates}). A state the peer missed before is not sent
+     * again, which does not matter once this gossip generation ends.
      * <p>
      * A DSE node keeps the messaging version of a peer while the peer is down, and dials it at that version when it
-     * comes back. Left at the 12 this node gossips, a DSE peer dials this node, once rolled back to DSE in place, at a
-     * pre-4.0 version, which the rolled-back node then also uses for that peer: on such a connection DSE cannot send
-     * the verbs only DSE knows, such as the {@code READS.MULTI_RANGE_READ} of SAI queries ("Cannot write message ...
-     * to legacy node"), until the peer restarts. With the DSE version, the peer dials it at that version; a restart
-     * on this software gossips 12 again, and the DSE peers negotiate down as at the first start after the upgrade.
+     * comes back; once it has the shutdown announcement, it takes no later state of that gossip generation, so the
+     * version has to reach it first. Left at the 12 this node gossips, a DSE peer dials this node, once rolled back to
+     * DSE in place, at a pre-4.0 version, which the rolled-back node then also uses for that peer: on such a connection
+     * DSE cannot send the verbs only DSE knows, such as the {@code READS.MULTI_RANGE_READ} of SAI queries ("Cannot
+     * write message ... to legacy node"), until the peer restarts. With the DSE version, the peer dials it at that
+     * version; a restart on this software gossips 12 again, and the DSE peers negotiate down as at the first start
+     * after the upgrade. A DSE node that is down meanwhile is not sent the version: it gets this node's state from the
+     * other nodes, with the version, when it comes back, and a restart leaves it no version for this node, so that it
+     * dials at its own.
      * <p>
-     * From then on ({@link #refusingPre40Handshakes()}) this node neither sends nor answers a pre-4.0 first message:
-     * a DSE peer stores the dialect of such a handshake as this node's version, over the DSE version even when it
-     * learns that one while the handshake runs, and peers reconnect while this node drains, also after it announced
-     * its shutdown to one of them. The connections already made stay up, and 4.0-style handshakes are made; a
-     * message that needs a new connection to or from a DSE peer during the wait is lost, as when the node stops.
+     * From then on ({@link #refusingPre40Handshakes()}) this node neither sends nor answers a pre-4.0 first message: a
+     * DSE peer stores the dialect of such a handshake as this node's version, over the DSE version, and peers reconnect
+     * while this node drains, also after it announced its shutdown to them. The connections already made stay up, and
+     * 4.0-style handshakes are made; a message that needs a new connection to or from a DSE peer is lost, as when the
+     * node stops: a DSE peer to which this node has no open connection does not get the version, and the answer of
+     * one that needs a new connection back is lost, so that it is reported though it took the version.
      *
-     * @return the version gossiped, or -1 when nothing was: not in the DSE 6 mode, a wait of 0 or less, no local
-     * gossip state, or no live DSE peer
+     * @return the version sent, and the peers that answered and those that did not; null when nothing was sent: not
+     * in the DSE 6 mode, no local gossip state, or no live DSE peer
      */
     @VisibleForTesting
-    static int gossipDseVersionBeforeShutdown(long waitMillis)
+    @Nullable
+    static SentDseVersion sendDseVersionBeforeShutdown(long timeoutMillis)
     {
-        if (!DseCompat.isDse6() || waitMillis <= 0
+        if (!DseCompat.isDse6()
             || Gossiper.instance.getEndpointStateForEndpoint(FBUtilities.getBroadcastAddressAndPort()) == null)
-            return -1;
-        int version = lowestGossipedDseVersion();
-        if (version < 0)
-            return -1;
-        logger.info("Gossiping NET_VERSION {} before the shutdown and waiting {} ms, so that the DSE peers dial this " +
-                    "node at DSE version {} if it comes back as DSE", version, waitMillis, version);
+            return null;
+        Map<InetAddressAndPort, Integer> peers = liveDsePeers();
+        if (peers.isEmpty())
+            return null;
+        int version = peers.values().stream().min(Integer::compare).get();
         refusingPre40Handshakes = true;
-        Gossiper.instance.addLocalApplicationState(ApplicationState.NET_VERSION,
-                                                   StorageService.instance.valueFactory.networkVersion(version));
-        Uninterruptibles.sleepUninterruptibly(waitMillis, TimeUnit.MILLISECONDS);
-        return version;
+        VersionedValue netVersion = StorageService.instance.valueFactory.networkVersion(version);
+        Gossiper.instance.addLocalApplicationState(ApplicationState.NET_VERSION, netVersion);
+        Message<?> ack2 = Gossiper.instance.ownStatesAck2(netVersion.version);
+        Set<InetAddressAndPort> answered = ConcurrentHashMap.newKeySet();
+        CountDownLatch done = CountDownLatch.newCountDownLatch(peers.size());
+        for (InetAddressAndPort peer : peers.keySet())
+        {
+            // both on the urgent connection, in order: by size alone, a large ACK2 would take another one
+            MessagingService.instance().send(ack2, peer, ConnectionType.URGENT_MESSAGES);
+            RequestCallback<NoPayload> echo = new RequestCallback<NoPayload>()
+            {
+                @Override
+                public void onResponse(Message<NoPayload> msg)
+                {
+                    answered.add(peer);
+                    done.decrement();
+                }
+
+                @Override
+                public boolean invokeOnFailure()
+                {
+                    return true;
+                }
+
+                @Override
+                public void onFailure(InetAddressAndPort from, RequestFailureReason failureReason)
+                {
+                    done.decrement();
+                }
+            };
+            MessagingService.instance().sendWithCallback(Message.out(Verb.ECHO_REQ, NoPayload.noPayload), peer, echo,
+                                                         ConnectionType.URGENT_MESSAGES);
+        }
+        done.awaitUninterruptibly(timeoutMillis, TimeUnit.MILLISECONDS);
+        SentDseVersion sent = new SentDseVersion(version, peers.keySet(), answered);
+        if (sent.unanswered.isEmpty())
+            logger.info("Sent NET_VERSION {} to the live DSE peers {} before the shutdown, and each took it: " +
+                        "they dial this node at DSE version {} if it comes back as DSE",
+                        version, sent.answered, version);
+        else
+            logger.warn("Sent NET_VERSION {} to the live DSE peers {} before the shutdown, and {} did not answer: " +
+                        "those may dial this node at a pre-4.0 version if it comes back as DSE",
+                        version, peers.keySet(), sent.unanswered);
+        return sent;
+    }
+
+    /** What {@link #sendDseVersionBeforeShutdown(long)} sent, and the peers that answered or not. */
+    @VisibleForTesting
+    static final class SentDseVersion
+    {
+        final int version;
+        final Set<InetAddressAndPort> answered;
+        final Set<InetAddressAndPort> unanswered;
+
+        private SentDseVersion(int version, Set<InetAddressAndPort> sentTo, Set<InetAddressAndPort> answered)
+        {
+            this.version = version;
+            this.answered = new TreeSet<>(answered);
+            this.unanswered = new TreeSet<>(sentTo);
+            this.unanswered.removeAll(answered);
+        }
     }
 
     /**
-     * True once {@link #gossipDseVersionBeforeShutdown} is about to gossip a DSE version: this node neither sends nor
+     * True once {@link #sendDseVersionBeforeShutdown} is about to send a DSE version: this node neither sends nor
      * answers a pre-4.0 first message.
      */
     static boolean refusingPre40Handshakes()
@@ -224,16 +287,31 @@ public final class DsePeers
      * True for a recorded messaging version, or a gossiped {@code NET_VERSION}, of a DSE peer whose gossip state is
      * {@code state}: in a DSE mode one below 4.0 (DSE 6's own maps to the dialect); without one DSE 6's own (256 or
      * more), or 10 or 11 when {@code state} shows a DSE 5.1 release ({@link #gossipsDse51Release}), since a node of
-     * this software started with {@code -Dds.current_messaging_version} at 10 or 11 gossips that value.
+     * this software started with {@code -Dds.current_messaging_version} at 10 or 11 gossips that value. In any mode,
+     * not DSE 6's own from a node that gossips a release of 5.0 or later ({@link #gossipsRelease50OrLater}): a node
+     * of this software drained in the DSE 6 mode, which keeps that state in gossip until it restarts.
      */
     public static boolean isDseVersion(int version, @Nullable EndpointState state)
     {
+        if (version >= DseCompat.DSE_HANDSHAKE_MIN && gossipsRelease50OrLater(state))
+            return false;
         if (DseCompat.enabled())
             return DseCompat.dialectFor(version) < MessagingService.VERSION_40;
         if (version >= DseCompat.DSE_HANDSHAKE_MIN)
             return true;
         return (version == MessagingService.VERSION_30 || version == MessagingService.VERSION_3014)
                && gossipsDse51Release(state);
+    }
+
+    /**
+     * True when {@code state} gossips a {@code RELEASE_VERSION} of 5.0 or later, which no DSE release has: a node of
+     * this software. False for one that does not parse, or none.
+     */
+    static boolean gossipsRelease50OrLater(@Nullable EndpointState state)
+    {
+        VersionedValue release = state == null ? null : state.getApplicationState(ApplicationState.RELEASE_VERSION);
+        CassandraVersion parsed = release == null ? null : parseRelease(release.value);
+        return parsed != null && parsed.major >= 5;
     }
 
     /**

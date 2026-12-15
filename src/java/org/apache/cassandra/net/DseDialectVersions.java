@@ -193,7 +193,7 @@ public final class DseDialectVersions
         synchronized (versions)
         {
             // a NET_VERSION of 12 or more but not a DSE one (256 or more) shows a node of this software, and so does
-            // a DSE one with this software's release (a node that drains, DsePeers#gossipDseVersionBeforeShutdown)
+            // a DSE one with this software's release (a node that drains, DsePeers#sendDseVersionBeforeShutdown)
             EndpointState state = Gossiper.instance.getEndpointStateForEndpoint(peer);
             int gossiped = DsePeers.gossipedNetVersion(state);
             keep = version < VERSION_40 && !peerIsDse && gossiped >= VERSION_40

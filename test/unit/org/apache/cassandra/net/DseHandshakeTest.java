@@ -69,6 +69,7 @@ import org.apache.cassandra.dsecompat.Dse51Fixtures;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.dsecompat.DseFixtures.Handshake;
+import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.inject.ActionBuilder;
 import org.apache.cassandra.inject.Expression;
@@ -85,6 +86,7 @@ import org.apache.cassandra.net.OutboundConnectionInitiator.Result;
 import org.apache.cassandra.net.OutboundConnectionInitiator.Result.MessagingSuccess;
 import org.apache.cassandra.net.OutboundConnectionInitiator.SslFallbackConnectionType;
 import org.apache.cassandra.net.OutboundConnectionSettings.Framing;
+import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.concurrent.AsyncPromise;
@@ -927,17 +929,20 @@ public class DseHandshakeTest
     }
 
     /**
-     * Once a draining node is about to gossip a DSE version (DsePeers#gossipDseVersionBeforeShutdown), DSE's first
+     * Once a draining node sends a DSE version to its DSE peers (DsePeers#sendDseVersionBeforeShutdown), DSE's first
      * message and a plain one at 11 are closed without an answer, and no connection at the dialect is made, so that the
      * DSE peer keeps the DSE version for this node; before, they are answered and made. 4.0-style connections are made
      * either way.
      */
     @Test
-    public void noDsePeerTakesTheDialectOnceADrainGossipsADseVersion() throws Exception
+    public void noDsePeerTakesTheDialectOnceADrainSendsADseVersion() throws Exception
     {
         dse6();
         byte[] dseFirstMessage = DseFixtures.handshakes(DseVersion.DSE_6_9_26).get(0).msg1;
         InboundSockets inbound = openInbound();
+        InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
+        InetAddressAndPort dseNode = withDefaultPort("127.0.0.89");
+        boolean hadLocalState = Gossiper.instance.getEndpointStateForEndpoint(self) != null;
         try
         {
             InetAddressAndPort endpoint = bindAddress(inbound);
@@ -945,9 +950,20 @@ public class DseHandshakeTest
             assertAnswered(endpoint, dseFirstMessage);
             assertAnswered(endpoint, plainFirstMessage(DseCompat.DSE_DIALECT));
 
-            DsePeers.unsafeSetRefusingPre40Handshakes(true);
+            // the drain sends the DSE version of its live DSE peer, which does not answer
+            List<Message<?>> echoes = new CopyOnWriteArrayList<>();
+            MessagingService.instance().outboundSink.add((message, to) -> {
+                if (message.verb() == Verb.ECHO_REQ)
+                    echoes.add(message);
+                return false;
+            });
+            Gossiper.runInGossipStageBlocking(() -> {
+                Gossiper.instance.maybeInitializeLocalState(1);
+                DseFixtures.gossipDse6Node(dseNode, DseVersion.DSE_6_9_26, 1536);
+            });
             try
             {
+                assertThat(DsePeers.sendDseVersionBeforeShutdown(1).unanswered).containsExactly(dseNode);
                 assertThatThrownBy(() -> connect(endpoint, DseCompat.DSE_DIALECT).get(20, TimeUnit.SECONDS))
                 .hasRootCauseInstanceOf(ConnectException.class)
                 .hasRootCauseMessage("pre-4.0 connection refused while the node drains");
@@ -965,7 +981,18 @@ public class DseHandshakeTest
             }
             finally
             {
+                MessagingService.instance().outboundSink.clear();
+                // the unanswered ECHO_REQ would expire during later tests
+                for (Message<?> echo : echoes)
+                    MessagingService.instance().callbacks.remove(echo.id(), dseNode);
+                // the drain left this node refusing pre-4.0 handshakes, as a drained node does, and gossiping 1536
                 DsePeers.unsafeSetRefusingPre40Handshakes(false);
+                annulEndpoints(dseNode);
+                if (hadLocalState)
+                    Gossiper.instance.addLocalApplicationState(ApplicationState.NET_VERSION,
+                                                               StorageService.instance.valueFactory.networkVersion());
+                else
+                    annulEndpoints(self);
             }
         }
         finally

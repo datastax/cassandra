@@ -6182,7 +6182,7 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
                 shutdownClientServers();
             ScheduledExecutors.optionalTasks.shutdown();
             if (DseCompat.isDse6() && Gossiper.instance.isEnabled())
-                DsePeers.gossipDseVersionBeforeShutdown();
+                DsePeers.sendDseVersionBeforeShutdown();
             Gossiper.instance.stop();
             ActiveRepairService.instance().stop();
 

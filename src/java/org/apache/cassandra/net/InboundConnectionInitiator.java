@@ -435,7 +435,7 @@ public class InboundConnectionInitiator
             }
 
             // draining: a DSE peer would store the dialect of the answer as this node's version
-            // (DsePeers#gossipDseVersionBeforeShutdown)
+            // (DsePeers#sendDseVersionBeforeShutdown)
             if (DsePeers.refusingPre40Handshakes())
             {
                 logger.debug("peer {} sent a pre-4.0 first message while this node drains, closing", remote);

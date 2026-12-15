@@ -328,7 +328,7 @@ public class OutboundConnectionInitiator<SuccessType extends OutboundConnectionI
                 && DsePeers.refusingPre40Handshakes())
             {
                 // draining: the DSE peer would take the version of this first message as this node's
-                // (DsePeers#gossipDseVersionBeforeShutdown)
+                // (DsePeers#sendDseVersionBeforeShutdown)
                 logger.debug("not connecting to {} at the pre-4.0 dialect while this node drains",
                              settings.connectToId());
                 resultPromise.tryFailure(new ConnectException("pre-4.0 connection refused while the node drains"));
