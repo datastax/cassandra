@@ -34,7 +34,14 @@ The following options can be specified when creating a SAI vector index:
 | quantized_bytes          | (from `source_model`)                                                | 1 to the vector dimension                 | With `quantization: 'pq'`, the PQ code size in bytes per vector, one byte per subspace.                                                                                                          |
 
 `source_model` sets a PQ code size per model (see [below](#vector-source-models)); `quantized_bytes` overrides it. A
-model's overquery factor applies to its own code size; other sizes use the `OTHER` model's.
+model's overquery factor applies to its own code size; other sizes use the generic default, about 4.3 × `LIMIT`
+candidates at `LIMIT` 10 and 2 × `LIMIT` at `LIMIT` 100, 1.5 times that above 16x compression. It isn't tuned for custom
+sizes, so set `rerank_k` in `ann_options` for the recall you need.
+Both apply to on-disk segments only: memtable indexes size their candidates as for uncompressed vectors, whatever the
+code size.
+
+Create indexes with `quantization` or `quantized_bytes` only after every node and every other writer of the table's
+SSTables is upgraded; see NEWS.txt.
 
 ### Example Usage
 

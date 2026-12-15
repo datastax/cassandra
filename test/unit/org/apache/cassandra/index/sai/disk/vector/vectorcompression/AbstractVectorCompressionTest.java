@@ -89,7 +89,9 @@ public abstract class AbstractVectorCompressionTest extends VectorTester
             assertEquals(msg, expectedCompression, vc);
             if (vc.type != NONE)
             {
-                assertEquals((int) (100 * VectorSourceModel.tapered2x(100) * model.overqueryProvider.apply(vc)),
+                // a model's overquery applies to its own code size, other sizes use OTHER's
+                var overqueryModel = model.compressionProvider.apply(originalDimension).equals(vc) ? model : VectorSourceModel.OTHER;
+                assertEquals((int) (100 * VectorSourceModel.tapered2x(100) * overqueryModel.overqueryProvider.apply(vc)),
                              model.rerankKFor(100, vc));
             }
         }
