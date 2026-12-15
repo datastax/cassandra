@@ -16,8 +16,6 @@
 
 package org.apache.cassandra.index.sai.disk.vector;
 
-import java.util.List;
-
 import com.google.common.annotations.VisibleForTesting;
 
 import io.github.jbellis.jvector.management.GraphIndexBuilderConfig;
@@ -40,22 +38,6 @@ public class JVectorVersionUtil
 
     // the cassandra.sai.vector.reconnect_orphans value last applied to JVector; null until one is
     private static volatile String appliedReconnectOrphans;
-
-    /** The memtable vector index kinds {@code cassandra.sai.vector.live_index} accepts. */
-    private static final List<String> LIVE_INDEX_KINDS = List.of("fp", "aint8");
-
-    /** Why the node's memtable vector index settings are invalid, or null if they are valid. */
-    public static String liveIndexSettingsError()
-    {
-        var kind = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX;
-        if (LIVE_INDEX_KINDS.stream().noneMatch(kind.getString()::equalsIgnoreCase))
-            return kind.getKey() + " must be one of " + String.join(", ", LIVE_INDEX_KINDS) + ", got " + kind.getString();
-        var training = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS;
-        int trainingVectors = training.getInt();
-        if (trainingVectors < 0)
-            return training.getKey() + " must not be negative, got " + trainingVectors;
-        return null;
-    }
 
     /**
      * Applies the node's graph builder settings to JVector, whose graph builders read them from a process-wide,

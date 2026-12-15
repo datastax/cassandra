@@ -147,8 +147,8 @@ public class IndexContext
     // memtable index starts from; null until a memtable index has one (so after a
     // restart). Memtable indexes are numbered as they are created, so a flush finishing after a newer one's keeps the
     // newer model.
-    private final AtomicReference<LiveIndexModel> liveIndexModel = new AtomicReference<>();
-    private final AtomicLong liveIndexSequence = new AtomicLong();
+    private final AtomicReference<StreamingIndexModel> streamingIndexModel = new AtomicReference<>();
+    private final AtomicLong streamingIndexSequence = new AtomicLong();
 
     private final IndexViewManager viewManager;
     @SuppressWarnings("OptionalUsedAsFieldOrParameterType")
@@ -464,21 +464,21 @@ public class IndexContext
         liveMemtables.entrySet().removeIf(e -> {
             if (e.getKey() == renewed)
                 return false;
-            closeLiveIndex(e.getValue());
+            closeStreamingIndex(e.getValue());
             return true;
         });
     }
 
     public void discardMemtable(Memtable discarded)
     {
-        closeLiveIndex(liveMemtables.remove(discarded));
+        closeStreamingIndex(liveMemtables.remove(discarded));
     }
 
     /** Stops a memtable vector index's background work, which reads the memtable's vectors, before they are freed. */
-    private static void closeLiveIndex(MemtableIndex index)
+    private static void closeStreamingIndex(MemtableIndex index)
     {
         if (index instanceof VectorMemtableIndex)
-            ((VectorMemtableIndex) index).closeLiveIndex();
+            ((VectorMemtableIndex) index).closeStreamingIndex();
     }
 
     public MemtableIndex getPendingMemtableIndex(LifecycleNewTracker tracker)
@@ -675,34 +675,34 @@ public class IndexContext
      * The model the next memtable index starts from (a {@code StreamingAffineInt8Index.Model}), or null to start cold.
      */
     @Nullable
-    public Object getLiveIndexModel()
+    public Object getStreamingIndexModel()
     {
-        LiveIndexModel current = liveIndexModel.get();
+        StreamingIndexModel current = streamingIndexModel.get();
         return current == null ? null : current.model;
     }
 
     /** The number of a new memtable index: memtable indexes created later have higher numbers. */
-    public long nextLiveIndexSequence()
+    public long nextStreamingIndexSequence()
     {
-        return liveIndexSequence.incrementAndGet();
+        return streamingIndexSequence.incrementAndGet();
     }
 
     /**
      * Records the model of a flushed memtable index, numbered {@code sequence}, for the next memtable index to start
      * from, unless a newer memtable index already recorded its own.
      */
-    public void setLiveIndexModel(Object model, long sequence)
+    public void setStreamingIndexModel(Object model, long sequence)
     {
-        liveIndexModel.accumulateAndGet(new LiveIndexModel(model, sequence),
+        streamingIndexModel.accumulateAndGet(new StreamingIndexModel(model, sequence),
                                         (current, flushed) -> current != null && current.sequence > flushed.sequence ? current : flushed);
     }
 
-    private static final class LiveIndexModel
+    private static final class StreamingIndexModel
     {
         final Object model;
         final long sequence;
 
-        LiveIndexModel(Object model, long sequence)
+        StreamingIndexModel(Object model, long sequence)
         {
             this.model = model;
             this.sequence = sequence;

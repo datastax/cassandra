@@ -128,8 +128,8 @@ public class MemtableVectorValues implements RamAwareVectorValues, InPlaceVector
     }
 
     /**
-     * A view for the live index whose {@link #getVector} reads into a scratch vector of the view's own, valid until its
-     * next read; JVector reads it through a copy per thread.
+     * A view for the streaming index whose {@link #getVector} reads into a scratch vector of the view's own, valid
+     * until its next read; JVector reads it through a copy per thread.
      */
     public RandomAccessVectorValues sharedView()
     {

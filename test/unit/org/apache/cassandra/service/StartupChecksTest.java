@@ -62,8 +62,8 @@ import org.apache.cassandra.utils.Clock;
 
 import static java.util.Collections.singletonList;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX;
-import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS;
+import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_QUANTIZATION;
+import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_TRAINING_VECTORS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TEST_INVALID_LEGACY_SSTABLE_ROOT;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TEST_CASSANDRA_TESTTAG;
 import static org.apache.cassandra.io.util.FileUtils.createTempFile;
@@ -255,19 +255,19 @@ public class StartupChecksTest
     public void testSaiVectorSettings() throws Exception
     {
         startupChecks = startupChecks.withTest(StartupChecks.checkSaiVectorSettings);
-        try (WithProperties properties = new WithProperties().set(SAI_VECTOR_LIVE_INDEX, "ain8"))
+        try (WithProperties properties = new WithProperties().set(SAI_VECTOR_MEMTABLE_INDEX_QUANTIZATION, "ain8"))
         {
             verifyFailure(startupChecks, "must be one of fp, aint8, got ain8");
         }
-        try (WithProperties properties = new WithProperties().set(SAI_VECTOR_LIVE_INDEX, "pq"))
+        try (WithProperties properties = new WithProperties().set(SAI_VECTOR_MEMTABLE_INDEX_QUANTIZATION, "pq"))
         {
             verifyFailure(startupChecks, "must be one of fp, aint8, got pq");
         }
-        try (WithProperties properties = new WithProperties().set(SAI_VECTOR_LIVE_INDEX, "aint8").set(SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS, 100))
+        try (WithProperties properties = new WithProperties().set(SAI_VECTOR_MEMTABLE_INDEX_QUANTIZATION, "aint8").set(SAI_VECTOR_MEMTABLE_INDEX_TRAINING_VECTORS, 100))
         {
             startupChecks.verify(options);
         }
-        try (WithProperties properties = new WithProperties().set(SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS, -1))
+        try (WithProperties properties = new WithProperties().set(SAI_VECTOR_MEMTABLE_INDEX_TRAINING_VECTORS, -1))
         {
             verifyFailure(startupChecks, "must not be negative");
         }

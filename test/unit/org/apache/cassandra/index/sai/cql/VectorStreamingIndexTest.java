@@ -74,23 +74,23 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Live (memtable) vector indexes return the right rows through every change a memtable allows: inserts, upserts, every
+ * Memtable vector indexes return the right rows through every change a memtable allows: inserts, upserts, every
  * kind of delete, vectors shared by several rows and deleted then added back, flushes (including of a memtable whose
  * index is still cold, or whose rows are all deleted) and truncation, with searches running while memtables flush and
- * are discarded. Each case runs with today's full-precision live index, with the Affine INT8 (AINT8) live index, which
- * builds its graph with 8-bit codes and reranks with the full-precision vectors that the memtable stores.
+ * are discarded. Each case runs with today's full-precision memtable index, with the Affine INT8 (AINT8) streaming
+ * index, which builds its graph with 8-bit codes and reranks with the full-precision vectors that the memtable stores.
  * <p>
  * Every search asks for the whole live graph ({@code rerank_k} at least the number of distinct vectors, brute force
  * off), so its results must be the exact nearest rows of a model of the table.
  */
 @RunWith(Parameterized.class)
-public class VectorLiveIndexTest extends VectorTester
+public class VectorStreamingIndexTest extends VectorTester
 {
     private static final int DIMENSION = 16;
 
     @Parameterized.Parameter
-    public String liveIndex;
-    /** The live index setting: fp or aint8. */
+    public String streamingIndex;
+    /** The memtable_index.quantization setting: fp or aint8. */
     @Parameterized.Parameter(1)
     public String kind;
     @Parameterized.Parameter(2)
@@ -116,7 +116,7 @@ public class VectorLiveIndexTest extends VectorTester
     /** A shared offset, so vectors are far from zero and AINT8's centering matters. */
     private final float[] offset = new float[DIMENSION];
 
-    private String previousLiveIndex;
+    private String previousQuantization;
     private int previousColdStart;
     private boolean previousEnableNvq;
     private boolean previousFlushEnableNvq;
@@ -151,25 +151,25 @@ public class VectorLiveIndexTest extends VectorTester
     }
 
     @Before
-    public void setUpLiveIndex()
+    public void setUpStreamingIndex()
     {
-        previousLiveIndex = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX.getString();
-        previousColdStart = CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS.getInt();
+        previousQuantization = CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_QUANTIZATION.getString();
+        previousColdStart = CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_TRAINING_VECTORS.getInt();
         previousEnableNvq = CassandraRelevantProperties.SAI_VECTOR_ENABLE_NVQ.getBoolean();
         previousFlushEnableNvq = CassandraRelevantProperties.SAI_VECTOR_FLUSH_ENABLE_NVQ.getBoolean();
-        CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX.setString(kind);
-        CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS.setInt(coldStartVectors);
-        // search the graph, never brute force, so the live index's codes and reranking are what is tested
+        CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_QUANTIZATION.setString(kind);
+        CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_TRAINING_VECTORS.setInt(coldStartVectors);
+        // search the graph, never brute force, so the streaming index's codes and reranking are what is tested
         setMaxBruteForceRows(0);
         for (int d = 0; d < DIMENSION; d++)
             offset[d] = 3 * (float) random.nextGaussian();
     }
 
     @After
-    public void restoreLiveIndex()
+    public void restoreStreamingIndex()
     {
-        CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX.setString(previousLiveIndex);
-        CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS.setInt(previousColdStart);
+        CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_QUANTIZATION.setString(previousQuantization);
+        CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_TRAINING_VECTORS.setInt(previousColdStart);
         SAIUtil.setEnableNVQ(previousEnableNvq);
         SAIUtil.setEnableFlushNVQ(previousFlushEnableNvq);
     }
@@ -258,14 +258,14 @@ public class VectorLiveIndexTest extends VectorTester
             int k = Math.min(10, Math.max(1, rows.size()));
             Set<Key> expected = expected(rows, similarity, query, k);
             Set<Key> found = search(query, k);
-            assertTrue(liveIndex + " " + similarity + " query " + q + " returned rows that aren't live: " + found,
+            assertTrue(streamingIndex + " " + similarity + " query " + q + " returned rows that aren't live: " + found,
                        rows.keySet().containsAll(found));
             expectedRows += expected.size();
             for (Key key : expected)
                 if (!found.contains(key))
                     missed++;
         }
-        assertTrue(liveIndex + " " + similarity + " missed " + missed + " of " + expectedRows + " nearest rows",
+        assertTrue(streamingIndex + " " + similarity + " missed " + missed + " of " + expectedRows + " nearest rows",
                    missed <= Math.max(1, expectedRows / 50));
     }
 
@@ -286,11 +286,11 @@ public class VectorLiveIndexTest extends VectorTester
         if (index == null)
             return;
         boolean compressed = compressed();
-        assertEquals(liveIndex, compressed, index.hasCompressedLiveIndex());
+        assertEquals(streamingIndex, compressed, index.hasStreamingIndex());
         if (compressed)
-            assertEquals(liveIndex, 0, index.vectorsHoldingCopies());
+            assertEquals(streamingIndex, 0, index.vectorsHoldingCopies());
         else
-            assertEquals(liveIndex, index.getRowCount(), index.vectorsHoldingCopies());
+            assertEquals(streamingIndex, index.getRowCount(), index.vectorsHoldingCopies());
     }
 
     /** Whether this case's memtable indexes are AINT8: the aint8 setting. */
@@ -308,9 +308,9 @@ public class VectorLiveIndexTest extends VectorTester
         write(0, 0, randomVector());
         Memtable memtable = getCurrentColumnFamilyStore().getCurrentMemtable();
         var vectors = (MemtableVectorValues) field(field(memtableIndex(), "graph"), "vectorValues");
-        assertEquals(liveIndex, 0, vectors.vectorsHoldingCopies());
+        assertEquals(streamingIndex, 0, vectors.vectorsHoldingCopies());
         flush();
-        Util.spinAssertEquals(liveIndex, true, memtable::isDiscarded, 10, TimeUnit.SECONDS);
+        Util.spinAssertEquals(streamingIndex, true, memtable::isDiscarded, 10, TimeUnit.SECONDS);
         assertThrows(IllegalStateException.class, () -> vectors.getVector(0));
     }
 
@@ -485,7 +485,7 @@ public class VectorLiveIndexTest extends VectorTester
     }
 
     // ---------------------------------------------------------------------------------------------
-    // Flush and the live index's lifecycle
+    // Flush and the streaming index's lifecycle
 
     /** A flush with many deleted vectors writes only the live rows. */
     @Test
@@ -529,39 +529,39 @@ public class VectorLiveIndexTest extends VectorTester
         float[] expected = meanOfRows();
         flush();
         write(10, 0, randomVector());
-        var model = (StreamingAffineInt8Index.Model) memtableIndex().liveIndexStartModel();
+        var model = (StreamingAffineInt8Index.Model) memtableIndex().streamingIndexStartModel();
         assertNotNull(model);
         assertEquals(100, model.count());
         assertMean(expected, model.mean());
         assertExact("euclidean", 10);
     }
 
-    /** live_index_finish_model_at_flush fixes a cold live index's model at flush, and the next index starts from it. */
+    /** memtable_index.finish_model_at_flush fixes a cold streaming index's model at flush, and the next index starts from it. */
     @Test
     public void testFinishModelAtFlush()
     {
         Assume.assumeTrue(compressed());
         // an index that never reaches its training count stays cold, and fixes its model at flush only when asked
-        CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_TRAINING_VECTORS.setInt(100_000);
-        CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_FINISH_MODEL_AT_FLUSH.setBoolean(true);
+        CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_TRAINING_VECTORS.setInt(100_000);
+        CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_FINISH_MODEL_AT_FLUSH.setBoolean(true);
         try
         {
             createVectorTable("euclidean");
             load(30, 10);
             flush();
             write(30, 0, randomVector());
-            assertNotNull(memtableIndex().liveIndexStartModel());
+            assertNotNull(memtableIndex().streamingIndexStartModel());
             assertExact("euclidean", 10);
         }
         finally
         {
-            CassandraRelevantProperties.SAI_VECTOR_LIVE_INDEX_FINISH_MODEL_AT_FLUSH.setBoolean(false);
+            CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_FINISH_MODEL_AT_FLUSH.setBoolean(false);
         }
     }
 
     /**
-     * A flush writes NVQ vectors centered on the mean of the memtable's raw vectors, whatever the live index, also for
-     * COSINE, whose Affine INT8 model centers unit-length vectors instead.
+     * A flush writes NVQ vectors centered on the mean of the memtable's raw vectors, whatever the quantization, also
+     * for COSINE, whose Affine INT8 model centers unit-length vectors instead.
      */
     @Test
     public void testFlushedNvqCentersOnMeanOfVectors()
@@ -616,7 +616,7 @@ public class VectorLiveIndexTest extends VectorTester
     }
 
     /**
-     * A flush writes full-precision vectors, whatever the live index, unless NVQ is enabled both overall and for
+     * A flush writes full-precision vectors, whatever the quantization, unless NVQ is enabled both overall and for
      * flushes: enabled only overall (the flush setting's default), and enabled only for flushes.
      */
     @Test
@@ -872,25 +872,25 @@ public class VectorLiveIndexTest extends VectorTester
     @Test
     public void testOlderFlushKeepsNewerModel() throws Exception
     {
-        Assume.assumeTrue(liveIndex.equals("aint8-trie"));
+        Assume.assumeTrue(streamingIndex.equals("aint8-trie"));
         createVectorTable("cosine");
         var sai = (StorageAttachedIndex) getCurrentColumnFamilyStore().indexManager.listIndexes().iterator().next();
         IndexContext context = sai.getIndexContext();
-        long older = context.nextLiveIndexSequence();
-        long newer = context.nextLiveIndexSequence();
+        long older = context.nextStreamingIndexSequence();
+        long newer = context.nextStreamingIndexSequence();
         Object olderModel = new Object(), newerModel = new Object(), newestModel = new Object();
-        context.setLiveIndexModel(newerModel, newer);
-        context.setLiveIndexModel(olderModel, older);
-        assertSame(newerModel, context.getLiveIndexModel());
-        context.setLiveIndexModel(newestModel, context.nextLiveIndexSequence());
-        assertSame(newestModel, context.getLiveIndexModel());
+        context.setStreamingIndexModel(newerModel, newer);
+        context.setStreamingIndexModel(olderModel, older);
+        assertSame(newerModel, context.getStreamingIndexModel());
+        context.setStreamingIndexModel(newestModel, context.nextStreamingIndexSequence());
+        assertSame(newestModel, context.getStreamingIndexModel());
 
         int flushes = 1000;
         long[] sequences = new long[flushes];
         Object[] models = new Object[flushes];
         for (int i = 0; i < flushes; i++)
         {
-            sequences[i] = context.nextLiveIndexSequence();
+            sequences[i] = context.nextStreamingIndexSequence();
             models[i] = new Object();
         }
         ExecutorService flushers = Executors.newFixedThreadPool(4);
@@ -903,7 +903,7 @@ public class VectorLiveIndexTest extends VectorTester
                 // each thread records every fourth model, newest first, so older models arrive after newer ones
                 futures.add(flushers.submit(() -> {
                     for (int i = flushes - 1 - first; i >= 0; i -= 4)
-                        context.setLiveIndexModel(models[i], sequences[i]);
+                        context.setStreamingIndexModel(models[i], sequences[i]);
                 }));
             }
             for (Future<?> f : futures)
@@ -913,7 +913,7 @@ public class VectorLiveIndexTest extends VectorTester
         {
             flushers.shutdownNow();
         }
-        assertSame(models[flushes - 1], context.getLiveIndexModel());
+        assertSame(models[flushes - 1], context.getStreamingIndexModel());
     }
 
     /**
@@ -963,7 +963,7 @@ public class VectorLiveIndexTest extends VectorTester
     @Test
     public void testDropIndexStopsTraining() throws Throwable
     {
-        Assume.assumeTrue(liveIndex.equals("aint8-trie"));
+        Assume.assumeTrue(streamingIndex.equals("aint8-trie"));
         // the first table's training takes JVector's training thread and waits, so the second table's training queues
         Injections.Barrier training = Injections.newBarrier("pause_training", 2, false)
                                                 .add(InvokePointBuilder.newInvokePoint()
@@ -982,11 +982,11 @@ public class VectorLiveIndexTest extends VectorTester
             String index = createVectorIndex("%s", "v", Map.of("similarity_function", "cosine"), false);
             load(4, 8);
             VectorMemtableIndex queued = memtableIndex();
-            assertTrue(queued.isLiveIndexTraining());
+            assertTrue(queued.isStreamingIndexTraining());
 
             dropIndex("DROP INDEX %s." + index);
             flush();
-            assertFalse(queued.isLiveIndexTraining());
+            assertFalse(queued.isStreamingIndexTraining());
         }
         finally
         {
@@ -995,13 +995,13 @@ public class VectorLiveIndexTest extends VectorTester
     }
 
     /**
-     * A write racing a drop can register a memtable index after the drop closed the others; that index's live index is
-     * closed too.
+     * A write racing a drop can register a memtable index after the drop closed the others; that index's streaming
+     * index is closed too.
      */
     @Test
     public void testDropIndexRacingWrite() throws Throwable
     {
-        Assume.assumeTrue(liveIndex.equals("aint8-trie"));
+        Assume.assumeTrue(streamingIndex.equals("aint8-trie"));
         createTable("CREATE TABLE %s (pk int, ck int, v vector<float, " + DIMENSION + ">, PRIMARY KEY(pk, ck)) WITH memtable = 'trie'");
         String index = createVectorIndex("%s", "v", Map.of("similarity_function", "cosine"), false);
         Injections.Barrier indexing = Injections.newBarrier("pause_indexing", 2, false)
@@ -1010,8 +1010,8 @@ public class VectorLiveIndexTest extends VectorTester
         Injections.Counter invalidated = Injections.newCounter("index_invalidated")
                                                    .add(InvokePointBuilder.newInvokePoint().onClass(IndexContext.class).onMethod("invalidate").atExit())
                                                    .build();
-        Injections.Counter closed = Injections.newCounter("live_index_closed")
-                                              .add(InvokePointBuilder.newInvokePoint().onClass(VectorMemtableIndex.class).onMethod("closeLiveIndex").atEntry())
+        Injections.Counter closed = Injections.newCounter("streaming_index_closed")
+                                              .add(InvokePointBuilder.newInvokePoint().onClass(VectorMemtableIndex.class).onMethod("closeStreamingIndex").atEntry())
                                               .build();
         Injections.inject(indexing, invalidated, closed);
         float[] v = randomVector();
@@ -1043,7 +1043,7 @@ public class VectorLiveIndexTest extends VectorTester
     @Test
     public void testColdIndexSearch()
     {
-        Assume.assumeTrue(liveIndex.equals("aint8-cold-trie"));
+        Assume.assumeTrue(streamingIndex.equals("aint8-cold-trie"));
         createVectorTable("cosine");
         load(100, 20);
         var sai = (StorageAttachedIndex) getCurrentColumnFamilyStore().indexManager.listIndexes().iterator().next();
@@ -1122,7 +1122,7 @@ public class VectorLiveIndexTest extends VectorTester
                                                   .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
                 var partitionResult = execute("SELECT pk, ck FROM %s WHERE pk = ? ORDER BY v ANN OF ? LIMIT 5",
                                               pk, vector(query));
-                assertEquals(liveIndex + " " + similarity + " partition query " + q,
+                assertEquals(streamingIndex + " " + similarity + " partition query " + q,
                              expected(partition, similarity, query, 5), keys(partitionResult));
 
                 int s = random.nextInt(50);
@@ -1130,11 +1130,11 @@ public class VectorLiveIndexTest extends VectorTester
                                                  .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
                 var filteredResult = execute("SELECT pk, ck FROM %s WHERE s = ? ORDER BY v ANN OF ? LIMIT 10",
                                              s, vector(query));
-                assertEquals(liveIndex + " " + similarity + " filtered query " + q,
+                assertEquals(streamingIndex + " " + similarity + " filtered query " + q,
                              expected(selected, similarity, query, 10), keys(filteredResult));
             }
-            assertEquals(liveIndex + " " + similarity, searches, metrics.annGraphSearches.getCount());
-            assertTrue(liveIndex + " " + similarity, metrics.bruteForceNodesReranked.getCount() > reranked);
+            assertEquals(streamingIndex + " " + similarity, searches, metrics.annGraphSearches.getCount());
+            assertTrue(streamingIndex + " " + similarity, metrics.bruteForceNodesReranked.getCount() > reranked);
         }
 
         // radius searches of one partition return exactly its rows inside the radius, by the distance SAI filters with
@@ -1162,9 +1162,9 @@ public class VectorLiveIndexTest extends VectorTester
             String radius = "SELECT ck FROM %s WHERE pk = ? AND GEO_DISTANCE(v, ?) < " + meters;
             for (var row : execute(radius, pk, vector(center)))
                 found.add(row.getInt("ck"));
-            assertEquals(liveIndex + " radius query " + q, expected, found);
+            assertEquals(streamingIndex + " radius query " + q, expected, found);
         }
-        assertEquals(liveIndex, searches, metrics.annGraphSearches.getCount());
+        assertEquals(streamingIndex, searches, metrics.annGraphSearches.getCount());
     }
 
     private ColumnQueryMetrics.VectorIndexMetrics vectorMetrics()
@@ -1197,16 +1197,16 @@ public class VectorLiveIndexTest extends VectorTester
         // off-heap memtables keep cells off the heap, so what a write charges on heap is the index's
         var allocationType = DatabaseDescriptor.getMemtableAllocationType();
         Assume.assumeTrue(allocationType == Config.MemtableAllocationType.offheap_objects);
-        // live indexes that train in the background grow between writes
-        Assume.assumeTrue(liveIndex.equals("fp-trie") || liveIndex.equals("aint8-cold-trie"));
+        // streaming indexes that train in the background grow between writes
+        Assume.assumeTrue(streamingIndex.equals("fp-trie") || streamingIndex.equals("aint8-cold-trie"));
         // a cold AINT8 index gives back each vector's copy once it reads the stored cell, on every memtable type
         // sharded memtables don't exist in storage compatibility mode CC4, the default for these tests; test-latest
         // (mode NONE) runs them too
         List<String> types = new ArrayList<>(List.of("trie", "trie_stage1", "trie_stage2", "trie_stage3", "skiplist"));
         if (!StorageCompatibilityMode.current().isBefore(CassandraVersion.CASSANDRA_5_0.major))
             types.add("skiplist_sharded");
-        for (String type : liveIndex.equals("fp-trie") ? List.of("trie") : types)
-            assertWritesChargeIndexHeap(liveIndex + "/" + type, type);
+        for (String type : streamingIndex.equals("fp-trie") ? List.of("trie") : types)
+            assertWritesChargeIndexHeap(streamingIndex + "/" + type, type);
     }
 
     private void assertWritesChargeIndexHeap(String label, String memtableType) throws Exception
@@ -1222,7 +1222,7 @@ public class VectorLiveIndexTest extends VectorTester
 
         for (int pk = 1; pk <= 300; pk++)
             write(pk, 0, randomVector());
-        if (!liveIndex.startsWith("fp"))
+        if (!streamingIndex.startsWith("fp"))
             assertEquals(label + ": vectors keeping their own copy", 0, memtableIndex().vectorsHoldingCopies());
         long insertsCharged = allocator.onHeap().owns() - charged, insertsMeasured = measureIndexHeap(graph) - measured;
         assertTrue(label + ": inserts charged " + insertsCharged + " bytes for " + insertsMeasured + " of index",
@@ -1257,10 +1257,11 @@ public class VectorLiveIndexTest extends VectorTester
      */
     private static long measureIndexHeap(Object graph) throws ReflectiveOperationException
     {
-        Object live = field(graph, "liveIndex");
-        Object nodes = live != null ? ((StreamingIndex<?>) live).graph()
+        Object streaming = field(graph, "streamingIndex");
+        Object nodes = streaming != null ? ((StreamingIndex<?>) streaming).graph()
                                     : ((GraphIndexBuilder) field(graph, "builder")).getGraph();
-        Object codes = live instanceof StreamingAffineInt8Index ? ((StreamingAffineInt8Index) live).codes() : null;
+        Object codes = streaming instanceof StreamingAffineInt8Index ? ((StreamingAffineInt8Index) streaming).codes()
+                                                                     : null;
         return ObjectSizes.measureDeep(new Object[]{ field(graph, "postingsMap"), field(graph, "postingsByOrdinal"),
                                                      field(graph, "vectorsByKey"), field(graph, "vectorValues"),
                                                      nodes, codes });

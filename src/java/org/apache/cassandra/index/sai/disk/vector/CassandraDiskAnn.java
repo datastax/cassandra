@@ -355,12 +355,13 @@ public class CassandraDiskAnn
         return pqUnitVectors;
     }
 
-    /** The mean the segment's NVQ vectors are centered on; null without NVQ. */
-    @Nullable
+    /** The mean the segment's NVQ vectors are centered on. */
     @VisibleForTesting
     public VectorFloat<?> nvqMean()
     {
-        return usesNVQ ? ((NVQ) ((OnDiskGraphIndex) graph).getFeatures().get(FeatureId.NVQ_VECTORS)).getNVQuantization().globalMean : null;
+        if (!usesNVQ)
+            throw new UnsupportedOperationException("This segment has no NVQ vectors");
+        return ((NVQ) ((OnDiskGraphIndex) graph).getFeatures().get(FeatureId.NVQ_VECTORS)).getNVQuantization().globalMean;
     }
 
     public int maxDegree()

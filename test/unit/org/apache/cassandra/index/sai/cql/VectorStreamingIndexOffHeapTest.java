@@ -30,10 +30,10 @@ import org.apache.cassandra.io.compress.BufferType;
 import static org.junit.Assert.assertEquals;
 
 /**
- * {@link VectorLiveIndexTest} on memtables that store their cells off-heap, as the default memtable allocation type
- * does, so memtable indexes read stored vectors in native memory.
+ * {@link VectorStreamingIndexTest} on memtables that store their cells off-heap, as the default memtable allocation
+ * type does, so memtable indexes read stored vectors in native memory.
  */
-public class VectorLiveIndexOffHeapTest extends VectorLiveIndexTest
+public class VectorStreamingIndexOffHeapTest extends VectorStreamingIndexTest
 {
     @BeforeClass
     public static void setUpClass()
