@@ -39,6 +39,7 @@ import io.github.jbellis.jvector.vector.VectorizationProvider;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
 import io.github.jbellis.jvector.vector.types.VectorTypeSupport;
 import org.agrona.collections.IntArrayList;
+import org.apache.cassandra.index.sai.SAIUtil;
 import org.apache.cassandra.index.sai.cql.VectorTester;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.v5.V5VectorPostingsWriter.Structure;
@@ -61,6 +62,8 @@ public class V5OnDiskOrdinalsMapTest extends VectorTester
     public void setup() throws Throwable
     {
         super.setup();
+        // this can be removed once LATEST is >= DC
+        SAIUtil.setCurrentVersion(Version.DC);
     }
 
     private static final VectorTypeSupport vts = VectorizationProvider.getInstance().getVectorTypeSupport();

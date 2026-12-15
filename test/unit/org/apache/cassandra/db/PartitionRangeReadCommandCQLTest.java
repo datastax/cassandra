@@ -54,7 +54,7 @@ public class PartitionRangeReadCommandCQLTest extends ReadCommandCQLTester<Parti
     @Parameterized.Parameters(name = "version={0}")
     public static List<Object[]> data()
     {
-        return List.of(new Object[]{ SAIUtil.currentVersion() }, new Object[]{ Version.LATEST });
+        return List.of(new Object[]{ Version.EC }, new Object[]{ Version.LATEST });
     }
 
     @Before
