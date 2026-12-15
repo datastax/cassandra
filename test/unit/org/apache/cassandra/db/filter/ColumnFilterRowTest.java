@@ -18,6 +18,7 @@
 
 package org.apache.cassandra.db.filter;
 
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.function.Function;
@@ -1056,6 +1057,67 @@ public class ColumnFilterRowTest
 
     // Helper methods
 
+    @Test
+    public void testFilterComplexColumnWithLargeCellPaths()
+    {
+        // Test with cell paths close to 64KB to verify TrieColumnFilter handles large keys correctly
+        // This tests the scenario where map keys are very large (close to the 64KB limit)
+        
+        // Create cell paths with sizes close to 64KB
+        CellPath smallPath = largeCellPath(100);           // Small path for comparison
+        CellPath largePath1 = largeCellPath(65000);        // ~64KB path
+        CellPath largePath2 = largeCellPath(65100);        // Slightly larger
+        CellPath largePath3 = largeCellPath(65200);        // Even larger
+        
+        // Create a row with cells using large paths
+        Row.Builder builder = newBuilder(clustering);
+        builder.newRow(clustering);
+        builder.addComplexDeletion(v2, COMPLEX_DELETION);
+        builder.addCell(cell(v2, smallPath, 100, TIMESTAMP));
+        builder.addCell(cell(v2, largePath1, 200, TIMESTAMP));
+        builder.addCell(cell(v2, largePath2, 201, TIMESTAMP));
+        builder.addCell(cell(v2, largePath3, 202, TIMESTAMP));
+        Row row = builder.build();
+        
+        // Test 1: Element selection with large cell path
+        ColumnFilter filterElement = ColumnFilter.selectionBuilder()
+                                                  .select(v2, largePath2)
+                                                  .build();
+        Row filteredElement = row.filter(filterElement, metadata);
+        
+        assertNotNull("Row should not be null after element selection", filteredElement);
+        assertNull("Small path cell should be filtered out", filteredElement.getCell(v2, smallPath));
+        assertNull("Large path 1 cell should be filtered out", filteredElement.getCell(v2, largePath1));
+        assertNotNull("Large path 2 cell should be present", filteredElement.getCell(v2, largePath2));
+        assertNull("Large path 3 cell should be filtered out", filteredElement.getCell(v2, largePath3));
+        assertEquals("Large path 2 cell value should match", 201, 
+                     ByteBufferUtil.toInt(filteredElement.getCell(v2, largePath2).buffer()));
+        assertEquals("Complex deletion should be preserved", COMPLEX_DELETION, 
+                     filteredElement.getComplexColumnData(v2).complexDeletion());
+        
+        // Test 2: Slice selection with large cell paths
+        ColumnFilter filterSlice = ColumnFilter.selectionBuilder()
+                                               .slice(v2, largePath1, largePath3)
+                                               .build();
+        Row filteredSlice = row.filter(filterSlice, metadata);
+        
+        assertNotNull("Row should not be null after slice selection", filteredSlice);
+        assertNull("Small path cell should be filtered out by slice", filteredSlice.getCell(v2, smallPath));
+        assertNotNull("Large path 1 cell should be included in slice", filteredSlice.getCell(v2, largePath1));
+        assertNotNull("Large path 2 cell should be included in slice", filteredSlice.getCell(v2, largePath2));
+        assertNotNull("Large path 3 cell should be included in slice", filteredSlice.getCell(v2, largePath3));
+        assertEquals("Large path 1 cell value should match", 200, 
+                     ByteBufferUtil.toInt(filteredSlice.getCell(v2, largePath1).buffer()));
+        assertEquals("Large path 2 cell value should match", 201, 
+                     ByteBufferUtil.toInt(filteredSlice.getCell(v2, largePath2).buffer()));
+        assertEquals("Large path 3 cell value should match", 202, 
+                     ByteBufferUtil.toInt(filteredSlice.getCell(v2, largePath3).buffer()));
+        assertEquals("Complex deletion should be preserved in slice", COMPLEX_DELETION, 
+                     filteredSlice.getComplexColumnData(v2).complexDeletion());
+    }
+
+
+
     private Cell<?> simpleCell(ColumnMetadata column, int value)
     {
         return cell(column, value, TIMESTAMP);
@@ -1075,6 +1137,19 @@ public class ColumnFilterRowTest
     {
         return BufferCell.live(column, timestamp, ByteBufferUtil.bytes(value), path);
     }
+
+    private CellPath largeCellPath(int size)
+    {
+        // Create a cell path with a buffer of the specified size
+        // Fill with a pattern to make it realistic
+        byte[] bytes = new byte[size];
+        for (int i = 0; i < size; i++)
+        {
+            bytes[i] = (byte) (i % 256);
+        }
+        return CellPath.create(ByteBuffer.wrap(bytes));
+    }
+
 
     private CellPath cellPath(int value)
     {

@@ -747,6 +747,9 @@ extends InMemoryBaseTrie<T> implements DeletionAwareTrie<T, D>
     /// Map-like put method. It walks the key bytes with an on-heap stack, so keys of any length can be used. When the
     /// correct position in the trie has been reached, the value will be resolved with the given function before being
     /// placed in the trie (even if there's no pre-existing content in this trie).
+    ///
+    /// Unlike [#apply], this will not apply any existing deletions to the given value.
+    ///
     /// @param key The trie path/key for the given value.
     /// @param value The value being put in the memtable trie. Note that it can be of type different than the element
     /// type for this memtable trie. It's up to the `transformer` to return the final value that will stay in

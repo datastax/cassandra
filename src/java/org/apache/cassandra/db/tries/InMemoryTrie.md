@@ -1022,7 +1022,7 @@ know whether to present it on the descent or ascend path of the iteration. This 
 content encoding that specifies the modifier. If something needs to be presented on the return path, its pointer is put
 in the backtracking state to be returned after the branch is exhausted instead of being reported immediately. Some nodes
 will contain both left- and right-side boundaries, in which case we use a prefix node where both the content and
-alternate fields are set.
+alternate fields are set (note that this means some prefix nodes can be childless).
 
 Because all trie application may affect covered state, even if they are a singleton, all insertions into a range trie
 are almost always done using the `apply` method. The application itself is more elaborate than the case of simple data 
