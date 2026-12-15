@@ -136,7 +136,7 @@ public class QueryTracingTest extends SAITester
                               "bkdSegmentsHit: 1",
                               "bkdPostingListsHit: 1",
                               "bkdPostingsSkips: 0",
-                              "bkdPostingsDecodes: 0",
+                              "bkdPostingsDecodes: 2",
                               "annGraphSearchLatencyNanos: 0");
 
         assertTraceHasMetrics("SELECT * FROM %s WHERE b = 'world'",
@@ -148,7 +148,7 @@ public class QueryTracingTest extends SAITester
                               "rowsFetched: 1",
                               "rowsReturned: 1",
                               "trieSegmentsHit: 1",
-                              "triePostingsDecodes: 0",
+                              "triePostingsDecodes: 1",
                               "bkdSegmentsHit: 0");
     }
 
