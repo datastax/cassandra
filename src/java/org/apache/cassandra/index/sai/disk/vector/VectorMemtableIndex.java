@@ -160,7 +160,7 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
             // make the changes in this order so we don't have a window where the row is not in the index at all
             if (newRemaining > 0)
             {
-                graph.add(newValue, primaryKey);
+                memtable.markExtraOnHeapUsed(graph.add(newValue, primaryKey), opGroup);
                 overwriteCount.increment();
             }
             if (oldRemaining > 0)

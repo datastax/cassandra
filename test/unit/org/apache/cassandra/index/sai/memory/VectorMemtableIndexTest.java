@@ -48,6 +48,7 @@ import org.apache.cassandra.db.filter.ANNOptions;
 import org.apache.cassandra.db.marshal.FloatType;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.VectorType;
+import org.apache.cassandra.db.memtable.AbstractAllocatorMemtable;
 import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.dht.BootStrapper;
 import org.apache.cassandra.dht.Bounds;
@@ -210,6 +211,21 @@ public class VectorMemtableIndexTest extends SAITester
         });
         assertTrue("Expected at least " + expectedVectorsReturned + " results but got " + actualVectorsReturned,
                    actualVectorsReturned.get() >= expectedVectorsReturned.get() * expectedRecall);
+    }
+
+    /** An upsert that adds a new vector charges the memtable for what the index grew by, as an insert does. */
+    @Test
+    public void testUpsertChargesMemtable()
+    {
+        var memtable = cfs.getCurrentMemtable();
+        memtableIndex = new VectorMemtableIndex(indexContext, memtable);
+        ByteBuffer oldValue = randomVectorSerialized();
+        addRow(0, oldValue);
+        var onHeap = ((AbstractAllocatorMemtable) memtable).getAllocator().onHeap();
+        long before = onHeap.owns();
+        DecoratedKey key = makeKey(cfs.metadata(), 0);
+        memtableIndex.update(key, Clustering.EMPTY, oldValue, randomVectorSerialized(), memtable, new OpOrder().start());
+        assertTrue("an upsert charged " + (onHeap.owns() - before) + " bytes", onHeap.owns() > before);
     }
 
     /**
