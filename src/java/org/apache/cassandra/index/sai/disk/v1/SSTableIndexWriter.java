@@ -384,7 +384,8 @@ public class SSTableIndexWriter implements PerIndexWriter
 
     /**
      * Both the index's own version, used by its memtables and queries, and the version of the components written must
-     * support vectors. Checked before a graph is built.
+     * support vectors. The per-index components are written at the version of the sstable's per-sstable components.
+     * Checked before a graph is built.
      */
     private void checkVectorSupport()
     {
