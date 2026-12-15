@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.25)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.26)
 
-> **Version 2.25, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
+> **Version 2.26, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
 > to check it, and when to stop.
 >
 > **Upgrading from DSE 5.1?** This runbook covers the upgrade from DSE 6.8 and 6.9 only. The upgrade from DSE 5.1.51
@@ -1267,20 +1267,21 @@ files still left for nodes on HCD 2.0 stay, as step 2 of the rollback in place s
 `systemctl stop hcd && systemctl disable hcd`. The drain also sends each DSE node that is up the messaging version of
 DSE for this node, for its start on DSE: with DSE nodes up, HCD 2.0's `system.log` shows for this drain the INFO `Sent
 NET_VERSION <version> to the live DSE peers [<peers>] before the shutdown, and each took it: …`. With the WARN `Sent
-NET_VERSION <version> to the live DSE peers [<peers>] before the shutdown, and [<peers>] did not answer: …` or `Could
-not send a DSE NET_VERSION to the DSE peers before the shutdown; the drain goes on`, or without any of these lines,
-handle this rollback as one without a completed drain ("After the last rollback" below). With a DSE node that does not
-answer, the drain waits up to `request_timeout` before it goes on. A DSE node that is down at the drain is not sent the
-version: if it comes back without a restart, it takes the version from the other nodes; if it restarts, it has no
-version for this node and dials it at its own. A hints file that appears after the stop is handled as step 3 says for
-the files still left. If the drain does not end with `DRAINED` and the cause cannot be fixed (a failed copy of the
-truncation records, appendix A.10, is one cause): `systemctl stop hcd && systemctl disable hcd` all the same; step 5
-copies the records, and the writes the drain did not flush are lost with the `CommitLog-6-*.log` segments the restore
-removes, but for those that reached another replica, which come back with the repair of "Time limit" (or F3); the DSE
-nodes are restarted once DSE runs on this node, before the checks of the restore ("After the last rollback" below). Then
-create `/etc/systemd/system/hcd.service.d/rolled-back.conf` (`[Unit]` and `RefuseManualStart=yes` on two lines), then
-run `systemctl daemon-reload`; `systemctl show -p RefuseManualStart hcd` must print `RefuseManualStart=yes` (never check
-by starting it). The time limit runs from the stop.
+NET_VERSION <version> to the live DSE peers [<peers>] before the shutdown, and [<peers>] did not confirm it: …`, `Sent
+no NET_VERSION before the shutdown: the DSE peers [<peers>] are down, …` or `Could not send a DSE NET_VERSION to the DSE
+peers before the shutdown; the drain goes on`, or without any of these lines, handle this rollback as one without a
+completed drain ("After the last rollback" below). A DSE node that is down at the drain is not sent the version and is
+named in one of those WARNs, so the log alone tells: no `nodetool status` check is needed before the drain. With a DSE
+node that does not answer, the drain waits up to `request_timeout` before it goes on. A hints file that appears after
+the stop is handled as step 3 says for the files still left. If the drain does not end with `DRAINED` and the cause
+cannot be fixed (a failed copy of the truncation records, appendix A.10, is one cause):
+`systemctl stop hcd && systemctl disable hcd` all the same; step 5 copies the records, and the writes the drain did not
+flush are lost with the `CommitLog-6-*.log` segments the restore removes, but for those that reached another replica,
+which come back with the repair of "Time limit" (or F3); the DSE nodes are restarted once DSE runs on this node, before
+the checks of the restore ("After the last rollback" below). Then create
+`/etc/systemd/system/hcd.service.d/rolled-back.conf` (`[Unit]` and `RefuseManualStart=yes` on two lines), then run
+`systemctl daemon-reload`; `systemctl show -p RefuseManualStart hcd` must print `RefuseManualStart=yes` (never check by
+starting it). The time limit runs from the stop.
 
 <a id="s4-paxos"></a>**Then protect the node's Paxos rounds and commits, before DSE starts:** the restore replaces
 `system.paxos` with the snapshot's, which can lose a value a quorum accepted, bring back an old proposal, or drop a
@@ -1598,15 +1599,15 @@ being delivered, reads at `ALL` timing out, repairs failing.
 The drain of step 4, when it ends with `DRAINED` and logs the INFO `Sent NET_VERSION … and each took it` that step 4
 names, sends each DSE node that is up the messaging version of DSE for the node, which keeps the rollback clear of this.
 A rollback of a node whose HCD 2.0 stopped without that drain (it stopped on an error, the host restarted, the process
-was killed, the drain did not end with `DRAINED`, or step 4 found the INFO missing or one of the WARNs it names), and a
-rollback after which the sign shows anyway, need the *early restarts*: once DSE runs on that node (after T3 where it
-applies), restart every DSE node of every data center, the node itself excepted, one at a time behind the restart gate;
-a node T2 restarted in this rollback is not restarted again. They come before the checks of the restore ("Then, where …"
-above, and the hints check of step 6 of the rollback in place), two of which cannot pass while a DSE node still uses a
-pre-4.0 version for the node: a hints file of a DSE node for it does not shrink, and a count at `ALL` through it fails.
-Run those checks after the restarts; if the sign shows only during the checks, restart then and run them again. They
-also come before any other node is upgraded or rolled back and before any repair. After the last rollback, the restarts
-below take their place, at that same point.
+was killed, the drain did not end with `DRAINED`, or step 4 found the INFO missing or one of the WARNs it names, a DSE
+node down at the drain among them), and a rollback after which the sign shows anyway, need the *early restarts*: once
+DSE runs on that node (after T3 where it applies), restart every DSE node of every data center, the node itself
+excepted, one at a time behind the restart gate; a node T2 restarted in this rollback is not restarted again. They come
+before the checks of the restore ("Then, where …" above, and the hints check of step 6 of the rollback in place), two of
+which cannot pass while a DSE node still uses a pre-4.0 version for the node: a hints file of a DSE node for it does not
+shrink, and a count at `ALL` through it fails. Run those checks after the restarts; if the sign shows only during the
+checks, restart then and run them again. They also come before any other node is upgraded or rolled back and before any
+repair. After the last rollback, the restarts below take their place, at that same point.
 
 Once the checks of the restore pass on the last rolled-back node (after T3 where it applies; the hints check may go on
 meanwhile), or before those checks where the paragraph above calls for the early restarts, and **before any repair,
@@ -2178,10 +2179,12 @@ hint `Index hints are not supported in clusters below DS 12.` (not counted): sam
 * INFO `Sent NET_VERSION <version> to the live DSE peers [<peers>] before the shutdown, and each took it: they dial this
   node at DSE version <version> if it comes back as DSE` — expected at every drain of an upgraded node while DSE nodes
   are up. WARN `Sent NET_VERSION <version> to the live DSE peers [<peers>] before the shutdown, and [<peers>] did not
-  answer: those may dial this node at a pre-4.0 version if it comes back as DSE` or `Could not send a DSE NET_VERSION to
-  the DSE peers before the shutdown; the drain goes on` — nothing to do while the node stays on HCD 2.0; if it is rolled
-  back, the early restarts of the DSE nodes (section 4, "After the last rollback"). A DSE node can be named although it
-  took the version, when its answer needed a new connection: the restarts are the safe side.
+  confirm it: those may dial this node at a pre-4.0 version if it comes back as
+  DSE` (the peers named include the DSE nodes that are down), `Sent no NET_VERSION before the shutdown: the DSE peers
+  [<peers>] are down, and may dial this node at a pre-4.0 version if it comes back as DSE` or `Could not send a DSE
+  NET_VERSION to the DSE peers before the shutdown; the drain goes on` — nothing to do while the node stays on HCD 2.0;
+  if it is rolled back, the early restarts of the DSE nodes (section 4, "After the last rollback"). A DSE node can be
+  named although it took the version, when its answer needed a new connection: the restarts are the safe side.
 * WARN `peer <peer> attempted a pre-4.0 streaming connection (requested version <v>): streaming with DSE peers is not
   supported in storage_compatibility_mode <mode>` — a DSE node tried to stream to this node (a repair or another
   operation run on DSE during the mixed phase): find it and stop it (section 1 item 5).
