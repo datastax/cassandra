@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -131,9 +132,7 @@ public class Dse51RollbackInPlaceOfAFlushedNodeTest extends DseFlushedSystemTabl
         // the CREATE TABLE of the writers, run with allow_ddl, wrote system_schema.tables as this software defines it
         Path json = temporaryFolder.getRoot().toPath().resolve("rollback.json");
         DsePreflightTest.Run withDdl = DsePreflightTest.run(json, node.rollbackCheckArgs("--in-place"));
-        assertThat(withDdl.codes(Finding.Severity.BLOCKING)).as("%s%s", withDdl.out, withDdl.err)
-                                                            .containsExactlyInAnyOrder("SSTABLE_HEADER",
-                                                                                       "PENDING_BATCHES");
+        assertBlockers(withDdl, "SSTABLE_HEADER", "PENDING_BATCHES");
         List<String> tables = copied.stream()
                                     .filter(f -> f.contains("/system_schema/tables-") && f.endsWith("-Data.db"))
                                     .map(f -> Path.of(f).getFileName().toString())
@@ -149,8 +148,7 @@ public class Dse51RollbackInPlaceOfAFlushedNodeTest extends DseFlushedSystemTabl
             if (file.contains("/system_schema/tables-"))
                 Files.delete(Path.of(file));
         DsePreflightTest.Run run = DsePreflightTest.run(json, node.rollbackCheckArgs("--in-place"));
-        assertThat(run.codes(Finding.Severity.BLOCKING)).as("%s%s", run.out, run.err)
-                                                        .containsExactly("PENDING_BATCHES");
+        assertBlockers(run, "PENDING_BATCHES");
         assertThat(run.messages("PENDING_BATCHES"))
         .isEqualTo("batches in system.batches, which the drain does not replay: 1");
         // this software's own tables are removed
@@ -178,8 +176,7 @@ public class Dse51RollbackInPlaceOfAFlushedNodeTest extends DseFlushedSystemTabl
         }
         assertThat(built).anyMatch(f -> f.contains("/system/IndexInfo-") && f.endsWith("-Data.db"));
         DsePreflightTest.Run withIndex = DsePreflightTest.run(json, node.rollbackCheckArgs("--in-place"));
-        assertThat(withIndex.codes(Finding.Severity.BLOCKING)).as("%s%s", withIndex.out, withIndex.err)
-                                                              .containsExactly("PENDING_BATCHES");
+        assertBlockers(withIndex, "PENDING_BATCHES");
 
         // the writers' Paxos rows carry the TTL of paxos_state_purging legacy; a proposal saved without it, as the
         // Paxos paths save one under the other settings, is refused
@@ -193,24 +190,33 @@ public class Dse51RollbackInPlaceOfAFlushedNodeTest extends DseFlushedSystemTabl
         SystemKeyspace.savePaxosProposal(new Commit.Proposal(ballot, update));
         copyFlushed(paxos, node);
         DsePreflightTest.Run withoutTtl = DsePreflightTest.run(json, node.rollbackCheckArgs("--in-place"));
-        assertThat(withoutTtl.codes(Finding.Severity.BLOCKING)).as("%s%s", withoutTtl.out, withoutTtl.err)
-                                                               .containsExactlyInAnyOrder("PENDING_BATCHES",
-                                                                                          "PAXOS_WITHOUT_TTL");
+        assertBlockers(withoutTtl, "PENDING_BATCHES", "PAXOS_WITHOUT_TTL");
         assertThat(withoutTtl.messages("PAXOS_WITHOUT_TTL"))
         .isEqualTo("system.paxos holds cells written without a TTL, which DSE 5.1.51 never purges");
         // the rollback from the snapshot replaces system.paxos
         DsePreflightTest.Run fromTheSnapshot = DsePreflightTest.run(json, node.rollbackCheckArgs());
-        assertThat(fromTheSnapshot.codes(Finding.Severity.BLOCKING))
-        .as("%s%s", fromTheSnapshot.out, fromTheSnapshot.err)
-        .containsExactlyInAnyOrder("SNAPSHOT_MISSING", "PENDING_BATCHES");
+        assertBlockers(fromTheSnapshot, "SNAPSHOT_MISSING", "PENDING_BATCHES");
 
         // deleted, the row is no longer read
         QueryProcessor.executeInternal("DELETE FROM system." + SystemKeyspace.PAXOS + " WHERE row_key = ? AND " +
                                        "cf_id = ?", update.partitionKey().getKey(), update.metadata().id.asUUID());
         copyFlushed(paxos, node);
         DsePreflightTest.Run deleted = DsePreflightTest.run(json, node.rollbackCheckArgs("--in-place"));
-        assertThat(deleted.codes(Finding.Severity.BLOCKING)).as("%s%s", deleted.out, deleted.err)
-                                                            .containsExactly("PENDING_BATCHES");
+        assertBlockers(deleted, "PENDING_BATCHES");
+    }
+
+    /**
+     * The blockers of {@code run} are {@code expected}, and may include {@code RELEASE_VERSION} on a build whose
+     * release DSE 5.1.51 cannot parse (one with a build suffix): this node records its release in system.local.
+     */
+    private static void assertBlockers(DsePreflightTest.Run run, String... expected)
+    {
+        Set<String> allowed = new HashSet<>(Arrays.asList(expected));
+        if (!Dse51RollbackInspection.isDse51Version(FBUtilities.getReleaseVersionString()))
+            allowed.add("RELEASE_VERSION");
+        assertThat(run.codes(Finding.Severity.BLOCKING)).as("%s%s", run.out, run.err)
+                                                        .contains(expected)
+                                                        .isSubsetOf(allowed);
     }
 
     /** Flushes {@code cfs} and copies its new sstables to {@code node}. */
