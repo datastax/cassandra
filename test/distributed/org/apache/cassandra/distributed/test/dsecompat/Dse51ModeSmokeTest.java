@@ -33,13 +33,16 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import org.junit.Test;
 import org.junit.experimental.categories.Category;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.QueryProcessor;
+import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Dse51SystemTables;
+import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
@@ -54,10 +57,13 @@ import org.apache.cassandra.gms.EndpointState;
 import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.hints.HintsService;
-import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.schema.SchemaConstants;
+import org.apache.cassandra.schema.SchemaKeyspaceTables;
 import org.apache.cassandra.service.DseUpgradeMarker;
 import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
@@ -74,7 +80,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * segments at the restarts, not as DSE 5.1's. The nodes talk to each other as nodes of this software, at their own
  * messaging version: GROUP BY queries with paging, logged batches and lightweight transactions run between them, while
  * the schema is frozen and the property lifts the freeze. A node in the mode also starts on the {@code system.local}
- * and {@code system.peers} sstables DSE 5.1.51 wrote, and gossips its DSE state in DSE 5.1's form.
+ * and {@code system.peers} sstables DSE 5.1.51 wrote, and gossips its DSE state in DSE 5.1's form. For a rollback in
+ * place, a node in the mode writes no row of {@code system_schema} and only big {@code me} sstables.
  */
 @Category(SlowDseUpgradeTests.class)
 public class Dse51ModeSmokeTest extends TestBaseImpl
@@ -192,12 +199,136 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
     }
 
     /**
+     * What a node in the mode leaves for DSE 5.1 to start on in place: after writes, a compaction and a lightweight
+     * transaction, a flush of every table (as a drain does) and a stop, without automatic compactions in the mode, no
+     * row of {@code system_schema} was written in the mode (no sstable of the keyspace written in the mode, its rows
+     * unchanged and every sstable of it with a maximum timestamp before the start in the mode), and every sstable
+     * written in the mode, in every keyspace ({@code system.paxos} and {@code system.compaction_history} included), is
+     * a big {@code me} sstable with a numeric generation. The commit log segments, of version 7, are removed by the
+     * rollback after a drain, as by the rollback with the snapshot.
+     */
+    @Test
+    public void aNodeInTheModeWritesNoSchemaRowAndOnlyMeSSTables() throws Throwable
+    {
+        Map<String, List<String>> schemaRows = new HashMap<>();
+        Set<String> before = new HashSet<>();
+        long[] modeStartMicros = new long[1];
+        BeforeTheSwitch beforeTheStop = instance -> schemaRows.putAll(schemaRows(instance));
+        BeforeTheSwitch afterTheStop = instance -> {
+            before.addAll(allDataFiles(instance));
+            modeStartMicros[0] = FBUtilities.timestampMicros();
+            instance.config().set("autocompaction_on_startup_enabled", false);
+        };
+        try (Cluster cluster = upgradedNodes(1, beforeTheStop, afterTheStop,
+                                             "CREATE TABLE %s.t (id int PRIMARY KEY, v text)"))
+        {
+            IInvokableInstance instance = cluster.get(1);
+            for (int i = 0; i < ROWS; i++)
+            {
+                cluster.coordinator(1).execute(withKeyspace("INSERT INTO %s.t (id, v) VALUES (?, ?)"),
+                                               ConsistencyLevel.ALL, i, "v" + i);
+                if (i % 3 == 0)
+                    instance.flush(KEYSPACE);
+            }
+            // compaction_history, and a lightweight transaction for system.paxos
+            instance.nodetoolResult("compact", KEYSPACE, "t").asserts().success();
+            cluster.coordinator(1).execute(withKeyspace("UPDATE %s.t SET v = 'w' WHERE id = 1 IF v = 'v1'"),
+                                           ConsistencyLevel.QUORUM);
+            instance.nodetoolResult("flush").asserts().success();
+            instance.shutdown().get();
+
+            List<String> written = new ArrayList<>(allDataFiles(instance));
+            written.removeAll(before);
+            assertThat(written).anyMatch(f -> f.startsWith("system/paxos-"))
+                               .anyMatch(f -> f.startsWith("system/compaction_history-"))
+                               .anyMatch(f -> f.startsWith(KEYSPACE + '/'))
+                               .noneMatch(f -> f.startsWith(SchemaConstants.SCHEMA_KEYSPACE_NAME + '/'))
+                               .allMatch(f -> f.matches("[^/]+/[^/]+/me-[0-9]+-big-Data\\.db"),
+                                         "big me, numeric generation: " + written);
+
+            instance.startup();
+            assertThat(schemaRows(instance)).isEqualTo(schemaRows);
+            Map<String, Long> schemaMaxTimestamps = instance.callOnInstance(() -> {
+                Map<String, Long> max = new HashMap<>();
+                for (ColumnFamilyStore cfs : Keyspace.open(SchemaConstants.SCHEMA_KEYSPACE_NAME)
+                                                     .getColumnFamilyStores())
+                    for (SSTableReader sstable : cfs.getLiveSSTables())
+                        max.merge(cfs.name, sstable.getMaxTimestamp(), Math::max);
+                return max;
+            });
+            assertThat(schemaMaxTimestamps).containsKeys("keyspaces", "tables", "columns");
+            assertThat(schemaMaxTimestamps).allSatisfy((table, max) -> assertThat(max).as(table)
+                                                                                      .isLessThan(modeStartMicros[0]));
+        }
+    }
+
+    /** The rows of every table of {@code system_schema}, by table. */
+    private static Map<String, List<String>> schemaRows(IInvokableInstance instance)
+    {
+        Map<String, List<String>> rows = new HashMap<>();
+        for (String table : SchemaKeyspaceTables.ALL)
+        {
+            List<String> tableRows = new ArrayList<>();
+            for (Object[] row : instance.executeInternal("SELECT * FROM system_schema." + table))
+            {
+                List<String> values = new ArrayList<>();
+                for (Object value : row)
+                    values.add(value instanceof ByteBuffer ? ByteBufferUtil.bytesToHex((ByteBuffer) value)
+                                                           : String.valueOf(value));
+                tableRows.add(values.toString());
+            }
+            rows.put(table, tableRows);
+        }
+        return rows;
+    }
+
+    /** The Data.db files of every keyspace of the instance, as {@code <keyspace>/<table dir>/<file>}. */
+    private static List<String> allDataFiles(IInvokableInstance instance)
+    {
+        List<String> files = new ArrayList<>();
+        for (String directory : (String[]) instance.config().get("data_file_directories"))
+        {
+            Path root = Path.of(directory);
+            if (!Files.isDirectory(root))
+                continue;
+            try (Stream<Path> paths = Files.walk(root))
+            {
+                paths.filter(p -> p.getFileName().toString().endsWith("-Data.db"))
+                     .filter(p -> root.relativize(p).getNameCount() == 3)
+                     .forEach(p -> files.add(root.relativize(p).toString()));
+            }
+            catch (IOException e)
+            {
+                throw new UncheckedIOException(e);
+            }
+        }
+        return files;
+    }
+
+    /**
      * Nodes of this software, started without the mode on the storage settings it requires, with the test keyspace and
      * the tables of {@code schema} created then, and restarted in {@code DSE_5_1}: the restart of an upgraded DSE 5.1
      * node, which has joined its ring (a node in the mode does not bootstrap, the guards refuse it) and whose schema is
      * frozen in the mode.
      */
     private static Cluster upgradedNodes(int nodes, String... schema) throws Throwable
+    {
+        return upgradedNodes(nodes, instance -> {}, instance -> {}, schema);
+    }
+
+    /** Runs on each node before its restart in the mode. */
+    @FunctionalInterface
+    private interface BeforeTheSwitch
+    {
+        void run(IInvokableInstance instance);
+    }
+
+    /**
+     * {@link #upgradedNodes(int, String...)}, with {@code beforeTheStop} run on each node while it is up without the
+     * mode, and {@code afterTheStop} once it is stopped, before it starts in the mode.
+     */
+    private static Cluster upgradedNodes(int nodes, BeforeTheSwitch beforeTheStop, BeforeTheSwitch afterTheStop,
+                                         String... schema) throws Throwable
     {
         Cluster cluster = Cluster.build(nodes)
                                  .withDynamicPortAllocation(true)
@@ -214,7 +345,9 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
             for (int node = 1; node <= nodes; node++)
             {
                 IInvokableInstance instance = cluster.get(node);
+                beforeTheStop.run(instance);
                 instance.shutdown().get();
+                afterTheStop.run(instance);
                 instance.config().set("storage_compatibility_mode", "DSE_5_1");
                 instance.startup();
             }
@@ -425,24 +558,10 @@ public class Dse51ModeSmokeTest extends TestBaseImpl
     /** The names of the data files of the test keyspace on the instance. */
     private static List<String> dataFiles(IInvokableInstance instance)
     {
-        return instance.callOnInstance(() -> {
-            List<String> files = new ArrayList<>();
-            for (File dir : DatabaseDescriptor.getAllDataFileLocations())
-            {
-                File[] tables = dir.resolve(TestBaseImpl.KEYSPACE).tryList();
-                if (tables == null)
-                    continue;
-                for (File table : tables)
-                {
-                    String[] names = table.tryListNames();
-                    if (names == null)
-                        continue;
-                    for (String f : names)
-                        if (f.endsWith("-Data.db"))
-                            files.add(f);
-                }
-            }
-            return files;
-        });
+        List<String> files = new ArrayList<>();
+        for (String file : allDataFiles(instance))
+            if (file.startsWith(KEYSPACE + '/'))
+                files.add(Path.of(file).getFileName().toString());
+        return files;
     }
 }
