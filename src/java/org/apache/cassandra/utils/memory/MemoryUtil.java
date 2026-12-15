@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import com.sun.jna.Native;
 
 import org.apache.cassandra.io.util.FileUtils;
+import org.apache.cassandra.utils.Architecture;
 import sun.misc.Unsafe;
 
 public abstract class MemoryUtil
@@ -85,6 +86,27 @@ public abstract class MemoryUtil
     {
         assert buffer.getClass() == DIRECT_BYTE_BUFFER_CLASS;
         return unsafe.getLong(buffer, DIRECT_BYTE_BUFFER_ADDRESS_OFFSET);
+    }
+
+    /** The offset to pass to {@link #getFloatBigEndian} for byte {@code index} of a byte array. */
+    public static long byteArrayOffset(int index)
+    {
+        return BYTE_ARRAY_BASE_OFFSET + index;
+    }
+
+    /**
+     * The big-endian float at {@code offset} in {@code base}: a byte array with an offset from {@link #byteArrayOffset},
+     * or null with a native address.
+     */
+    public static float getFloatBigEndian(Object base, long offset)
+    {
+        int bits;
+        if (Architecture.IS_UNALIGNED)
+            bits = Architecture.BIG_ENDIAN ? unsafe.getInt(base, offset) : Integer.reverseBytes(unsafe.getInt(base, offset));
+        else
+            bits = (unsafe.getByte(base, offset) & 0xff) << 24 | (unsafe.getByte(base, offset + 1) & 0xff) << 16
+                   | (unsafe.getByte(base, offset + 2) & 0xff) << 8 | (unsafe.getByte(base, offset + 3) & 0xff);
+        return Float.intBitsToFloat(bits);
     }
 
     public static long allocate(long size)

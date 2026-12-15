@@ -34,7 +34,6 @@ import org.apache.cassandra.db.*;
 import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.rows.*;
 import org.apache.cassandra.utils.ObjectSizes;
-import org.apache.cassandra.utils.btree.BTree;
 import org.apache.cassandra.utils.concurrent.OpOrder;
 import org.apache.cassandra.utils.memory.Cloner;
 import org.apache.cassandra.utils.memory.MemtableAllocator;
@@ -219,11 +218,7 @@ public final class AtomicBTreePartition extends AbstractBTreePartition
     /** The stored cell of {@code column} in the row at {@code clustering}, not copied to the heap; null if absent. */
     public Cell<?> getStoredCell(Clustering<?> clustering, ColumnMetadata column)
     {
-        BTreePartitionData current = holder();
-        Row row = clustering == Clustering.STATIC_CLUSTERING
-                  ? current.staticRow
-                  : (Row) BTree.find(current.tree, metadata().comparator, clustering);
-        return row != null ? row.getCell(column) : null;
+        return holder().storedCell(metadata().comparator, clustering, column);
     }
 
     @Override

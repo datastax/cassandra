@@ -194,12 +194,6 @@ public class TrieMemtableStage3 extends AbstractTrieMemtable
                : null;
     }
 
-    @Override
-    public boolean keepsCellValuesInPlace()
-    {
-        return true;
-    }
-
     private static TrieBackedPartitionStage3 createPartition(TableMetadata metadata, EnsureOnHeap ensureOnHeap, DecoratedKey key, DeletionAwareTrie<Object, TrieTombstoneMarker> trie)
     {
         if (trie == null)
