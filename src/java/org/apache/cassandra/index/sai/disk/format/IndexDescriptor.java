@@ -195,8 +195,10 @@ public class IndexDescriptor
      * This includes both per-sstable and per-index components.
      * <p>
      * Please note that the final sstable may not contain all of these components, as some may be empty or not written
-     * due to the specific of the flush, and a version selector can change the version written in between, so the
-     * writer replaces them with the components it wrote.
+     * due to the specific of the flush, but this should be a superset of the components written.
+     * <p>
+     * A version selector can also change the version written before the writer starts, so the writer replaces these
+     * with the components it wrote.
      */
     public static Set<Component> componentsForNewlyFlushedSSTable(Collection<StorageAttachedIndex> indices, Version version, boolean hasClustering)
     {
