@@ -78,8 +78,9 @@ public class SAICodecUtils
         }
         else
         {
-            // For other DataOutput types, use LATEST version for backward compatibility
-            writeHeader(out, Version.LATEST);
+            // For other DataOutput types, use the version this node is configured to write, which every reader that
+            // can read this node's indexes can parse
+            writeHeader(out, Version.Selector.DEFAULT_VERSION);
         }
     }
 

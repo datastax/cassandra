@@ -93,6 +93,7 @@ import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.QueryContext;
 import org.apache.cassandra.index.sai.SSTableIndex;
+import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.sai.disk.format.IndexComponent;
 import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
 import org.apache.cassandra.index.sai.disk.format.IndexComponents;
@@ -813,7 +814,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
         long termsOffset = SAICodecUtils.headerSize();
         if (indexFile.exists())
             termsOffset += indexFile.length();
-        var codesComponent = writesAshCodes(perIndexComponents.context()) ? IndexComponentType.ASH : IndexComponentType.PQ;
+        var codesComponent = writesAshCodes(perIndexComponents.context(), perIndexComponents.version()) ? IndexComponentType.ASH : IndexComponentType.PQ;
         try (var pqOutput = perIndexComponents.addOrGet(codesComponent).openOutput(true);
              var postingsOutput = perIndexComponents.addOrGet(IndexComponentType.POSTING_LISTS).openOutput(true))
         {
@@ -1027,13 +1028,16 @@ public class CassandraOnHeapGraph<T> implements Accountable
      * or the one with the most rows if none are larger than that.
      */
     /**
-     * Whether the index writes ASH codes, in their own component in place of PQ: it has ASH quantization and its
-     * version writes the ASH component.
+     * Whether the index writes ASH codes in place of PQ: it has ASH quantization, which never changes. Writing an ASH
+     * index with a version below {@link Version#ASH_EARLIEST} fails rather than writing PQ.
      */
-    public static boolean writesAshCodes(IndexContext context)
+    public static boolean writesAshCodes(IndexContext context, Version version)
     {
-        return context.isVector()
-               && context.version().onDiskFormat().perIndexComponentTypes(context).contains(IndexComponentType.ASH);
+        if (!context.isVector() || context.getIndexWriterConfig().getQuantization() != IndexWriterConfig.Quantization.ASH)
+            return false;
+        if (!version.onOrAfter(Version.ASH_EARLIEST))
+            throw new IllegalStateException(context.logMessage(StorageAttachedIndex.ashUnsupportedByCurrentVersionError(version)));
+        return true;
     }
 
     /** The size of the ASH codes of an index of vectors of {@code dimension} dimensions, header included. */

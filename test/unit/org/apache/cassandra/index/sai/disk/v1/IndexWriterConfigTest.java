@@ -354,11 +354,30 @@ public class IndexWriterConfigTest
         .isInstanceOf(InvalidRequestException.class)
         .hasMessageContaining("bits_per_dim must be between 1 and 9 for index test, was 10");
 
+        // CREATE INDEX validation doesn't know the index name
+        assertThatThrownBy(() -> IndexWriterConfig.fromOptions(null, VectorType.getInstance(FloatType.instance, 384), options))
+        .isInstanceOf(InvalidRequestException.class)
+        .hasMessage("bits_per_dim must be between 1 and 9, was 10");
+
         // bits_per_dim needs ASH quantization
         options.put(IndexWriterConfig.BITS_PER_DIM, "4");
         options.remove(IndexWriterConfig.QUANTIZATION);
         assertThatThrownBy(() -> IndexWriterConfig.fromOptions("test", VectorType.getInstance(FloatType.instance, 384), options))
         .isInstanceOf(InvalidRequestException.class)
         .hasMessageContaining("bits_per_dim requires quantization 'ash' for index test");
+    }
+
+    @Test
+    public void ashOptionsOnNonVectorTest()
+    {
+        for (String option : new String[]{ IndexWriterConfig.QUANTIZED_DIMS, IndexWriterConfig.BITS_PER_DIM })
+        {
+            Map<String, String> options = new HashMap<>();
+            options.put(IndexWriterConfig.POSTING_LIST_LVL_SKIP_OPTION, "3");
+            options.put(option, "8");
+            assertThatThrownBy(() -> IndexWriterConfig.fromOptions("test", Int32Type.instance, options))
+            .isInstanceOf(InvalidRequestException.class)
+            .hasMessageContaining("CQL type int cannot have vector options");
+        }
     }
 }

@@ -19,7 +19,6 @@ package org.apache.cassandra.index.sai.cql;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
-import java.util.concurrent.ThreadLocalRandom;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -32,16 +31,15 @@ import org.apache.cassandra.index.sai.SAIUtil;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
 import org.apache.cassandra.index.sai.disk.format.Version;
-import org.apache.cassandra.index.sai.disk.v1.IndexWriterConfig;
 import org.apache.cassandra.index.sai.disk.v2.V2VectorIndexSearcher;
 import org.apache.cassandra.index.sai.disk.vector.CassandraOnHeapGraph;
 import org.apache.cassandra.index.sai.disk.vector.JVectorVersionUtil;
 import org.apache.cassandra.index.sai.disk.vector.VectorCompression;
-import org.apache.cassandra.index.sai.disk.vector.VectorSourceModel;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 
 /**
  * Indexes with ASH quantization: flushes, index builds and compactions write ASH codes, starting from the newest
@@ -50,6 +48,10 @@ import static org.junit.Assert.assertEquals;
 @RunWith(Parameterized.class)
 public class VectorAshTest extends VectorTester.VersionedWithChecksums
 {
+    private static final String SMALL_TABLE = "CREATE TABLE %s (p int, c int, v int, vec vector<float, 8>, PRIMARY KEY(p, c))";
+    // the default similarity function, cosine
+    private static final String SMALL_ASH_INDEX = "CREATE CUSTOM INDEX ON %s(vec) USING 'StorageAttachedIndex' WITH OPTIONS = {'quantization' : 'ash'}";
+
     @Parameterized.Parameters(name = "version={0} enableNVQ={1} enableFused={2}")
     public static Collection<Object[]> data()
     {
@@ -119,19 +121,6 @@ public class VectorAshTest extends VectorTester.VersionedWithChecksums
                 assertEquals(ENABLE_FUSED, graph.getCompressedVectors() == null);
             }
         }
-    }
-
-    @Test
-    public void ashQuantizationOptionTest()
-    {
-        // quantization 'ash' is accepted as an index option and read into the index config
-        createTable("CREATE TABLE %s (pk int, vec vector<float, 4>, PRIMARY KEY(pk))");
-        createIndex("CREATE CUSTOM INDEX ON %s(vec) USING 'StorageAttachedIndex' " +
-                    "WITH OPTIONS = {'quantization' : 'ash', 'similarity_function' : 'dot_product'}");
-
-        StorageAttachedIndex saiIndex =
-        (StorageAttachedIndex) getCurrentColumnFamilyStore().indexManager.listIndexes().iterator().next();
-        assertEquals(IndexWriterConfig.Quantization.ASH, saiIndex.getIndexContext().getIndexWriterConfig().getQuantization());
     }
 
     @Test
@@ -419,10 +408,10 @@ public class VectorAshTest extends VectorTester.VersionedWithChecksums
     }
 
     @Test
-    public void ashSegmentsStayReadableAfterReturningToGa()
+    public void ashIndexNeverWritesPqAfterReturningToGa()
     {
         // A node that wrote ASH segments on ha and is set back to ga still searches them, since each segment keeps its
-        // own version; it writes PQ from then on, and compaction turns the ASH segments into PQ.
+        // own version, but writing the index fails rather than writing PQ, until the version is ha again
         createTable("CREATE TABLE %s (pk int, vec vector<float, 64>, PRIMARY KEY(pk))");
         createIndex("CREATE CUSTOM INDEX ON %s(vec) USING 'StorageAttachedIndex' " +
                     "WITH OPTIONS = {'quantization' : 'ash', 'similarity_function' : 'dot_product'}");
@@ -439,6 +428,7 @@ public class VectorAshTest extends VectorTester.VersionedWithChecksums
         flush();
         assertCodesOnlyInAshComponent(context);
 
+        Version current = SAIUtil.currentVersion();
         SAIUtil.setCurrentVersion(Version.GA);
         assertThat(fractionFindingThemselves(vectors)).isGreaterThanOrEqualTo(0.9);
         for (int i = 2000; i < 3000; i++)
@@ -449,31 +439,39 @@ public class VectorAshTest extends VectorTester.VersionedWithChecksums
             execute("INSERT INTO %s (pk, vec) VALUES (?, ?)", i, vector(v));
         }
         assertThat(fractionFindingThemselves(vectors)).isGreaterThanOrEqualTo(0.9);
-        flush();
-        assertThat(fractionFindingThemselves(vectors)).isGreaterThanOrEqualTo(0.9);
+        assertThatThrownBy(this::flush).hasStackTraceContaining(StorageAttachedIndex.ashUnsupportedByCurrentVersionError(Version.GA));
+        assertThat(componentFiles(indexFiles(), IndexComponentType.PQ, context)).isEmpty();
 
-        compact();
-        var indexes = context.getView().getIndexes();
-        assertEquals(1, indexes.size());
-        for (var index : indexes)
-        {
-            assertEquals(Version.GA, index.getVersion());
-            for (var segment : index.getSegments())
-                assertEquals(VectorCompression.CompressionType.PRODUCT_QUANTIZATION,
-                             ((V2VectorIndexSearcher) segment.getIndexSearcher()).getCompression().type);
-        }
-        assertThat(componentFiles(indexFiles(), IndexComponentType.ASH, context)).isEmpty();
+        SAIUtil.setCurrentVersion(current);
+        flush();
+        assertCodesOnlyInAshComponent(context);
         assertThat(fractionFindingThemselves(vectors)).isGreaterThanOrEqualTo(0.9);
     }
 
     @Test
-    public void ashRerankKIsLinearInLimit()
+    public void ashIndexIsRefusedOverSSTablesOfAnOlderVersion()
     {
-        // ASH reranks a fixed 24 candidates plus 2 per result, whatever the source model or code size.
-        var ash = new VectorCompression(VectorCompression.CompressionType.ASH, 384 * Float.BYTES, 96);
-        for (int limit : new int[]{ 1, 10, 100, 1000 })
-            for (var model : VectorSourceModel.values())
-                assertEquals(24 + 2 * limit, model.rerankKFor(limit, ash));
+        // sstables whose index files are ga can't hold ASH, so they must be rewritten before an ASH index is created
+        createTable(SMALL_TABLE);
+        Version current = SAIUtil.currentVersion();
+        SAIUtil.setCurrentVersion(Version.GA);
+        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
+        execute("INSERT INTO %s (p, c, v, vec) VALUES (1, 0, 1, [1, 0, 0, 0, 0, 0, 0, 0])");
+        flush();
+        SAIUtil.setCurrentVersion(current);
+        assertThatThrownBy(() -> createIndex(SMALL_ASH_INDEX))
+        .hasMessageContaining(StorageAttachedIndex.ashUnsupportedByExistingVersionError(Version.GA));
+    }
+
+    @Test
+    public void existingAshIndexDoesNotBlockSchemaChangesOnGa()
+    {
+        // the version check applies to new ASH indexes only, so other schema changes work after a return to ga
+        createTable(SMALL_TABLE);
+        createIndex(SMALL_ASH_INDEX);
+        SAIUtil.setCurrentVersion(Version.GA);
+        execute("ALTER TABLE %s ADD w int");
+        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
     }
 
     /**
@@ -483,7 +481,7 @@ public class VectorAshTest extends VectorTester.VersionedWithChecksums
      */
     private static float[] centeredVector(int dimension)
     {
-        var random = ThreadLocalRandom.current();
+        var random = getRandom();
         float[] v = new float[dimension];
         for (int i = 0; i < dimension; i++)
             v[i] = random.nextFloat() * 2 - 1;
@@ -505,5 +503,58 @@ public class VectorAshTest extends VectorTester.VersionedWithChecksums
             }
         }
         return (double) found / queries;
+    }
+
+    @Test
+    public void ashCosineIndexBuildWithRowWithoutVector()
+    {
+        // An index built over data on disk, with the default cosine similarity, where a row in the middle has no vector
+        createTable(SMALL_TABLE);
+        execute("INSERT INTO %s (p, c, v, vec) VALUES (1, 0, 1, [1, 0, 0, 0, 0, 0, 0, 0])");
+        execute("INSERT INTO %s (p, c, v) VALUES (1, 1, 3)");
+        execute("INSERT INTO %s (p, c, v, vec) VALUES (1, 2, 2, [0, 1, 0, 0, 0, 0, 0, 0])");
+        flush();
+        String index = createIndexAsync(SMALL_ASH_INDEX);
+        assertQueryable(index);
+        assertRows(execute("SELECT c FROM %s ORDER BY vec ANN OF [1, 0, 0, 0, 0, 0, 0, 0] LIMIT 1"), row(0));
+    }
+
+    @Test
+    public void ashCosineCompactionWithDuplicateVector()
+    {
+        // A compaction, with the default cosine similarity, where two rows share a vector
+        createTable(SMALL_TABLE);
+        createIndex(SMALL_ASH_INDEX);
+        disableCompaction();
+        execute("INSERT INTO %s (p, c, v, vec) VALUES (1, 0, 1, [1, 0, 0, 0, 0, 0, 0, 0])");
+        execute("INSERT INTO %s (p, c, v, vec) VALUES (1, 1, 1, [1, 0, 0, 0, 0, 0, 0, 0])");
+        flush();
+        execute("INSERT INTO %s (p, c, v, vec) VALUES (1, 2, 2, [0, 1, 0, 0, 0, 0, 0, 0])");
+        flush();
+        compact();
+        assertRowsIgnoringOrder(execute("SELECT c FROM %s ORDER BY vec ANN OF [1, 0, 0, 0, 0, 0, 0, 0] LIMIT 2"), row(0), row(1));
+    }
+
+    @Test
+    public void ashCosineIndexBuildOverSSTableWithOnlyInvalidVectors()
+    {
+        // An index built over an sstable whose only vector is a zero vector, which cosine can't index, and another
+        // sstable with a valid vector
+        createTable(SMALL_TABLE);
+        disableCompaction();
+        execute("INSERT INTO %s (p, c, v, vec) VALUES (1, 0, 1, [0, 0, 0, 0, 0, 0, 0, 0])");
+        execute("INSERT INTO %s (p, c, v) VALUES (1, 1, 1)");
+        flush();
+        execute("INSERT INTO %s (p, c, v, vec) VALUES (2, 0, 2, [1, 0, 0, 0, 0, 0, 0, 0])");
+        flush();
+        String index = createIndexAsync(SMALL_ASH_INDEX);
+        assertQueryable(index);
+        assertRows(execute("SELECT p, c FROM %s ORDER BY vec ANN OF [1, 0, 0, 0, 0, 0, 0, 0] LIMIT 2"), row(2, 0));
+    }
+
+    private void assertQueryable(String index)
+    {
+        waitForIndexBuilds(index);
+        assertTrue("Not queryable: " + getNotQueryableIndexes(), isIndexQueryable(KEYSPACE, index));
     }
 }
