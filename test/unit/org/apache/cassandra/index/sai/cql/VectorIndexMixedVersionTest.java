@@ -100,7 +100,7 @@ public class VectorIndexMixedVersionTest extends VectorTester
     }
 
     /**
-     * Builds a vector index at {@code currentVersion} on an SSTable whose SAI components are of {@code sstableVersion},
+     * Builds a vector index at {@code currentVersion} on an SSTable whose pre-existing SAI components are of {@code sstableVersion},
      * which its graphs must be written in, with JVector format {@code jvectorFormat}. The first segment builds its graph on heap and trains the PQ that the
      * second segment builds its graph with; the second segment has rows without a vector and duplicate vectors.
      */
