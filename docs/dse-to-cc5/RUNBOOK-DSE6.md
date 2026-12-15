@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.24)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.25)
 
-> **Version 2.24, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
+> **Version 2.25, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
 > to check it, and when to stop.
 >
 > **Upgrading from DSE 5.1?** This runbook covers the upgrade from DSE 6.8 and 6.9 only. The upgrade from DSE 5.1.51
@@ -236,7 +236,8 @@ timed-out request may have run, so retry it only if it is idempotent ([CLIENTS.m
 * **The DSE nodes are restarted after the last rollback, and after some others.** After the last rollback every DSE node
   is restarted, with or without internode TLS, before any repair or other operation; after the rollback of a node that
   HCD 2.0 left without a completed drain, or one that shows the sign of a kept messaging version, the DSE nodes are
-  restarted once DSE runs on it, one at a time (section 4, "After the last rollback").
+  restarted once DSE runs on it, one at a time, before the checks of the restore (section 4, "After the last
+  rollback").
 * **Serial reads under contention fail with a write timeout.** A contended `SERIAL` or `LOCAL_SERIAL` read coordinated
   by an upgraded node can fail with `WriteTimeout` (write type `CAS`) on native protocol V4, or `CAS_WRITE_UNKNOWN` on
   V5, where DSE answered `ReadTimeout`. The client gets an error and no data; an application that handles a
@@ -1149,14 +1150,14 @@ step 5 below stops on it (appendix A.2).
 3. <a id="s4-ip3"></a>Step 4 below: the drain, the stop, `systemctl disable hcd` and the drop-in `rolled-back.conf`. A
    hints file that appears after the stop stays: DSE delivers one for a DSE node, and one for a node that runs HCD 2.0
    is handled as the files that remain at the end of step 2. If the drain does not end with `DRAINED` (a failed copy of
-   the truncation records, appendix A.10, is one cause) and the cause cannot be fixed, `systemctl stop hcd` and go on
-   as for a node that cannot be drained, below; step 4 of this list copies the records. If HCD 2.0 no longer runs (it
-   stopped on an error, or the host restarted) and cannot be drained, do not start it again: `systemctl disable hcd`
-   and the drop-in, then go on (without the drain, the DSE nodes are restarted once DSE runs on this node: section 4,
-   "After the last rollback"); DSE replays the commit log HCD 2.0 left and the batches it kept in `system.batches`,
-   the hints files it left for nodes on HCD 2.0 wait as step 2 says, and the time limit runs from the stop. A
-   `TRUNCATE` that HCD 2.0 had not acknowledged when it stopped can be only in its commit log, which step 4 does not
-   read: run it again on DSE after the rollback (appendix A.7).
+   the truncation records, appendix A.10, is one cause) and the cause cannot be fixed, `systemctl stop hcd` and go on as
+   for a node that cannot be drained, below; step 4 of this list copies the records. If HCD 2.0 no longer runs (it
+   stopped on an error, or the host restarted) and cannot be drained, do not start it again: `systemctl disable hcd` and
+   the drop-in, then go on (without the drain, the DSE nodes are restarted once DSE runs on this node, before the checks
+   of the restore: section 4, "After the last rollback"); DSE replays the commit log HCD 2.0 left and the batches it
+   kept in `system.batches`, the hints files it left for nodes on HCD 2.0 wait as step 2 says, and the time limit runs
+   from the stop. A `TRUNCATE` that HCD 2.0 had not acknowledged when it stopped can be only in its commit log, which
+   step 4 does not read: run it again on DSE after the rollback (appendix A.7).
 4. <a id="s4-ip4"></a>With HCD 2.0 stopped and DSE not started, as root, from `<hcd>`, with the options of way back 3
    (section 3b) that find DSE's files: `dsepreflight --truncation-records` copies into `nodes/local` the truncation
    records HCD 2.0 keeps in `system.local` that DSE's file lacks (a crash right after a `TRUNCATE`, or a failed copy,
@@ -1198,20 +1199,21 @@ step 5 below stops on it (appendix A.2).
    With internode TLS on DSE 6.9 and without DSE's legacy TLS port: T0 before starting DSE, T1 to T3 as soon as it has
    started. With several data centers, finish this node's data center before any other (section 3). After the last
    rollback, every DSE node is restarted before any repair or other operation, and after the rollback of a node that HCD
-   2.0 left without a completed drain, or after which the sign shows, the DSE nodes are restarted once DSE runs on it
-   (the end of this section).
+   2.0 left without a completed drain, or after which the sign shows, the DSE nodes are restarted once DSE runs on it,
+   before the checks of the restore in step 6, after its check of the start's log lines (the end of this section).
 6. <a id="s4-ip6"></a>At DSE's start, `system.log` shows `Replaying <commit log directory>/CommitLog-6-<id>.log` and
    `Log replay complete, <n> replayed mutations` (WARN `Skipped <n> mutations from unknown (probably removed) CF with id
    <id>` for HCD 2.0's own system tables is expected), then the lines of "What to expect in the logs at DSE's start";
-   report any other ERROR. No Paxos read is needed: `system.paxos` stays as HCD 2.0 left it, and DSE reads it. Then the
-   checks of the paragraph "Then (SAI: …" below, and `ls <hints_dir>` on this node until no `*-1.hints` file for a node
-   that runs DSE is left (DSE delivers them once their targets are up; a target down for good: as step 3 says for its
-   hints); those for nodes that run HCD 2.0 stay, as step 2 of this list says. A file for a node rolled back after this
-   node can stay with the ERROR `Exception in thread Thread[HintsDispatcher:<n>,1,main]`, cause
-   `java.lang.IllegalArgumentException: serializedSize() called with non-matching version <version>`, in this node's
-   `system.log`: DSE kept the messaging version it used with HCD 2.0 for that node; the file is delivered after the next
-   restart of this node, behind the restart gate below (the restarts after a rollback without a completed drain, or
-   after the last rollback, included). The node can be upgraded again later with section 3 (a new snapshot).
+   report any other ERROR. No Paxos read is needed: `system.paxos` stays as HCD 2.0 left it, and DSE reads it. Then,
+   after the early restarts of the DSE nodes where "After the last rollback" below calls for them, the checks of the
+   paragraph "Then (SAI: …" below, and `ls <hints_dir>` on this node until no `*-1.hints` file for a node that runs DSE
+   is left (DSE delivers them once their targets are up; a target down for good: as step 3 says for its hints); those
+   for nodes that run HCD 2.0 stay, as step 2 of this list says. A file for a node rolled back after this node can stay
+   with the ERROR `Exception in thread Thread[HintsDispatcher:<n>,1,main]`, cause `java.lang.IllegalArgumentException:
+   serializedSize() called with non-matching version <version>`, in this node's `system.log`: DSE kept the messaging
+   version it used with HCD 2.0 for that node; the file is delivered after the next restart of this node, behind the
+   restart gate below (the early restarts, or those after the last rollback, included). The node can be upgraded again
+   later with section 3 (a new snapshot).
 
 <a id="s4-failed"></a>**After a start in place that failed.** DSE is stopped, and HCD 2.0 stays stopped and disabled
 (the rollback in place up to its step 5 is done). If DSE still ran, `nodetool replaybatchlog` and the check of step 0
@@ -1262,19 +1264,23 @@ only by the hint is lost), on DSE after the last rollback ("Time limit"), or F3 
 files still left for nodes on HCD 2.0 stay, as step 2 of the rollback in place says. Then continue.
 
 <a id="s4-step4"></a>**4.** `nodetool drain`, check that it succeeded (exit 0 and `DRAINED`), then
-`systemctl stop hcd && systemctl disable hcd`. The drain also leaves the DSE nodes that are up the messaging version of
-DSE for this node, for its start on DSE: with DSE nodes up, HCD 2.0's `system.log` shows for this drain the INFO
-`Gossiping NET_VERSION <version> before the shutdown and waiting <ms> ms, …`. Without that line, or with the WARN
-`Could not gossip a DSE NET_VERSION before the shutdown; the drain goes on`, handle this rollback as one without a
-completed drain ("After the last rollback" below). A hints file that appears after the stop is handled as step 3 says
-for the files still left. If the drain does not end with `DRAINED` and the cause cannot be fixed (a failed copy of the
+`systemctl stop hcd && systemctl disable hcd`. The drain also sends each DSE node that is up the messaging version of
+DSE for this node, for its start on DSE: with DSE nodes up, HCD 2.0's `system.log` shows for this drain the INFO `Sent
+NET_VERSION <version> to the live DSE peers [<peers>] before the shutdown, and each took it: …`. With the WARN `Sent
+NET_VERSION <version> to the live DSE peers [<peers>] before the shutdown, and [<peers>] did not answer: …` or `Could
+not send a DSE NET_VERSION to the DSE peers before the shutdown; the drain goes on`, or without any of these lines,
+handle this rollback as one without a completed drain ("After the last rollback" below). With a DSE node that does not
+answer, the drain waits up to `request_timeout` before it goes on. A DSE node that is down at the drain is not sent the
+version: if it comes back without a restart, it takes the version from the other nodes; if it restarts, it has no
+version for this node and dials it at its own. A hints file that appears after the stop is handled as step 3 says for
+the files still left. If the drain does not end with `DRAINED` and the cause cannot be fixed (a failed copy of the
 truncation records, appendix A.10, is one cause): `systemctl stop hcd && systemctl disable hcd` all the same; step 5
 copies the records, and the writes the drain did not flush are lost with the `CommitLog-6-*.log` segments the restore
 removes, but for those that reached another replica, which come back with the repair of "Time limit" (or F3); the DSE
-nodes are restarted once DSE runs on this node ("After the last rollback" below). Then create
-`/etc/systemd/system/hcd.service.d/rolled-back.conf` (`[Unit]` and `RefuseManualStart=yes` on two lines), then run
-`systemctl daemon-reload`; `systemctl show -p RefuseManualStart hcd` must print `RefuseManualStart=yes` (never check by
-starting it). The time limit runs from the stop.
+nodes are restarted once DSE runs on this node, before the checks of the restore ("After the last rollback" below). Then
+create `/etc/systemd/system/hcd.service.d/rolled-back.conf` (`[Unit]` and `RefuseManualStart=yes` on two lines), then
+run `systemctl daemon-reload`; `systemctl show -p RefuseManualStart hcd` must print `RefuseManualStart=yes` (never check
+by starting it). The time limit runs from the stop.
 
 <a id="s4-paxos"></a>**Then protect the node's Paxos rounds and commits, before DSE starts:** the restore replaces
 `system.paxos` with the snapshot's, which can lose a value a quorum accepted, bring back an old proposal, or drop a
@@ -1500,7 +1506,7 @@ files of each sstable an `ADD:` line names, then the log. Restore DSE's configur
 started, then the rest below. **With several data centers**, finish this node's data center before any other (section
 3). **After the last rollback**, with or without internode TLS, every DSE node is restarted before any repair or other
 operation, and after the rollback of a node that HCD 2.0 left without a completed drain, or after which the sign
-shows, the DSE nodes are restarted once DSE runs on it (the end of this section).
+shows, the DSE nodes are restarted once DSE runs on it, before the checks below (the end of this section).
 
 <a id="s4-logs"></a>**What to expect in the logs at DSE's start.** The rolled-back node logs at most one ERROR
 `Unexpected error while negotiating internode protocol handshake` per upgraded node; none when no other node runs HCD
@@ -1515,14 +1521,16 @@ node holding a replica of those keyspaces is rolled back: each read finds the la
 sends it to this node; if that replica is rolled back before these reads, both have lost it and an older proposal can
 replay over the committed value. A file with `-- No read is needed after DSE starts.` needs nothing.
 
-Then (SAI: nothing to do if the storage mode was the one of the DSE release, section 2; a DSE 6.8 node that ran
-`DSE_6_9` is expected to rebuild those indexes at its start (section 2), SAI queries on the node incomplete until it
-finishes); keep `metadata/dse-upgrade-in-progress` (DSE does not read it; while it exists HCD 2.0 refuses to start on
-the node outside the mode, appendix A.2): while any node runs HCD 2.0, and, after the last rollback, while the node may
-be upgraded again; delete it only when the upgrade is abandoned for good (section 1 item 6); re-apply NodeSync off and
-internode compression if they were set after the snapshot. Check P1, P2 and P4, table counts at ALL (with several data
-centers, also at `LOCAL_QUORUM` through a node of each), serial reads of a few LWT partitions through every node, and no
-ERROR in its `system.log` but the lines above. Before any other node is upgraded or rolled back, run the `ls` line of 3b
+Then, where "After the last rollback" below calls for them, the early restarts of the DSE nodes, before the checks
+below, which run after them (and again after them if the sign shows only during the checks). Then (SAI: nothing to do if
+the storage mode was the one of the DSE release, section 2; a DSE 6.8 node that ran `DSE_6_9` is expected to rebuild
+those indexes at its start (section 2), SAI queries on the node incomplete until it finishes); keep
+`metadata/dse-upgrade-in-progress` (DSE does not read it; while it exists HCD 2.0 refuses to start on the node outside
+the mode, appendix A.2): while any node runs HCD 2.0, and, after the last rollback, while the node may be upgraded
+again; delete it only when the upgrade is abandoned for good (section 1 item 6); re-apply NodeSync off and internode
+compression if they were set after the snapshot. Check P1, P2 and P4, table counts at ALL (with several data centers,
+also at `LOCAL_QUORUM` through a node of each), serial reads of a few LWT partitions through every node, and no ERROR in
+its `system.log` but the lines above. Before any other node is upgraded or rolled back, run the `ls` line of 3b
 ("Expected load during the mixed phase") on each DSE node of every data center with this node's host id until it prints
 nothing; if a DSE node's files do not shrink between two checks 10 minutes apart, report it. The node can be upgraded
 again later with section 3 (a new snapshot).
@@ -1534,18 +1542,17 @@ section 1 requires, T0 to T3 do not apply. They apply when this node's restored 
 and every request it coordinates fails. With DSE's legacy TLS port, or on DSE 6.8, none applies: if a DSE node still
 shows this node `DN` 10 minutes after DSE started, see section 6.
 
-<a id="s4-gate"></a>*The restart gate*, for every DSE restart of T2, of the restarts after a rollback without a
-completed drain, and of the restart after the last rollback (while a node runs HCD 2.0, also section 3b step 6): restart
-DSE as "Stopping a node" says (`nodetool disablebinary`, wait 15 s, `nodetool drain`, `systemctl restart dse`). Then
-every 10 s run `nodetool status` on the restarted node and on the rolled-back node (the last rolled-back node after the
-last rollback; the restarted node alone when it is that node). The gate is met when the restarted node shows every node
-`UN`, the rolled-back node shows the restarted node `UN`, **and** `nodetool statusbinary` on the restarted node prints
-`running`. Watch the clients' errors (`Unavailable`, timeouts) from the restart on; restart the next node only once the
-gate is met and they are back to the usual rate; if they go on after the gate, restart no other node, run `nodetool
-status` on the coordinators they name, and report. Start no repair until the gate of the last restart is met and the
-errors are back to the usual rate. If the gate is not met within 10 minutes of `systemctl restart dse`, stop: restart no
-other node and report. Do T2's restarts in a quiet period if you can, never while any node other than the rolled-back
-one is down.
+<a id="s4-gate"></a>*The restart gate*, for every DSE restart of T2, of the early restarts after a rollback, and of the
+restart after the last rollback (while a node runs HCD 2.0, also section 3b step 6): restart DSE as "Stopping a node"
+says (`nodetool disablebinary`, wait 15 s, `nodetool drain`, `systemctl restart dse`). Then every 10 s run
+`nodetool status` on the restarted node and on the rolled-back node (the last rolled-back node after the last rollback;
+the restarted node alone when it is that node). The gate is met when the restarted node shows every node `UN`, the
+rolled-back node shows the restarted node `UN`, **and** `nodetool statusbinary` on the restarted node prints `running`.
+Watch the clients' errors (`Unavailable`, timeouts) from the restart on; restart the next node only once the gate is met
+and they are back to the usual rate; if they go on after the gate, restart no other node, run `nodetool status` on the
+coordinators they name, and report. Start no repair until the gate of the last restart is met and the errors are back to
+the usual rate. If the gate is not met within 10 minutes of `systemctl restart dse`, stop: restart no other node and
+report. Do T2's restarts in a quiet period if you can, never while any node other than the rolled-back one is down.
 - <a id="s4-t0"></a>T0. Before starting DSE: if the restored `cassandra.yaml` has a `start_native_transport:` line, set
   it to `false` (T3 restores it); do not add the line if it is absent.
 - <a id="s4-t1"></a>T1. As soon as `nodetool` answers on this node: `nodetool disablebinary`, then
@@ -1588,32 +1595,37 @@ rolled-back node towards a DSE node, one that never left DSE included: `Cannot w
 dispatch of hints when the rolled-back node starts, writes to it timing out and hints for it written again without
 being delivered, reads at `ALL` timing out, repairs failing.
 
-The drain of step 4, when it ends with `DRAINED` and logs the INFO `Gossiping NET_VERSION …` that step 4 names, leaves
-the DSE nodes that are up the messaging version of DSE for the node, which keeps the rollback clear of this. A rollback
-of a node whose HCD 2.0 stopped without that drain (it stopped on an error, the host restarted, the process was killed,
-the drain did not end with `DRAINED`, or step 4 found the INFO missing or the WARN), and a rollback after which the
-sign shows anyway, need more: once DSE runs on that node and the checks of the restore pass on it, restart every DSE
-node of every data center, the node itself excepted, one at a time behind the restart gate, before any other node is
-upgraded or rolled back and before any repair; a node T2 restarted in this rollback is not restarted again. This does
-not replace the restarts below; after the last rollback, the restarts below take its place.
+The drain of step 4, when it ends with `DRAINED` and logs the INFO `Sent NET_VERSION … and each took it` that step 4
+names, sends each DSE node that is up the messaging version of DSE for the node, which keeps the rollback clear of this.
+A rollback of a node whose HCD 2.0 stopped without that drain (it stopped on an error, the host restarted, the process
+was killed, the drain did not end with `DRAINED`, or step 4 found the INFO missing or one of the WARNs it names), and a
+rollback after which the sign shows anyway, need the *early restarts*: once DSE runs on that node (after T3 where it
+applies), restart every DSE node of every data center, the node itself excepted, one at a time behind the restart gate;
+a node T2 restarted in this rollback is not restarted again. They come before the checks of the restore ("Then, where …"
+above, and the hints check of step 6 of the rollback in place), two of which cannot pass while a DSE node still uses a
+pre-4.0 version for the node: a hints file of a DSE node for it does not shrink, and a count at `ALL` through it fails.
+Run those checks after the restarts; if the sign shows only during the checks, restart then and run them again. They
+also come before any other node is upgraded or rolled back and before any repair. After the last rollback, the restarts
+below take their place, at that same point.
 
 Once the checks of the restore pass on the last rolled-back node (after T3 where it applies; the hints check may go on
-meanwhile), and **before any repair, before NodeSync is turned back on, and before any other operation**: restart every
-DSE node of every data center, the rolled-back nodes included, one at a time behind the restart gate, the last
-rolled-back node last; a node T2 restarted in this rollback is not restarted again. Then run the repair on DSE ("Time
-limit"). If a repair on DSE still fails after being run again whole with P1 on every node, or a DSE node logs `Cannot
-write message <verb> … to legacy node` (the rolled-back nodes included), or a WARN with the exception message `Group <x>
-does not support messaging version <x>`, after these restarts, stop and report. DSE logs the two exception messages at
-WARN with their stack trace in `system.log` (after `Encountered error on connection … closing the connection` or
-`Unexpected exception caught in inbound channel pipeline from <addr>; closing.`) and closes the connection, so the
-command finds them. Count those lines, and `called with non-matching version`, on every DSE node after the repair, and
-again once NodeSync has run since it was turned back on (rows of `system_distributed.nodesync_status` whose last
-successful validation started after that time), from the later of the node's last DSE start and the time DSE started on
-the last rolled-back node (`t`, as that node's `system.log` shows it, the same value on every DSE node, in the logs'
-time zone; rotated files first, oldest first, uncompressed; `Cannot write message` is the exception line of DSE's WARN
-`Encountered error on connection … closing the connection` in `system.log`, and also of an ERROR `Unexpected error
-writing message …` for the other messages of the same write and on a connection of large messages; the path is a package
-install's); it must print `0`, and any other output is a stop:
+meanwhile), or before those checks where the paragraph above calls for the early restarts, and **before any repair,
+before NodeSync is turned back on, and before any other operation**: restart every DSE node of every data center, the
+rolled-back nodes included, one at a time behind the restart gate, the last rolled-back node last; a node T2 restarted
+in this rollback is not restarted again. Then run the repair on DSE ("Time limit"). If a repair on DSE still fails after
+being run again whole with P1 on every node, or a DSE node logs `Cannot write message <verb> … to legacy node` (the
+rolled-back nodes included), or a WARN with the exception message `Group <x> does not support messaging version <x>`,
+after these restarts, stop and report. DSE logs the two exception messages at WARN with their stack trace in
+`system.log` (after `Encountered error on connection … closing the connection` or `Unexpected exception caught in
+inbound channel pipeline from <addr>; closing.`) and closes the connection, so the command finds them. Count those
+lines, and `called with non-matching version`, on every DSE node after the repair, and again once NodeSync has run since
+it was turned back on (rows of `system_distributed.nodesync_status` whose last successful validation started after that
+time), from the later of the node's last DSE start and the time DSE started on the last rolled-back node (`t`, as that
+node's `system.log` shows it, the same value on every DSE node, in the logs' time zone; rotated files first, oldest
+first, uncompressed; `Cannot write message` is the exception line of DSE's WARN `Encountered error on connection …
+closing the connection` in `system.log`, and also of an ERROR `Unexpected error writing message …` for the other
+messages of the same write and on a connection of large messages; the path is a package install's); it must print `0`,
+and any other output is a stop:
 ```
 awk -v t='<YYYY-MM-DD HH:MM:SS>' -v d='[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]' '
   BEGIN { if (t !~ ("^" d "$")) { print "t not set"; bad = 1; exit 2 } }
@@ -1769,7 +1781,7 @@ A node's first start in `UPGRADING` is its point of no return: from then on it r
 | `Left DSE 6 hints file <path> in place` or `Marked DSE 6 hints file <file> as corrupt` | appendix A.10 |
 | `Skipped <t> hints of unknown tables and <c> of unknown columns in DSE 6 hints file` | appendix A.10 |
 | A DSE coordinator fails SAI queries (`Cannot write message … to legacy node`) | section 3b step 6b |
-| After a rollback, a repair on DSE fails, writes to the rolled-back node or reads at `ALL` time out, SAI queries through the rolled-back node fail, or a DSE node, the rolled-back node included, logs `Cannot write message <verb> … to legacy node` (for example `READS.MULTI_RANGE_READ`), or a WARN with the exception message `serializedSize() called with non-matching version` or `Group <x> does not support messaging version <x>` | section 4, "After the last rollback": every DSE node is restarted before any repair, with or without internode TLS; after the rollback of a node that HCD 2.0 left without a completed drain, or after which the sign shows, they are restarted one at a time once DSE runs on that node; report it if it happens after the restarts |
+| After a rollback, a repair on DSE fails, writes to the rolled-back node or reads at `ALL` time out, SAI queries through the rolled-back node fail, or a DSE node, the rolled-back node included, logs `Cannot write message <verb> … to legacy node` (for example `READS.MULTI_RANGE_READ`), or a WARN with the exception message `serializedSize() called with non-matching version` or `Group <x> does not support messaging version <x>` | section 4, "After the last rollback": every DSE node is restarted before any repair, with or without internode TLS; after the rollback of a node that HCD 2.0 left without a completed drain, or after which the sign shows, they are restarted one at a time once DSE runs on that node, before the checks of the restore, which then run (again); report it if it happens after the restarts |
 | `WriteTimeout` (write type `CAS`) to a serial read | section 0 |
 | `schema push (ignored)` in `compatstatus`, DSE schema version changed | section 0 |
 | A node, DSE or HCD 2.0, is gone for good (host lost or retired) during the upgrade | below |
@@ -2163,10 +2175,13 @@ hint `Index hints are not supported in clusters below DS 12.` (not counted): sam
 * WARN `Peer <peer> gossips NET_VERSION <n>: it is not a DSE 6 node, the only kind of peer supported below messaging
   version 4.0 in storage_compatibility_mode <mode>` — a node of another release joined: stop and report. WARN `Ignoring
   the NET_VERSION '<value>' gossiped by <peer>: not a messaging version` — report it.
-* INFO `Gossiping NET_VERSION <version> before the shutdown and waiting <ms> ms, so that the DSE peers dial this node at
-  DSE version <version> if it comes back as DSE` — expected at every drain of an upgraded node while DSE nodes are up.
-  WARN `Could not gossip a DSE NET_VERSION before the shutdown; the drain goes on` — if this node is then rolled back,
-  the DSE nodes are restarted as after a rollback without a completed drain (section 4, "After the last rollback").
+* INFO `Sent NET_VERSION <version> to the live DSE peers [<peers>] before the shutdown, and each took it: they dial this
+  node at DSE version <version> if it comes back as DSE` — expected at every drain of an upgraded node while DSE nodes
+  are up. WARN `Sent NET_VERSION <version> to the live DSE peers [<peers>] before the shutdown, and [<peers>] did not
+  answer: those may dial this node at a pre-4.0 version if it comes back as DSE` or `Could not send a DSE NET_VERSION to
+  the DSE peers before the shutdown; the drain goes on` — nothing to do while the node stays on HCD 2.0; if it is rolled
+  back, the early restarts of the DSE nodes (section 4, "After the last rollback"). A DSE node can be named although it
+  took the version, when its answer needed a new connection: the restarts are the safe side.
 * WARN `peer <peer> attempted a pre-4.0 streaming connection (requested version <v>): streaming with DSE peers is not
   supported in storage_compatibility_mode <mode>` — a DSE node tried to stream to this node (a repair or another
   operation run on DSE during the mixed phase): find it and stop it (section 1 item 5).
