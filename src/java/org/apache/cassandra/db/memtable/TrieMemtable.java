@@ -306,6 +306,53 @@ public class TrieMemtable extends AbstractShardedMemtable
         return total;
     }
 
+    /// Samples the rows like [MemtableAverageRowSize], measuring each by walking its branch of the trie with a
+    /// [TriePartitionUpdater.DataSizeWalker], which counts what the updater adds to [#getLiveDataSize]: the primary key
+    /// liveness, the deletions and the cells, but not the keys (clustering, cell paths), which are part of the trie.
+    @Override
+    MemtableAverageRowSize sampleAverageRowSize()
+    {
+        long rowCount = 0;
+        TriePartitionUpdater.DataSizeWalker totalSize = new TriePartitionUpdater.DataSizeWalker();
+        try (OpOrder.Group protectData = readOrdering().start())
+        {
+            Iterator<Map.Entry<ByteComparable.Preencoded, DeletionAwareTrie<Object, TrieTombstoneMarker>>> partitions =
+                mergedTrie.tailTries(Direction.FORWARD, TrieBackedPartition.IS_PARTITION_BOUNDARY).iterator();
+            while (rowCount < MemtableAverageRowSize.MAX_ROWS && partitions.hasNext())
+            {
+                RowBranches rows = new RowBranches(partitions.next().getValue());
+                while (rowCount < MemtableAverageRowSize.MAX_ROWS && rows.hasNext())
+                {
+                    rowCount++;
+                    rows.next().process(Direction.FORWARD, totalSize);
+                }
+            }
+            return new MemtableAverageRowSize(rowCount > 0 ? totalSize.dataSize() / rowCount : 0, operationCount());
+        }
+    }
+
+    /// The branches of the rows of a partition, without the static row and without covering deletions.
+    static class RowBranches
+    extends TrieTailsIterator.DeletionAware<Object, TrieTombstoneMarker, Object, DeletionAwareTrie<Object, TrieTombstoneMarker>>
+    {
+        RowBranches(DeletionAwareTrie<Object, TrieTombstoneMarker> partition)
+        {
+            super(partition.subtrie(TrieBackedPartition.BOTTOM_PATH, null),
+                  Direction.FORWARD,
+                  TrieBackedPartition::rowMarker,
+                  false);
+        }
+
+        @Override
+        protected DeletionAwareTrie<Object, TrieTombstoneMarker> mapContent(Object content,
+                                                                            DeletionAwareTrie<Object, TrieTombstoneMarker> tailTrie,
+                                                                            byte[] bytes,
+                                                                            int byteLength)
+        {
+            return tailTrie;
+        }
+    }
+
     @Override
     public long operationCount()
     {

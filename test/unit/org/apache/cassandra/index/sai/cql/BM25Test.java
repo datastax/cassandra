@@ -1295,6 +1295,10 @@ public class BM25Test extends SAITester
         execute("INSERT INTO %s (k, c, s, n) VALUES (0, 7, 'orange', 1)");
         execute("INSERT INTO %s (k, c, s, n) VALUES (0, 8, 'orange', 0)");
         execute("INSERT INTO %s (k, c, s, n) VALUES (0, 9, 'orange', 0)");
+        // The memtable estimates its row count from its size, so there are enough rows with n = 1 and 'orange' for n = 1
+        // not to be selective
+        for (int c = 10; c < 2000; c++)
+            execute("INSERT INTO %s (k, c, s, n) VALUES (0, ?, 'orange', 1)", c);
 
         // Verify BM25-only queries
 
@@ -1371,53 +1375,58 @@ public class BM25Test extends SAITester
     @Test
     public void testPlanningOnHybridQueriesWithIntersection()
     {
-        createTable("CREATE TABLE %s (k int PRIMARY KEY, a int, b int, s text)");
+        createTable("CREATE TABLE %s (k int, c int, a int, b int, s text, PRIMARY KEY (k, c))");
         createIndex("CREATE CUSTOM INDEX ON %s(a) USING 'StorageAttachedIndex'");
         createIndex("CREATE CUSTOM INDEX ON %s(b) USING 'StorageAttachedIndex'");
         createIndex("CREATE CUSTOM INDEX ON %s(s) USING 'StorageAttachedIndex' WITH OPTIONS = { 'index_analyzer': 'standard' }");
 
-        execute("INSERT INTO %s (k, a, b, s) VALUES (0, 0, 0, 'apple')");
-        execute("INSERT INTO %s (k, a, b, s) VALUES (1, 0, 1, 'apple')");
-        execute("INSERT INTO %s (k, a, b, s) VALUES (2, 1, 0, 'apple')");
-        execute("INSERT INTO %s (k, a, b, s) VALUES (3, 1, 1, 'orange')");
-        execute("INSERT INTO %s (k, a, b, s) VALUES (4, 1, 1, 'orange')");
-        execute("INSERT INTO %s (k, a, b, s) VALUES (5, 1, 1, 'orange')");
-        execute("INSERT INTO %s (k, a, b, s) VALUES (6, 1, 1, 'orange')");
-        execute("INSERT INTO %s (k, a, b, s) VALUES (7, 1, 1, 'orange')");
-        execute("INSERT INTO %s (k, a, b, s) VALUES (8, 1, 1, 'orange')");
-        execute("INSERT INTO %s (k, a, b, s) VALUES (9, 1, 1, 'orange')");
+        execute("INSERT INTO %s (k, c, a, b, s) VALUES (0, 0, 0, 0, 'apple')");
+        execute("INSERT INTO %s (k, c, a, b, s) VALUES (0, 1, 0, 1, 'apple')");
+        execute("INSERT INTO %s (k, c, a, b, s) VALUES (0, 2, 1, 0, 'apple')");
+        execute("INSERT INTO %s (k, c, a, b, s) VALUES (0, 3, 1, 1, 'orange')");
+        execute("INSERT INTO %s (k, c, a, b, s) VALUES (0, 4, 1, 1, 'orange')");
+        execute("INSERT INTO %s (k, c, a, b, s) VALUES (0, 5, 1, 1, 'orange')");
+        execute("INSERT INTO %s (k, c, a, b, s) VALUES (0, 6, 1, 1, 'orange')");
+        execute("INSERT INTO %s (k, c, a, b, s) VALUES (0, 7, 1, 1, 'orange')");
+        execute("INSERT INTO %s (k, c, a, b, s) VALUES (0, 8, 1, 1, 'orange')");
+        execute("INSERT INTO %s (k, c, a, b, s) VALUES (0, 9, 1, 1, 'orange')");
+        // The memtable estimates its row count from its size, so there are enough rows with a = 1 and b = 1 for them
+        // not to be selective. They are in one partition, because the size of each partition is not part of a row's.
+        for (int c = 10; c < 2000; c++)
+            execute("INSERT INTO %s (k, c, a, b, s) VALUES (0, ?, 1, 1, 'orange')", c);
 
         // When the BM25 orderer is more selective than the WHERE intersection, sort-then-filter (Bm25IndexScan) is chosen
-        assertThatPlanFor("SELECT k FROM %s WHERE a = 1 AND b = 1 ORDER BY s BM25 OF 'apple' LIMIT 1")
+        assertThatPlanFor("SELECT c FROM %s WHERE a = 1 AND b = 1 ORDER BY s BM25 OF 'apple' LIMIT 1")
                 .uses(Plan.Bm25IndexScan.class);
 
         // When the WHERE filters combined with the BM25 term are more selective than the BM25 orderer alone,
         // filter-then-sort is chosen and the BM25 term scan is included in the intersection.
-        assertThatPlanFor("SELECT k FROM %s WHERE a = 0 AND b = 1 ORDER BY s BM25 OF 'apple' LIMIT 1", row(1))
+        assertThatPlanFor("SELECT c FROM %s WHERE a = 0 AND b = 1 ORDER BY s BM25 OF 'apple' LIMIT 1", row(1))
                 .uses(Plan.NumericIndexScan.class, Plan.LiteralIndexScan.class);
 
         // When the WHERE intersection is very selective, filter-then-sort is chosen over sort-then-filter
-        assertThatPlanFor("SELECT k FROM %s WHERE a = 0 AND b = 0 ORDER BY s BM25 OF 'orange' LIMIT 1")
+        assertThatPlanFor("SELECT c FROM %s WHERE a = 0 AND b = 0 ORDER BY s BM25 OF 'orange' LIMIT 1")
                 .uses(Plan.NumericIndexScan.class);
 
         // When the BM25 term is already explicitly present in the WHERE clause, filter-then-sort is chosen without duplicate scans
-        assertThatPlanFor("SELECT k FROM %s WHERE s : 'apple' AND a = 0 AND b = 1 ORDER BY s BM25 OF 'apple' LIMIT 1", row(1))
+        assertThatPlanFor("SELECT c FROM %s WHERE s : 'apple' AND a = 0 AND b = 1 ORDER BY s BM25 OF 'apple' LIMIT 1", row(1))
                 .uses(Plan.NumericIndexScan.class, Plan.LiteralIndexScan.class);
 
-        // Single selective filter vs non-selective BM25 orderer chooses filter-then-sort
-        assertThatPlanFor("SELECT k FROM %s WHERE a = 0 ORDER BY s BM25 OF 'orange' LIMIT 1")
-                .uses(Plan.NumericIndexScan.class, Plan.LiteralIndexScan.class);
+        // Single selective filter vs non-selective BM25 orderer chooses filter-then-sort, and the BM25 term scan is not
+        // worth including in the intersection because nearly all rows have the term
+        assertThatPlanFor("SELECT c FROM %s WHERE a = 0 ORDER BY s BM25 OF 'orange' LIMIT 1")
+                .uses(Plan.NumericIndexScan.class);
 
         // Single non-selective filter vs selective BM25 orderer chooses sort-then-filter
-        assertThatPlanFor("SELECT k FROM %s WHERE a = 1 ORDER BY s BM25 OF 'apple' LIMIT 1", row(2))
+        assertThatPlanFor("SELECT c FROM %s WHERE a = 1 ORDER BY s BM25 OF 'apple' LIMIT 1", row(2))
                 .uses(Plan.Bm25IndexScan.class);
 
         // Single filter vs identical BM25 orderer chooses sort-then-filter
-        assertThatPlanFor("SELECT k FROM %s WHERE s : 'apple' ORDER BY s BM25 OF 'apple' LIMIT 1", row(1))
+        assertThatPlanFor("SELECT c FROM %s WHERE s : 'apple' ORDER BY s BM25 OF 'apple' LIMIT 1", row(0))
                 .uses(Plan.Bm25IndexScan.class);
 
         // BM25 orderer alone chooses sort (it's not added as a filter)
-        assertThatPlanFor("SELECT k FROM %s ORDER BY s BM25 OF 'apple' LIMIT 1", row(1))
+        assertThatPlanFor("SELECT c FROM %s ORDER BY s BM25 OF 'apple' LIMIT 1", row(0))
                 .uses(Plan.Bm25IndexScan.class);
     }
 
