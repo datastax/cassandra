@@ -198,9 +198,12 @@ public class V1OnDiskFormat implements OnDiskFormat
         IndexContext context = index.getIndexContext();
         IndexComponents.ForWrite perIndexComponents = indexDescriptor.newPerIndexComponentsForWrite(context);
         MemtableIndex memtableIndex = tracker.opType() == OperationType.FLUSH ? context.getPendingMemtableIndex(tracker) : null;
-        // If we're not flushing, we haven't yet started the initialization build, or the components are written at
-        // another version than the memtable index's, flush from SSTable contents (no memtable index means nothing
-        // to flush).
+        // Build the index from the SSTable's rows instead of writing the memtable index if this isn't a flush, the
+        // initial build hasn't started yet, or the components are written in another version than the memtable
+        // index's. A memtable index keeps the version of its memtable, while the components take the table's version
+        // when the flush starts, which differs if the version selected for the keyspace changed at runtime in between.
+        // A memtable index written into components of another version can miss rows, such as an analyzed index across
+        // version ec. A flush without a memtable index has nothing to write.
         if (tracker.opType() != OperationType.FLUSH
             || !index.canFlushFromMemtableIndex()
             || (memtableIndex != null && !perIndexComponents.version().equals(memtableIndex.version())))
