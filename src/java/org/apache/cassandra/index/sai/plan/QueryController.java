@@ -125,7 +125,7 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
                                                                          "to rows, but the table, or a memtable or sstable " +
                                                                          "index of an index the query uses, has the " +
                                                                          "partition-aware version aa. Select SAI version " +
-                                                                         "ga, flush the table and run nodetool " +
+                                                                         "%s or later, flush the table and run nodetool " +
                                                                          "upgradesstables -a.";
     private static final Logger logger = LoggerFactory.getLogger(QueryController.class);
 
@@ -219,7 +219,10 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
         this.indexFeatureSet = indexFeatureSet;
         // A scored ordering reads the scored rows, which partition-aware keys can't identify within a partition.
         if (orderer != null && (orderer.isANN() || orderer.isBM25()) && !indexFeatureSet.isRowAware() && cfs.metadata().hasClustering())
-            throw new FeatureNeedsIndexRebuildException(String.format(SCORED_ORDERING_NEEDS_ROW_AWARE_INDEXES, orderer.getIndexName()));
+        {
+            Version required = orderer.isBM25() ? Version.BM25_EARLIEST : Version.JVECTOR_EARLIEST;
+            throw new FeatureNeedsIndexRebuildException(String.format(SCORED_ORDERING_NEEDS_ROW_AWARE_INDEXES, orderer.getIndexName(), required));
+        }
         this.ranges = dataRanges(command);
         this.mergeRange = merge(ranges);
 
