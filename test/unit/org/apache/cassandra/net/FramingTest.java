@@ -350,6 +350,13 @@ public class FramingTest
                 {
                     start = 0;
                 }
+                else if (!lengthIsReadable(message, limit - messageStart, messagingVersion))
+                {
+                    // the header is still incomplete, and stashed
+                    Assert.assertTrue(out.isEmpty());
+                    i = limit;
+                    continue;
+                }
                 else  if (!lengthIsReadable(message, i - messageStart, messagingVersion))
                 {
                     // we should have an initial frame containing only some prefix of the message (probably 64 bytes)
@@ -377,10 +384,14 @@ public class FramingTest
                 }
                 else if (message.length > LARGE_MESSAGE_THRESHOLD)
                 {
-                    FrameDecoder.IntactFrame frame = (FrameDecoder.IntactFrame) out.get(outIndex++);
-                    Assert.assertFalse(frame.isSelfContained);
-                    // verify next portion of a large message
-                    verify(message, start, limit - messageStart, frame.contents);
+                    // verify next portion of a large message; a read that brings none (an empty read, or one ending
+                    // with the header) adds no frame
+                    if (start < limit - messageStart)
+                    {
+                        FrameDecoder.IntactFrame frame = (FrameDecoder.IntactFrame) out.get(outIndex++);
+                        Assert.assertFalse(frame.isSelfContained);
+                        verify(message, start, limit - messageStart, frame.contents);
+                    }
 
                     Assert.assertEquals(outIndex, out.size());
                     for (FrameDecoder.Frame f : out)
@@ -499,6 +510,195 @@ public class FramingTest
             assertRefused(Message.InvalidPre40MessageException.class, legacyHeader(4, 0, -1));
             assertRefused(Message.OversizedMessageException.class, legacyHeader(4, 0, Integer.MAX_VALUE));
         });
+    }
+
+    /**
+     * A large pre-4.0 message whose header arrives in two reads, the second ending exactly at the end of the header,
+     * followed by its body and a small message: the large message reads back whole from its frames, and the small
+     * message follows in a contained frame.
+     */
+    @Test
+    public void testLegacyLargeMessageHeaderSplitAtPayload()
+    {
+        inDse6Mode(() -> {
+            Random random = new Random(0);
+            byte[] payload = randomishBytes(random, LARGE_MESSAGE_THRESHOLD + 1, LARGE_MESSAGE_THRESHOLD + 1024);
+            byte[] large = serializeLegacy(payload);
+            byte[] small = serializeLegacy(randomishBytes(random, 1, 64));
+            int headerEnd = 0;
+            while (!lengthIsReadable(large, headerEnd, VERSION_3014))
+                ++headerEnd;
+            byte[] stream = new byte[large.length + small.length];
+            System.arraycopy(large, 0, stream, 0, large.length);
+            System.arraycopy(small, 0, stream, large.length, small.length);
+
+            FrameDecoderLegacy decoder = new FrameDecoderLegacy(GlobalBufferPoolAllocator.instance, VERSION_3014);
+            List<FrameDecoder.Frame> out = new ArrayList<>();
+            decoder.decode(out, legacyBytes(stream, 0, 6));
+            decoder.decode(out, legacyBytes(stream, 6, headerEnd));
+            decoder.decode(out, legacyBytes(stream, headerEnd, stream.length));
+
+            List<ShareableBytes> largeFrames = new ArrayList<>();
+            FrameDecoder.IntactFrame contained = null;
+            for (FrameDecoder.Frame frame : out)
+            {
+                FrameDecoder.IntactFrame intact = (FrameDecoder.IntactFrame) frame;
+                if (intact.isSelfContained)
+                    contained = intact;
+                else
+                    largeFrames.add(intact.contents);
+            }
+
+            try (ChunkedInputPlus input = ChunkedInputPlus.of(largeFrames))
+            {
+                Message<byte[]> message =
+                    Message.serializer.deserialize(input, FBUtilities.getBroadcastAddressAndPort(), VERSION_3014);
+                Assert.assertArrayEquals(payload, message.payload);
+                Assert.assertEquals(0, input.remainder());
+            }
+            catch (IOException e)
+            {
+                throw new AssertionError(e);
+            }
+            Assert.assertNotNull(contained);
+            verify(small, contained.contents);
+            contained.release();
+            Assert.assertNull(decoder.stash);
+        });
+    }
+
+    /**
+     * A small, a large and a small pre-4.0 message read in three parts, with an empty read after the first and the
+     * second part: split at every pair of points from the start of the stream to past the stash of the large message's
+     * header, at every pair around the end of its body, and at every point of the first range with a point just around
+     * the end of the body. No frame is empty, and each message reads back whole from its frames.
+     */
+    @Test
+    public void testLegacyLargeMessageSplitAtEveryBoundary()
+    {
+        inDse6Mode(() -> {
+            Random random = new Random(1);
+            byte[][] payloads = { randomishBytes(random, 1, 64),
+                                  randomishBytes(random, LARGE_MESSAGE_THRESHOLD + 1, LARGE_MESSAGE_THRESHOLD + 1024),
+                                  randomishBytes(random, 1, 64) };
+            byte[][] messages = new byte[payloads.length][];
+            int length = 0;
+            for (int i = 0; i < payloads.length; i++)
+            {
+                messages[i] = serializeLegacy(payloads[i]);
+                length += messages[i].length;
+            }
+            byte[] stream = new byte[length];
+            for (int i = 0, offset = 0; i < messages.length; offset += messages[i].length, i++)
+                System.arraycopy(messages[i], 0, stream, offset, messages[i].length);
+
+            int largeStart = messages[0].length;
+            int largeEnd = largeStart + messages[1].length;
+            int headerEnd = 0;
+            while (!lengthIsReadable(messages[1], headerEnd, VERSION_3014))
+                ++headerEnd;
+            // the decoder stashes at least 64 bytes of a header it cannot read yet
+            int stashEnd = largeStart + Math.max(64, headerEnd);
+            ShareableBytes bytes = legacyBytes(stream, 0, stream.length);
+            for (int first = 0; first <= stashEnd + 2; first++)
+            {
+                for (int second = first; second <= stashEnd + 2; second++)
+                    assertSplitDecodes(bytes, first, second, messages, payloads);
+                for (int second = largeEnd - 2; second <= largeEnd + 2; second++)
+                    assertSplitDecodes(bytes, first, second, messages, payloads);
+                assertSplitDecodes(bytes, first, stream.length, messages, payloads);
+            }
+            for (int first = largeEnd - 66; first <= stream.length; first++)
+                for (int second = first; second <= stream.length; second++)
+                    assertSplitDecodes(bytes, first, second, messages, payloads);
+            bytes.release();
+            Assert.assertTrue(bytes.isReleased());
+        });
+    }
+
+    /** Decodes the stream in reads split at the two points, with an empty read after each, and checks the frames. */
+    private static void assertSplitDecodes(ShareableBytes bytes, int first, int second, byte[][] messages,
+                                           byte[][] payloads)
+    {
+        int end = bytes.get().limit();
+        FrameDecoderLegacy decoder = new FrameDecoderLegacy(GlobalBufferPoolAllocator.instance, VERSION_3014);
+        List<FrameDecoder.Frame> out = new ArrayList<>();
+        decoder.decode(out, bytes.slice(0, first));
+        decoder.decode(out, bytes.slice(first, first));
+        decoder.decode(out, bytes.slice(first, second));
+        decoder.decode(out, bytes.slice(second, second));
+        decoder.decode(out, bytes.slice(second, end));
+        try
+        {
+            assertFramesCarry(out, messages, payloads);
+            Assert.assertNull(decoder.stash);
+        }
+        catch (Throwable t)
+        {
+            throw new AssertionError("reads split at " + first + " and " + second, t);
+        }
+    }
+
+    /**
+     * The frames of a pre-4.0 stream carry its messages in order: none is empty, a self-contained frame holds whole
+     * messages, and the frames of a large message read back as {@link InboundMessageHandler} reads them. Releases them.
+     */
+    private static void assertFramesCarry(List<FrameDecoder.Frame> frames, byte[][] messages, byte[][] payloads)
+    throws IOException
+    {
+        int next = 0;
+        List<ShareableBytes> large = new ArrayList<>();
+        int largeLength = 0;
+        for (FrameDecoder.Frame frame : frames)
+        {
+            FrameDecoder.IntactFrame intact = (FrameDecoder.IntactFrame) frame;
+            Assert.assertTrue("an empty frame", intact.contents.hasRemaining());
+            if (intact.isSelfContained)
+            {
+                Assert.assertTrue("a self-contained frame inside a large message", large.isEmpty());
+                while (intact.contents.hasRemaining())
+                {
+                    ShareableBytes message = intact.contents.sliceAndConsume(messages[next].length);
+                    verify(messages[next++], message);
+                    message.release();
+                }
+                intact.release();
+                continue;
+            }
+
+            Assert.assertTrue(messages[next].length > LARGE_MESSAGE_THRESHOLD);
+            large.add(intact.contents);
+            largeLength += intact.contents.remaining();
+            Assert.assertTrue("a frame past the end of a large message", largeLength <= messages[next].length);
+            if (largeLength < messages[next].length)
+                continue;
+
+            try (ChunkedInputPlus input = ChunkedInputPlus.of(large))
+            {
+                Message<byte[]> message =
+                    Message.serializer.deserialize(input, FBUtilities.getBroadcastAddressAndPort(), VERSION_3014);
+                Assert.assertArrayEquals(payloads[next++], message.payload);
+                Assert.assertEquals(0, input.remainder());
+            }
+            large = new ArrayList<>();
+            largeLength = 0;
+        }
+        Assert.assertTrue("a large message not read whole", large.isEmpty());
+        Assert.assertEquals(messages.length, next);
+    }
+
+    private static byte[] serializeLegacy(byte[] payload)
+    {
+        Message<byte[]> message = Message.out(LEGACY_VERB, payload);
+        try (DataOutputBuffer out = new DataOutputBuffer(message.serializedSize(VERSION_3014)))
+        {
+            Message.serializer.serialize(message, out, VERSION_3014);
+            return out.toByteArray();
+        }
+        catch (IOException e)
+        {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static byte[] legacyHeader(int addressSize, int paramCount, int payloadSize)

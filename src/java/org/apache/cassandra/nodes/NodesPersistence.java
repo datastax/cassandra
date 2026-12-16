@@ -103,9 +103,7 @@ public class NodesPersistence implements INodesPersistence
     private static final List<String> LOCAL_PORT_COLUMNS = ImmutableList.of("broadcast_port",
                                                                             "listen_port",
                                                                             "rpc_port");
-    private static final List<String> LOCAL_DSE_COLUMNS = LOCAL_COLUMNS.stream()
-                                                                       .filter(c -> !LOCAL_PORT_COLUMNS.contains(c))
-                                                                       .collect(ImmutableList.toImmutableList());
+    private static final List<String> LOCAL_DSE_COLUMNS = localDseColumns();
     private static final String INSERT_LOCAL_DSE_STMT = insertLocal(LOCAL_DSE_COLUMNS);
 
     private static final String INSERT_PEER_STMT = format("INSERT INTO system.%s (" +
@@ -142,6 +140,15 @@ public class NodesPersistence implements INodesPersistence
                       StringUtils.join(localColumns, ", "),
                       StringUtils.join(COMMON_COLUMNS, ", "),
                       StringUtils.repeat("?", ", ", localColumns.size() + COMMON_COLUMNS.size()));
+    }
+
+    private static List<String> localDseColumns()
+    {
+        ImmutableList.Builder<String> columns = ImmutableList.builder();
+        for (String column : LOCAL_COLUMNS)
+            if (!LOCAL_PORT_COLUMNS.contains(column))
+                columns.add(column);
+        return columns.build();
     }
 
     @Override
@@ -190,8 +197,10 @@ public class NodesPersistence implements INodesPersistence
         // DSE 5.1 parses it at its start after a rollback, as the version it upgrades from
         String releaseVersion = release != null && DseCompat.isDse51() ? DseCompat.dse51StoredReleaseVersion(release)
                                                                        : serializeCassandraVersion(release);
-        Object[] values = ArrayUtils.addAll(columns.stream().map(local::get).toArray(),
-                                            serializeCommonInfo(info, releaseVersion));
+        Object[] localValues = new Object[columns.size()];
+        for (int i = 0; i < localValues.length; i++)
+            localValues[i] = local.get(columns.get(i));
+        Object[] values = ArrayUtils.addAll(localValues, serializeCommonInfo(info, releaseVersion));
         QueryProcessor.executeInternal(dse ? INSERT_LOCAL_DSE_STMT : INSERT_LOCAL_STMT, values);
     }
 
