@@ -17,6 +17,7 @@
  * Bump netty to 4.1.142.Final (WS-2026-0284 and related) and netty-tcnative-boringssl-static to 2.0.87.Final (CNDB-20445)
  * Bump guava to 33.8.0-jre (CVE-2026-118042) (CNDB-20636)
  * Bump jackson-core, jackson-databind, jackson-datatype-jsr310 and jackson-dataformat-yaml to 2.21.10 (CVE-2026-142546, CVE-2026-142547, CVE-2026-142548 and CVE-2026-150521) (CNDB-20632)
+ * Bump assertj-core to 3.27.7 (CVE-2026-24400) (CNDB-20710)
  * Separate memtable memory usage tracking from limit checking, and fixes a a flush writeBarrier deadlock (CASSANDRA-21019)
 5.0.7
  * Clear BTree.FastBuilder saved overflow state on reset to prevent cross-table column contamination after schema disagreement (CASSANDRA-21216, CASSANDRA-21260)
