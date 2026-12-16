@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntToDoubleFunction;
 import java.util.stream.IntStream;
 
 import org.junit.Test;
@@ -206,6 +207,14 @@ public class VectorSiftSmallTest extends VectorTester.Versioned
         var baseVectors = readFvecs(String.format("test/data/%s/%s_base.fvecs", DATASET, DATASET));
         var queryVectors = readFvecs(String.format("test/data/%s/%s_query.fvecs", DATASET, DATASET));
         var groundTruth = readIvecs(String.format("test/data/%s/%s_groundtruth.ivecs", DATASET, DATASET));
+        // Top-1 recall needs more queries than siftsmall's 100: with 100, each query is worth 1%, so a single miss can
+        // fail the test. So top-1 is measured over 1,000 queries drawn at random from SIFT1M's 10,000 (siftsmall's 100
+        // are the first 100 of those), against exact Euclidean ground truth over siftsmall's base vectors. Top-100
+        // keeps siftsmall's 100 queries: they already score 10,000 neighbors, so its recall moves in 0.01% steps.
+        var top1Queries = readFvecs(String.format("test/data/%s/%s_query1000.fvecs", DATASET, DATASET));
+        var top1GroundTruth = readIvecs(String.format("test/data/%s/%s_groundtruth1000.ivecs", DATASET, DATASET));
+        IntToDoubleFunction recallAt = topK -> topK == 1 ? testRecall(1, top1Queries, top1GroundTruth)
+                                                         : testRecall(topK, queryVectors, groundTruth);
 
         // Create table and index
         createTable();
@@ -224,27 +233,31 @@ public class VectorSiftSmallTest extends VectorTester.Versioned
         }
         for (int topK : List.of(1, 100))
         {
-            double recall = testRecall(topK, queryVectors, groundTruth);
-            assertTrue("Pre-compaction recall is " + recall, recall > 0.975);
+            double recall = recallAt.applyAsDouble(topK);
+            assertTrue("Pre-compaction recall@" + topK + " is " + recall, recall > (topK == 1 ? 0.97 : 0.995));
         }
 
-        // When NVQ is enabled, we expect worse recall
-        float postCompactionRecall = JVectorVersionUtil.ENABLE_NVQ ? 0.9499f : 0.975f;
+        // When NVQ is enabled, we expect worse recall. Over these queries a compacted graph finds the exact nearest
+        // neighbor for about 97% of them (96% with NVQ) and keeps top-100 recall above 0.999 (0.996 with NVQ).
+        double postCompactionRecall = JVectorVersionUtil.ENABLE_NVQ ? 0.94 : 0.95;
+        double postCompactionTop100Recall = JVectorVersionUtil.ENABLE_NVQ ? 0.99 : 0.995;
 
         // Take the CassandraOnHeapGraph code path.
         compact();
         for (int topK : List.of(1, 100))
         {
-            var recall = testRecall(topK, queryVectors, groundTruth);
-            assertTrue("Post-compaction recall is " + recall, recall > postCompactionRecall);
+            var recall = recallAt.applyAsDouble(topK);
+            assertTrue("Post-compaction recall@" + topK + " is " + recall,
+                       recall > (topK == 1 ? postCompactionRecall : postCompactionTop100Recall));
         }
 
         // Compact again to take the CompactionGraph code path.
         compact();
         for (int topK : List.of(1, 100))
         {
-            var recall = testRecall(topK, queryVectors, groundTruth);
-            assertTrue("Post-compaction recall is " + recall, recall > postCompactionRecall);
+            var recall = recallAt.applyAsDouble(topK);
+            assertTrue("Post-compaction recall@" + topK + " is " + recall,
+                       recall > (topK == 1 ? postCompactionRecall : postCompactionTop100Recall));
         }
 
         // Force the PQ training size so that the CompactionGraph refine path runs halfway through the build
@@ -260,8 +273,9 @@ public class VectorSiftSmallTest extends VectorTester.Versioned
         }
         for (int topK : List.of(1, 100))
         {
-            var recall = testRecall(topK, queryVectors, groundTruth);
-            assertTrue("Post-refinement recall is " + recall, recall > postCompactionRecall);
+            var recall = recallAt.applyAsDouble(topK);
+            assertTrue("Post-refinement recall@" + topK + " is " + recall,
+                       recall > (topK == 1 ? postCompactionRecall : postCompactionTop100Recall));
         }
     }
 
