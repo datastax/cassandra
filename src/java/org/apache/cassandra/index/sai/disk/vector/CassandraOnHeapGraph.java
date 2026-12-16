@@ -787,7 +787,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
 
     private VectorCompressor<?> writePQ(SequentialWriter writer, V5VectorPostingsWriter.RemappedPostings remapped, IndexContext indexContext, boolean writeFusedPQ) throws IOException
     {
-        var preferredCompression = sourceModel.compressionProvider.apply(vectorValues.dimension());
+        var preferredCompression = indexContext.getIndexWriterConfig().getPreferredCompression(vectorValues.dimension());
 
         // Build encoder and compress vectors
         VectorCompressor<?> compressor = null; // will be null if we can't compress
