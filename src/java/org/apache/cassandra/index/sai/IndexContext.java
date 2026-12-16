@@ -288,7 +288,7 @@ public class IndexContext
     {
         return liveMemtables.computeIfAbsent(memtable, mt -> {
             StorageAttachedIndexGroup group = StorageAttachedIndexGroup.getIndexGroup(cfs);
-            Version version = group == null ? version() : group.memtableVersion(mt);
+            Version version = group == null ? Version.current(keyspace) : group.memtableVersion(mt);
             return MemtableIndex.createIndex(this, mt, version.canWrite(this) ? version : Version.LATEST);
         });
     }
@@ -487,16 +487,6 @@ public class IndexContext
     // but they are not a problem as post-filtering would get rid of them.
     // The keys matched in other indexes cannot be safely subtracted
     // as indexes may contain false positives caused by deletes and updates.
-    private static boolean hasPartitionAwareIndex(Collection<MemtableIndex> memtables)
-    {
-        for (MemtableIndex memtable : memtables)
-        {
-            if (!memtable.version().onDiskFormat().indexFeatureSet().isRowAware())
-                return true;
-        }
-        return false;
-    }
-
     private KeyRangeIterator getNonEqIterator(QueryContext context, Collection<MemtableIndex> memtables, Expression expression, AbstractBounds<PartitionPosition> keyRange)
     {
         KeyRangeIterator allKeys = scanMemtable(keyRange, memtables);
@@ -510,6 +500,16 @@ public class IndexContext
             KeyRangeIterator matchedKeys = searchMemtable(context, memtables, negExpression, keyRange);
             return KeyRangeAntiJoinIterator.create(allKeys, matchedKeys);
         }
+    }
+
+    private static boolean hasPartitionAwareIndex(Collection<MemtableIndex> memtables)
+    {
+        for (MemtableIndex memtable : memtables)
+        {
+            if (!memtable.version().onDiskFormat().indexFeatureSet().isRowAware())
+                return true;
+        }
+        return false;
     }
 
     public KeyRangeIterator searchMemtable(QueryContext context, Collection<MemtableIndex> memtables, Expression expression, AbstractBounds<PartitionPosition> keyRange)
