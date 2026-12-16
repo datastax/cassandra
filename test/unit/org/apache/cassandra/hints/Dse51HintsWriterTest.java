@@ -57,7 +57,6 @@ import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.RangeTombstone;
 import org.apache.cassandra.db.SerializationHeader;
 import org.apache.cassandra.db.Slice;
-import org.apache.cassandra.db.TypeSizes;
 import org.apache.cassandra.db.context.CounterContext;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.UTF8Type;
@@ -677,8 +676,9 @@ public class Dse51HintsWriterTest extends CQLTester
 
     /**
      * A LIVE complex deletion is written at 11 as the delta DSE 5.1 adds to the header's minimum to get its LIVE, so
-     * DSE 5.1 stores no deletion for an appended collection; that delta is longer than 12's, so a hint that fits at 12
-     * may not at 11. After the flag drop the hint is read at 10, LIVE, and sent at 12 as written there.
+     * DSE 5.1 stores no deletion for an appended collection. The hint is sized at 11, the messaging version of the
+     * file, and refused only above that size. After the flag drop the hint is read at 10, LIVE, and encoded at 12 as
+     * the same hint is outside the DSE modes.
      */
     @Test
     public void aLiveComplexDeletionIsLiveForDse51AndAfterTheFlagDrop() throws Throwable
@@ -723,13 +723,13 @@ public class Dse51HintsWriterTest extends CQLTester
         }
 
         long at11 = Hint.serializer.serializedSize(hint, V11);
-        long at12 = Hint.serializer.serializedSize(hint, MessagingService.VERSION_40);
-        assertThat(at11 - at12).isEqualTo(TypeSizes.sizeofUnsignedVInt(Integer.MAX_VALUE - (int) nowInSec) - 1);
-        assertThat(Dse51Hints.refusal(hint, (int) at12).counted).isEqualTo(Dse51Hints.REFUSED_LARGE_HINT);
+        assertThat(record.length).as("the stored length").isEqualTo(at11);
+        // a hint whose size counts the 32-bit delta of a LIVE complex deletion is refused only above that size
         assertThat(Dse51Hints.refusal(hint, (int) at11)).isNull();
+        assertThat(Dse51Hints.refusal(hint, (int) at11 - 1).counted).isEqualTo(Dse51Hints.REFUSED_LARGE_HINT);
 
-        byte[] at12Bytes = serializedAt(hint, MessagingService.VERSION_40);
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.UPGRADING);
+        byte[] at12Bytes = serializedAt(hint, MessagingService.VERSION_40);
         Hint afterTheFlagDrop = deserializedAt(record, MessagingService.VERSION_30);
         Row row = afterTheFlagDrop.mutation().getPartitionUpdates().iterator().next()
                                   .getRow(Clustering.make(Int32Type.instance.decompose(1)));
