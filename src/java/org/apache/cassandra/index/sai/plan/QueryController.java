@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.NavigableSet;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -61,10 +62,13 @@ import org.apache.cassandra.db.PartitionPosition;
 import org.apache.cassandra.db.PartitionRangeReadCommand;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.ReadExecutionController;
+import org.apache.cassandra.db.RegularAndStaticColumns;
 import org.apache.cassandra.db.SinglePartitionReadCommand;
+import org.apache.cassandra.db.Slices;
 import org.apache.cassandra.db.filter.ClusteringIndexFilter;
 import org.apache.cassandra.db.filter.ClusteringIndexNamesFilter;
 import org.apache.cassandra.db.filter.ClusteringIndexSliceFilter;
+import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.filter.DataLimits;
 import org.apache.cassandra.db.filter.IndexHints;
 import org.apache.cassandra.db.filter.OptimizerOptions;
@@ -75,7 +79,9 @@ import org.apache.cassandra.db.marshal.CollectionType;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.db.rows.BaseRowIterator;
 import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.db.rows.Unfiltered;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
+import org.apache.cassandra.db.rows.UnfilteredSource;
 import org.apache.cassandra.db.transform.Transformation;
 import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.dht.Bounds;
@@ -97,8 +103,10 @@ import org.apache.cassandra.index.sai.utils.PrimaryKeyWithSortKey;
 import org.apache.cassandra.index.sai.utils.RowWithSource;
 import org.apache.cassandra.index.sai.utils.RangeUtil;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
+import org.apache.cassandra.io.sstable.SSTableReadsListener;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.FileUtils;
+import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.tracing.Tracing;
 import org.apache.cassandra.utils.CloseableIterator;
@@ -152,6 +160,9 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
      * filters representing the filtering effect of BM25, as done by {@link #intersectWhereClauseWithBM25Terms}.
      */
     private Plan.KeysIteration whereKeysPlan;
+
+    /** Whether the plan scans an index on a static or partition key column, whose keys can lack a clustering. */
+    private boolean scansPartitionLevelIndex;
 
     /**
      * The plan built by {@link #buildPlan()} before and after optimization. The optimized plan is updated if a
@@ -436,6 +447,7 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
         // Apply the hybrid sort-order override AFTER optimization, so the optimizer cannot undo it.
         // (The optimizer replaces any KeysSort back to a ScoredIndexScan for non-selective WHERE clauses.)
         plan = applyHybridSortOrderOverrideToRows(plan);
+        scansPartitionLevelIndex = scansPartitionLevelIndex(plan);
         queryContext.recordQueryPlan(origPlan, plan);
         originalPlan = origPlan;
         optimizedPlan = plan;
@@ -796,6 +808,8 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
                       ? maxFilterThenSortKeys()
                       : 0;
             primaryKeys = materializeKeys(source, maxKeys);
+            if (primaryKeys != null)
+                primaryKeys = expandPartitionKeys(primaryKeys, maxKeys);
             if (primaryKeys != null && !primaryKeys.isEmpty())
             {
                 var result = getTopKRows(primaryKeys, softLimit);
@@ -895,6 +909,152 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
         closeUnusedIterators();
         int scanSoftLimit = keysSort.calculateSortThenFilterSoftLimit(softLimit, maxKeys);
         return getTopKRows(restriction == null ? null : restriction.predicate, scanSoftLimit);
+    }
+
+    /**
+     * The ordering indexes need a key per row, but a key without a clustering (of a static row, from an index on a
+     * static or partition key column) stands for its whole partition. This replaces the keys of every partition with
+     * such a key by the keys of its rows that have a value for the ordered column in the ordering index's memtables
+     * and sstables. The keys of a partition are adjacent, since they are sorted by partition first. Returns null as
+     * soon as there are more than {@code maxKeys} keys, as {@link #materializeKeys} does.
+     */
+    @Nullable
+    private List<PrimaryKey> expandPartitionKeys(List<PrimaryKey> keys, int maxKeys)
+    {
+        TableMetadata table = cfs.metadata();
+        ColumnMetadata orderedColumn = orderer.context.getDefinition();
+        // Only row-aware keys of the static rows of a table with clustering columns lack a clustering, and only the
+        // indexes on static and partition key columns produce them. (An index on a static column orders static rows,
+        // so their keys are the ones it needs.)
+        if (!indexFeatureSet.isRowAware()
+            || table.clusteringColumns().isEmpty()
+            || !table.hasStaticColumns()
+            || orderedColumn.isStatic()
+            || !scansPartitionLevelIndex)
+            return keys;
+
+        List<PrimaryKey> expanded = null;
+        ColumnFilter columnFilter = null;
+        int start = 0;
+        while (start < keys.size())
+        {
+            DecoratedKey partitionKey = keys.get(start).partitionKey();
+            boolean wholePartition = false;
+            int end = start;
+            while (end < keys.size() && keys.get(end).partitionKey().equals(partitionKey))
+            {
+                // the keys can be loaded from disk here
+                queryContext.checkpointPeriodically(end);
+                wholePartition |= !keys.get(end++).hasClustering();
+            }
+
+            if (wholePartition && expanded == null)
+            {
+                expanded = new ArrayList<>(keys.subList(0, start));
+                // every row has a value for a primary key column, which no cell holds
+                columnFilter = orderedColumn.isPrimaryKeyColumn()
+                               ? ColumnFilter.all(table)
+                               : ColumnFilter.selection(RegularAndStaticColumns.of(orderedColumn));
+            }
+
+            if (wholePartition)
+            {
+                int size = expanded.size();
+                if (!addRowKeys(partitionKey, orderedColumn, columnFilter, expanded, maxKeys))
+                    return null;
+                // A partition without rows has the value of a partition key column in its static row alone
+                if (expanded.size() == size && orderedColumn.isPartitionKey())
+                {
+                    for (int i = start; i < end; i++)
+                    {
+                        if (!keys.get(i).hasClustering())
+                        {
+                            expanded.add(keys.get(i));
+                            break;
+                        }
+                    }
+                }
+            }
+            else if (expanded != null)
+                expanded.addAll(keys.subList(start, end));
+            if (expanded != null && maxKeys > 0 && expanded.size() > maxKeys)
+                return null;
+            start = end;
+        }
+        return expanded == null ? keys : expanded;
+    }
+
+    private static boolean scansPartitionLevelIndex(Plan plan)
+    {
+        for (Plan.IndexScan scan : plan.nodesOfType(Plan.IndexScan.class))
+        {
+            // a scan without a predicate only orders
+            if (scan.predicate == null)
+                continue;
+            ColumnMetadata column = scan.predicate.context.getDefinition();
+            if (column.isStatic() || column.isPartitionKey())
+                return true;
+        }
+        return false;
+    }
+
+    /**
+     * @return false if the keys would be more than {@code maxKeys}, if positive
+     */
+    private boolean addRowKeys(DecoratedKey partitionKey, ColumnMetadata orderedColumn, ColumnFilter columnFilter, List<PrimaryKey> keys, int maxKeys)
+    {
+        int maxClusterings = maxKeys > 0 ? maxKeys - keys.size() : Integer.MAX_VALUE;
+        QueryView view = getQueryView(orderer.context);
+        NavigableSet<Clustering<?>> clusterings = new TreeSet<>(cfs.metadata().comparator);
+        for (Memtable memtable : view.viewFragment.memtables)
+        {
+            if (!addClusterings(memtable, partitionKey, orderedColumn, columnFilter, clusterings, maxClusterings, queryContext))
+                return false;
+        }
+        for (SSTableReader sstable : view.viewFragment.sstables)
+        {
+            if (!addClusterings(sstable, partitionKey, orderedColumn, columnFilter, clusterings, maxClusterings, queryContext))
+                return false;
+        }
+
+        for (Clustering<?> clustering : clusterings)
+        {
+            keys.add(primaryKeyFactory().create(partitionKey, clustering));
+            queryContext.checkpointPeriodically(keys.size());
+        }
+        return true;
+    }
+
+    private static boolean addClusterings(UnfilteredSource source,
+                                          DecoratedKey partitionKey,
+                                          ColumnMetadata orderedColumn,
+                                          ColumnFilter columnFilter,
+                                          NavigableSet<Clustering<?>> clusterings,
+                                          int maxClusterings,
+                                          QueryContext queryContext)
+    {
+        // reading many partitions or a wide one can take a while, so stop if the query timed out or was aborted
+        queryContext.checkpoint();
+        try (UnfilteredRowIterator rows = source.rowIterator(partitionKey, Slices.ALL, columnFilter, false, SSTableReadsListener.NOOP_LISTENER))
+        {
+            // a memtable returns null for a partition it doesn't have
+            while (rows != null && rows.hasNext())
+            {
+                queryContext.checkpoint();
+                Unfiltered unfiltered = rows.next();
+                if (!unfiltered.isRow())
+                    continue;
+                // Rows without a value for the ordered column in this source can't be ordered by it from this source.
+                Row row = (Row) unfiltered;
+                if (orderedColumn.isPrimaryKeyColumn() || row.getCell(orderedColumn) != null)
+                {
+                    clusterings.add(row.clustering());
+                    if (clusterings.size() > maxClusterings)
+                        return false;
+                }
+            }
+        }
+        return true;
     }
 
     private CloseableIterator<PrimaryKeyWithSortKey> getTopKRows(List<PrimaryKey> sourceKeys, int softLimit)

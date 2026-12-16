@@ -110,6 +110,16 @@ New features
       and uuid columns. Strings are ordered by their bytes (code points, no collation). Indexes with an analyzer
       ('case_sensitive': false, 'normalize', 'ascii', 'index_analyzer', 'query_analyzer') don't serve these
       restrictions. No index rebuild, new index version or messaging change is needed.
+    - SELECT accepts partition key columns under the OR operator, e.g. pk = 1 OR a = 2. The key columns are filtered
+      like any other column: use a SAI index on them, or ALLOW FILTERING, which scans the table. token() under OR is
+      still rejected. Such a restriction compares values, while a read by the partition key compares bytes: with a
+      decimal key, pk = 1.0 reads the partition 1.0 alone, while pk = 1.0 OR a = 2 also matches the partition 1.00.
+    - A SAI index can be created on the only partition key column of a table, except vector and analyzed indexes. It
+      serves relations under OR and those that don't select a partition by its key, such as pk > x or pk LIKE 'a%',
+      without ALLOW FILTERING; an equality on the partition key is still read directly. It adds an entry per row, and
+      a key longer than the term size limit of the index isn't indexed, as for any other column, so the relations
+      that the index serves (e.g. pk = <long key> OR a = 2, pk > x, pk LIKE 'a%') silently miss its rows, while they
+      find them with ALLOW FILTERING and no index. An equality or an IN on the whole partition key always finds them.
 
 Upgrading
 ---------
@@ -125,6 +135,17 @@ Upgrading
     - Indexes on a component of the partition key now find partitions that only have a static row after a compaction
       or an index build. The on-disk format doesn't change: sstables written earlier by those operations don't have
       these entries until they are compacted again, or the index is rebuilt.
+    - ORDER BY (generic, ANN and BM25) on a non-static column with the filter-then-sort plan, on a table with static
+      columns, no longer misses rows of a partition whose static row is the first row of an sstable, also with
+      restrictions on regular columns only.
+    - ORDER BY (generic, ANN and BM25) on a non-static column with a SAI restriction on a static column or on a
+      component of the partition key, with or without OR, e.g. st = 5 ORDER BY v ASC, no longer misses the eligible
+      rows of the matching partitions (those with a value for the ordered column, and for BM25 with all the query
+      terms): the filter-then-sort plan could miss them, or fail the read once they were flushed.
+    - ANN ORDER BY on a non-static vector with the filter-then-sort plan no longer skips rows of a partition with a
+      static row when the rows matching the restriction are in several sstables, or in sstables and memtables.
+    - Generic ORDER BY with the filter-then-sort plan no longer fails the read on a row that a range deletion in the
+      same sstable covers.
     - Creating a SAI index on a table with static columns and existing sstables, while another SAI index exists, could
       fail or build an index that misses rows if some partition had no static row. This no longer happens. An index
       built that way must be rebuilt with nodetool rebuild_index. Index builds now number the rows as flushes and
@@ -137,6 +158,22 @@ Upgrading
       column was dropped, the build fails and asks to rebuild all the SAI indexes of the table. A build that can't
       read these components fails with the read error; rebuilding all the SAI indexes of the table together rewrites
       them.
+    - Use partition key columns under OR only once all nodes are upgraded: older coordinators reject them, and such
+      queries may miss rows when any replica contacted runs an older version. Create a SAI index on the only
+      partition key column only once all nodes are upgraded: older nodes accept it from a newer node, but they build
+      it without the fix for partitions that only have a static row.
+    - Queries on a table with an index on a component of a composite partition key changed in this way:
+      a restriction with IN on the whole partition key that also needs filtering, e.g.
+      k1 IN (1, 2) AND k2 = 1 AND v = 1, was rejected with "Select on indexed columns and with IN clause for the
+      PRIMARY KEY are not supported". Now it's accepted with ALLOW FILTERING, and without it it's rejected for lacking
+      it. A query that restricts the whole partition key and skips clustering columns, e.g. k1 = 0 AND k2 = 0 AND
+      c2 = 0, is still rejected without ALLOW FILTERING but with the message "PRIMARY KEY column ... cannot be
+      restricted as preceding column ... is not restricted". A query that restricts the whole partition key, needs
+      filtering and orders by a clustering column, e.g. k1 = 0 AND k2 = 0 AND v = 1 ORDER BY c1 DESC ALLOW FILTERING,
+      was rejected with "ORDER BY with 2ndary indexes is not supported", and is now accepted. CONTAINS on a clustering
+      column with the whole partition key restricted and without ALLOW FILTERING, e.g. k1 = 0 AND k2 = 0 AND
+      c CONTAINS 1, is still rejected, but with the message "Clustering columns can only be restricted with CONTAINS
+      with a secondary index or filtering" instead of the one asking for ALLOW FILTERING.
     - Breaking change in CQL LIKE patterns: every '%' is now a wildcard wherever it appears (previously only the
       leading and trailing ones), '_' is now a single-character wildcard (previously a literal character), and a
       pattern without wildcards matches only equal values. Queries whose pattern contains '_' or an inner '%' may
