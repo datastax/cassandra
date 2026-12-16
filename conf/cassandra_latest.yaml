@@ -2233,6 +2233,10 @@ default_secondary_index_enabled: true
 # This property indicates with what Cassandra major version the storage format will be compatible with.
 #
 # The chosen storage compatibility mode will determine the versions of the written sstables, commitlogs, hints, etc.
+# Offline tools that read this file (sstableupgrade, sstablescrub, sstablesplit) write sstables as a node in this mode
+# does; a client that reads no cassandra.yaml, such as CQLSSTableWriter, takes the mode from the system property
+# cassandra.client.storage_compatibility_mode. Keep the key set: without it a node runs in HCD_1, but the tools write
+# as in NONE.
 # For example, if we're going to remain compatible with Cassandra 4.x, the value of this property should be 4, which
 # will make us use sstables in the latest N version of the BIG format.
 #

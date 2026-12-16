@@ -597,13 +597,14 @@ public final class SystemKeyspace
     /**
      * In the DSE modes {@code compaction_history} and {@code peer_events} have DSE's definitions, so that DSE reads
      * what this node flushes after a rollback; the sstables they leave are read with the other definitions
-     * afterwards. The mode is the one sstables are written for ({@link DseCompat#writesForDse()}): an offline tool
-     * run with the node's {@code cassandra.yaml} (sstablescrub, sstableupgrade, ...) rewrites them as the node does.
+     * afterwards; in the other modes before 5.0 {@code compaction_history} has the definition of HCD 1.x. The mode is
+     * the one sstables are written for ({@link StorageCompatibilityMode#onDisk()}): an offline tool run with the
+     * node's {@code cassandra.yaml} (sstablescrub, sstableupgrade, ...) rewrites them as the node does.
      */
     private static Tables tables()
     {
-        StorageCompatibilityMode mode = DatabaseDescriptor.getStorageCompatibilityMode();
-        boolean dse = DseCompat.writesForDse();
+        StorageCompatibilityMode mode = StorageCompatibilityMode.onDisk();
+        boolean dse = mode.isDse();
         TableMetadata compactionHistory = dse ? CompactionHistoryDse
                                               : mode.isBefore(CassandraVersion.CASSANDRA_5_0.major)
                                                 ? CompactionHistoryLegacy : CompactionHistory;

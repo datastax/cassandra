@@ -125,14 +125,23 @@ Upgrading
       CASSANDRA_4, DSE_6_8 and DSE_6_9; only a node in NONE accepts them up to 2106. Earlier releases lifted the limit
       in UPGRADING once every node ran 5.0, although the nodes still in HCD_1 or CASSANDRA_4 stored such expirations in
       formats that read them back as invalid, expiring on 2106-02-07. Clients such as CQLSSTableWriter and the offline
-      tools run as in NONE in every mode and accept them, except when the configured mode is DSE_6_8 or DSE_6_9: their
-      sstables (bti bb) store 32-bit deletion times, so the 2038 limit applies.
+      tools apply the limit of their configured mode too (see below).
     - In storage_compatibility_mode DSE_6_8, DSE_6_9 and DSE_5_1, a coordinator refuses a read with a LIKE pattern
       other than a prefix ('ab%'), suffix ('%ab') or substring ('%ab%') match, such as 'a_b', 'a%b', '%a_b%' or a
       pattern without wildcards: DSE replicas would answer it with wrong rows. In DSE_5_1 it also refuses a read whose
       replicas filter an IN restriction (on a regular column, on a partition key column when the partition key is not
       fully restricted, or on a clustering column that follows an unrestricted one): DSE 5.1 replicas fail it. An IN
       that selects partitions or rows by their key is served. Both are served again from UPGRADING.
+    - The offline tools that write sstables (sstableupgrade, sstablescrub, sstablesplit) and clients such as
+      CQLSSTableWriter write what a node in their configured storage compatibility mode writes: the
+      storage_compatibility_mode of the cassandra.yaml they read or, for a client, the system property
+      cassandra.client.storage_compatibility_mode, which now accepts every mode. Outside the DSE modes, that covers the
+      sstable version (big nb before 5.0, oa from UPGRADING on), the SAI version (ec before 5.0, which HCD 1.2 reads),
+      the expiration limit (2038 except in NONE), the definitions of the system tables they rewrite, and the refusal of
+      the bti format in CASSANDRA_4 (a client selects big). Earlier releases wrote as in NONE outside the DSE modes,
+      which a node rolled back to HCD 1.x could not read. Without a configured mode they still write as in NONE, while a
+      node whose cassandra.yaml has no storage_compatibility_mode runs in HCD_1: set it explicitly in the cassandra.yaml
+      the tools read.
 
 5.0.7
 ======

@@ -16,6 +16,7 @@
 
 package org.apache.cassandra.config;
 
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.TreeMap;
@@ -27,6 +28,7 @@ import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.hints.Dse51HintsCompression;
+import org.apache.cassandra.io.sstable.format.SSTableFormat;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.net.DseCompatRefusals;
@@ -35,7 +37,7 @@ import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.CLIENT_STORAGE_COMPATIBILITY_MODE;
 import static org.apache.cassandra.config.CassandraRelevantProperties.SSTABLE_CHECKSUM_TYPE;
-import static org.apache.cassandra.config.DatabaseDescriptor.getConfiguredStorageCompatibilityMode;
+import static org.apache.cassandra.config.DatabaseDescriptor.getOnDiskStorageCompatibilityMode;
 import static org.apache.cassandra.config.DatabaseDescriptor.getSelectedSSTableFormat;
 import static org.apache.cassandra.config.DatabaseDescriptor.getStorageCompatibilityMode;
 import static org.apache.cassandra.config.DatabaseDescriptor.isClientInitialized;
@@ -45,7 +47,8 @@ import static org.apache.cassandra.net.DseCompatRefusals.Reason.ROLLBACK_UNREADA
 /**
  * The configuration of the DSE compatibility modes ({@code storage_compatibility_mode} {@code DSE_6_8},
  * {@code DSE_6_9} or {@code DSE_5_1}): what {@link DatabaseDescriptor} applies and verifies at initialisation, and the
- * checks of the Paxos variant and of the sstable output of tools and clients.
+ * checks of the Paxos variant and of the sstable output of tools and clients, which also apply the other modes' rules
+ * on the sstable format and version.
  */
 public final class DseCompatibilityConfig
 {
@@ -74,10 +77,11 @@ public final class DseCompatibilityConfig
         {
             mode = null;
         }
-        if (mode == null || !mode.isDse())
+        if (mode == null)
         {
-            String message = String.format("%s: %s is not accepted, expected DSE_6_8, DSE_6_9 or DSE_5_1",
-                                           CLIENT_STORAGE_COMPATIBILITY_MODE.getKey(), value);
+            String message = String.format("%s: %s is not accepted, expected one of %s",
+                                           CLIENT_STORAGE_COMPATIBILITY_MODE.getKey(), value,
+                                           Arrays.toString(StorageCompatibilityMode.values()));
             throw new ConfigurationException(message, false);
         }
         return mode;
@@ -85,9 +89,10 @@ public final class DseCompatibilityConfig
 
     /**
      * In the DSE modes, checks (and for the sstable settings forces) what DSE needs to read this node's output after a
-     * rollback. Must run before {@code BtiFormat} and {@code BigFormat} initialise: they read their version once. Tools
-     * and clients inherit the on-disk half from their configured mode; a client, which reads no {@code cassandra.yaml},
-     * takes it from {@code cassandra.client.storage_compatibility_mode}.
+     * rollback; for a client in {@code CASSANDRA_4}, selects the big format, the only one the node writes. Must run
+     * before {@code BtiFormat} and {@code BigFormat} initialise: they read their version once. Tools and clients
+     * inherit the on-disk half from their configured mode; a client, which reads no {@code cassandra.yaml}, takes it
+     * from {@code cassandra.client.storage_compatibility_mode}, in any mode.
      */
     static void apply(Config conf)
     {
@@ -95,10 +100,18 @@ public final class DseCompatibilityConfig
         if (isClientInitialized() && conf != null && CLIENT_STORAGE_COMPATIBILITY_MODE.isPresent())
             conf.storage_compatibility_mode = clientStorageCompatibilityMode();
 
-        // tools and clients run with the storage mode NONE: their configured one is what counts
+        // as DatabaseDescriptor.getOnDiskStorageCompatibilityMode(), but from the conf being applied
         StorageCompatibilityMode storageMode = isClientOrToolInitialized()
                                                ? (conf == null ? null : conf.storage_compatibility_mode)
                                                : getStorageCompatibilityMode();
+        // the node refuses bti in CASSANDRA_4: a client, which reads no cassandra.yaml, writes big
+        if (storageMode == StorageCompatibilityMode.CASSANDRA_4 && isClientInitialized()
+            && BtiFormat.NAME.equals(selectedFormat(conf)))
+        {
+            logger.info("storage_compatibility_mode {} selects sstable.selected_format {}: Cassandra 4 only reads " +
+                        "the big format", storageMode, BigFormat.NAME);
+            conf.sstable.selected_format = BigFormat.NAME;
+        }
         if (storageMode == null || !storageMode.isDse())
             return;
 
@@ -351,23 +364,58 @@ public final class DseCompatibilityConfig
     }
 
     /**
-     * The checks of a DSE storage mode on the JVM options of a tool or client (the compression selector, the trie
-     * version property of DSE 6, the checksum type of DSE 5.1) and on the sstable version its format was initialised
-     * with, made where it builds the writer of a data file rather than at its initialization: {@code nodetool} and the
-     * tools that only read sstables initialise as tools too, with JVM options of their own. The node makes them at
-     * startup.
+     * The checks of the on-disk storage mode of a tool or client on the sstable version its format was initialised
+     * with when a mode is configured, and in a DSE mode on its JVM options (the compression selector, the trie version
+     * property of DSE 6, the checksum type of DSE 5.1), made where it builds the writer of a data file rather than at
+     * its initialization: {@code nodetool} and the tools that only read sstables initialise as tools too, with JVM
+     * options of their own. The node makes them at startup.
      */
     public static void checkToolSSTableOutput()
     {
-        StorageCompatibilityMode storageMode = getConfiguredStorageCompatibilityMode();
-        if (!isClientOrToolInitialized() || !storageMode.isDse())
+        if (!isClientOrToolInitialized())
             return;
-        checkDseCompressionSelector(storageMode);
-        if (storageMode.isDse6())
-            checkDse6TrieVersionProperty(storageMode);
-        else if (storageMode.isDse51())
-            checkDse51ChecksumType(storageMode);
-        checkLatestVersion(storageMode);
+        StorageCompatibilityMode storageMode = getOnDiskStorageCompatibilityMode();
+        if (storageMode.isDse())
+        {
+            checkDseCompressionSelector(storageMode);
+            if (storageMode.isDse6())
+                checkDse6TrieVersionProperty(storageMode);
+            else
+                checkDse51ChecksumType(storageMode);
+        }
+        if (isStorageModeConfigured())
+            checkLatestVersion(storageMode, getSelectedSSTableFormat());
+    }
+
+    /** Without a configured mode a tool or client writes as in {@code NONE} and its version is not checked. */
+    private static boolean isStorageModeConfigured()
+    {
+        Config conf = DatabaseDescriptor.getRawConfig();
+        return conf != null && conf.storage_compatibility_mode != null;
+    }
+
+    /**
+     * Refuses a format a client selects for its writer ({@code CQLSSTableWriter.Builder#withFormat}) that the node
+     * does not write in the client's on-disk storage mode, and checks the version it was initialised with when a mode
+     * is configured.
+     */
+    public static void checkToolSSTableFormat(SSTableFormat<?, ?> format)
+    {
+        if (!isClientOrToolInitialized())
+            return;
+        StorageCompatibilityMode storageMode = getOnDiskStorageCompatibilityMode();
+        storageMode.validateSstableFormat(format);
+        String required = storageMode.isDse6() ? BtiFormat.NAME : storageMode.isDse51() ? BigFormat.NAME : null;
+        if (required != null && !required.equals(format.name()))
+        {
+            String message = String.format("storage_compatibility_mode %s requires the sstable format %s, found %s: " +
+                                           "%s only reads %s", storageMode, required, format.name(),
+                                           dseRelease(storageMode),
+                                           storageMode.isDse6() ? "its own trie format" : "the big format");
+            throw new ConfigurationException(message, false);
+        }
+        if (isStorageModeConfigured())
+            checkLatestVersion(storageMode, format);
     }
 
     /** The compressor of what is flushed and compacted must stay one DSE reads, as the tables' own are. */
@@ -401,7 +449,7 @@ public final class DseCompatibilityConfig
         if (isClientOrToolInitialized() || !getStorageCompatibilityMode().isDse())
             return;
         StorageCompatibilityMode storageMode = getStorageCompatibilityMode();
-        checkLatestVersion(storageMode);
+        checkLatestVersion(storageMode, getSelectedSSTableFormat());
         // logged once the version is known to be the one written
         String written = storageMode.isDse6() ? "trie " + DSE_6_TRIE_INDEX_FORMAT_VERSION
                                               : BigFormat.NAME + ' ' + DSE_51_BIG_VERSION;
@@ -409,12 +457,18 @@ public final class DseCompatibilityConfig
                     "and speaks the pre-4.0 dialect with {} peers", storageMode, written, dseRelease(storageMode));
     }
 
-    /** The version the selected format writes must be the one of the mode: a format initialised too early is not. */
-    private static void checkLatestVersion(StorageCompatibilityMode storageMode)
+    /**
+     * The version {@code format} writes must be the one of the mode: a format initialised too early is not. Only the
+     * trie version of the DSE 6 modes and the big version depend on the mode.
+     */
+    private static void checkLatestVersion(StorageCompatibilityMode storageMode, SSTableFormat<?, ?> format)
     {
         boolean dse6 = storageMode.isDse6();
-        String expected = dse6 ? DSE_6_TRIE_INDEX_FORMAT_VERSION : DSE_51_BIG_VERSION;
-        String effective = getSelectedSSTableFormat().getLatestVersion().version;
+        String expected = dse6 ? DSE_6_TRIE_INDEX_FORMAT_VERSION
+                               : BigFormat.is(format) ? BigFormat.versionWrittenIn(storageMode) : null;
+        if (expected == null)
+            return;
+        String effective = format.getLatestVersion().version;
         if (!expected.equals(effective))
         {
             String remedy = dse6 ? "; start with -D" + CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION.getKey() +

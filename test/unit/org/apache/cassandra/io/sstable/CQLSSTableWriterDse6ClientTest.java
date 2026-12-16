@@ -24,6 +24,7 @@ import org.apache.cassandra.db.rows.CellData;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.schema.DefaultCompressionSelector;
 import org.apache.cassandra.utils.FBUtilities;
 
@@ -35,8 +36,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * {@code CQLSSTableWriter} run with {@code -Dcassandra.client.storage_compatibility_mode=DSE_6_8} writes bti
  * {@code bb}, whose local deletion times are signed 32-bit: an expiration past 2038 is refused, as on a node in the
- * mode (a TTL under 2038 is accepted), and a custom compression selector is refused when the writer is built. In a
- * class of its own: {@code clientInitialization} happens once per JVM.
+ * mode (a TTL under 2038 is accepted), and a custom compression selector or the big format is refused when the writer
+ * is built. In a class of its own: {@code clientInitialization} happens once per JVM.
  */
 public class CQLSSTableWriterDse6ClientTest
 {
@@ -81,6 +82,25 @@ public class CQLSSTableWriterDse6ClientTest
             .hasMessageStartingWith("storage_compatibility_mode DSE_6_8 requires the default compression selector, " +
                                     "but cassandra.sstable.compression.selector.class=" +
                                     CustomSelector.class.getName());
+        }
+    }
+
+    @Test
+    public void testBigFormatRefused() throws Exception
+    {
+        try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION)
+                                                             .set(CLIENT_STORAGE_COMPATIBILITY_MODE, "DSE_6_8"))
+        {
+            CQLSSTableWriter.Builder builder =
+                CQLSSTableWriter.builder()
+                                .inDirectory(tempFolder.newFolder().getAbsolutePath())
+                                .forTable("CREATE TABLE ks.big (k int PRIMARY KEY, v int)")
+                                .using("INSERT INTO ks.big (k, v) VALUES (?, ?)")
+                                .withFormat(BigFormat.getInstance());
+            assertThatThrownBy(builder::build)
+            .isInstanceOf(ConfigurationException.class)
+            .hasMessage("storage_compatibility_mode DSE_6_8 requires the sstable format bti, found big: DSE 6 only " +
+                        "reads its own trie format");
         }
     }
 

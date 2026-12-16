@@ -30,6 +30,7 @@ import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.net.DseCompatRefusals.Reason;
 import org.apache.cassandra.utils.CassandraVersion;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 /**
  * The facts about the internode protocol and releases of DataStax Enterprise that the DSE modes rely on.
@@ -184,24 +185,23 @@ public final class DseCompat
     /**
      * True when the files written must stay readable by DSE 6 after a rollback: {@code storage_compatibility_mode}
      * {@code DSE_6_8} or {@code DSE_6_9}, for the node and for tools and clients, which run with the storage mode
-     * {@code NONE} but write what the node writes
-     * ({@link DatabaseDescriptor#getConfiguredStorageCompatibilityMode()}).
+     * {@code NONE} but write what the node writes ({@link StorageCompatibilityMode#onDisk()}).
      */
     public static boolean writesForDse6()
     {
-        return DatabaseDescriptor.getConfiguredStorageCompatibilityMode().isDse6();
+        return StorageCompatibilityMode.onDisk().isDse6();
     }
 
     /** As {@link #writesForDse6()}, for DSE 6 or DSE 5.1: the files written stay readable by the configured release. */
     public static boolean writesForDse()
     {
-        return DatabaseDescriptor.getConfiguredStorageCompatibilityMode().isDse();
+        return StorageCompatibilityMode.onDisk().isDse();
     }
 
     /** As {@link #writesForDse6()}, for DSE 5.1: {@code storage_compatibility_mode} {@code DSE_5_1}. */
     public static boolean writesForDse51()
     {
-        return DatabaseDescriptor.getConfiguredStorageCompatibilityMode().isDse51();
+        return StorageCompatibilityMode.onDisk().isDse51();
     }
 
     /** True for the first handshake message DSE sends to a peer whose version it does not know yet. */

@@ -508,27 +508,21 @@ public class DseCompatibilityConfigTest
     }
 
     @Test
-    public void clientPropertyAcceptsTheDseStorageModesOnly()
+    public void clientPropertyAcceptsEveryStorageMode()
     {
         for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
         {
             try (WithProperties properties = new WithProperties().set(CLIENT_STORAGE_COMPATIBILITY_MODE, mode.name()))
             {
-                if (mode.isDse())
-                    assertThat(DseCompatibilityConfig.clientStorageCompatibilityMode()).isEqualTo(mode);
-                else
-                    assertThatThrownBy(DseCompatibilityConfig::clientStorageCompatibilityMode)
-                    .isInstanceOf(ConfigurationException.class)
-                    .hasMessage("cassandra.client.storage_compatibility_mode: " + mode + " is not accepted, " +
-                                "expected DSE_6_8, DSE_6_9 or DSE_5_1");
+                assertThat(DseCompatibilityConfig.clientStorageCompatibilityMode()).isEqualTo(mode);
             }
         }
         try (WithProperties properties = new WithProperties().set(CLIENT_STORAGE_COMPATIBILITY_MODE, "dse6"))
         {
             assertThatThrownBy(DseCompatibilityConfig::clientStorageCompatibilityMode)
             .isInstanceOf(ConfigurationException.class)
-            .hasMessage("cassandra.client.storage_compatibility_mode: dse6 is not accepted, expected DSE_6_8, " +
-                        "DSE_6_9 or DSE_5_1");
+            .hasMessage("cassandra.client.storage_compatibility_mode: dse6 is not accepted, expected one of " +
+                        "[CASSANDRA_4, HCD_1, DSE_6_8, DSE_6_9, DSE_5_1, UPGRADING, NONE]");
         }
     }
 
