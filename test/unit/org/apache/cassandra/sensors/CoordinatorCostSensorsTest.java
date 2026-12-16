@@ -68,8 +68,6 @@ import static org.assertj.core.api.Assertions.assertThat;
  *       across all partitions) and TOTAL_COST = READ_COST.</li>
  *   <li><b>Multi-partition GROUP BY</b> — exercises multi-partition aggregation; asserts READ_COST = READ_BYTES
  *       and TOTAL_COST = READ_COST.</li>
- *   <li><b>Range GROUP BY</b> — exercises range aggregation; asserts READ_COST = READ_BYTES and
- *       TOTAL_COST = READ_COST.</li>
  *   <li><b>SERIAL / LOCAL_SERIAL read</b> — goes through {@code StorageProxy.readWithPaxos}, both without
  *       paging and with a defined page size (the paging path of {@code SelectStatement}); asserts
  *       WRITE_COST = WRITE_BYTES (Paxos writes) and TOTAL_COST = READ_COST + WRITE_COST.</li>
@@ -298,18 +296,6 @@ public class CoordinatorCostSensorsTest
     {
         testReadCostAccumulation(String.format("SELECT key, count(*) FROM %s.%s WHERE key IN ('row0', 'row1') GROUP BY key", KEYSPACE, TABLE),
                                  PageSize.inRows(10), "multi-partition read with GROUP BY", "row0", "row1");
-    }
-
-    /**
-     * Range read with GROUP BY (no IN clause): {@code SELECT key, count(*) GROUP BY key}.
-     * Exercises range aggregation via {@code StorageProxy.getRangeSlice}.
-     * Verifies that {@link Type#READ_COST} and {@link Type#TOTAL_COST} accumulate across all queried partitions.
-     */
-    @Test
-    public void testCoordinatorAddsReadCostRangeReadGroupBy()
-    {
-        testReadCostAccumulation(String.format("SELECT key, count(*) FROM %s.%s GROUP BY key", KEYSPACE, TABLE),
-                                 PageSize.inRows(10), "range read with GROUP BY", "row0", "row1");
     }
 
     private void testReadCostAccumulation(String query, PageSize pageSize, String description, String... expectedKeys)

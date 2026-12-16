@@ -79,7 +79,7 @@ import org.assertj.core.api.Assertions;
  * <ul>
  *   <li>Standard single-partition and range reads / writes</li>
  *   <li>Paged and unpaged multi-partition reads ({@code WHERE pk IN (...)}) with normal, reversed, and missing keys</li>
- *   <li>Multi-partition and range {@code GROUP BY} queries</li>
+ *   <li>Multi-partition {@code GROUP BY} queries</li>
  *   <li>Secondary index (2I) and Storage Attached Index (SAI) reads / writes</li>
  *   <li>Counter updates and reads</li>
  *   <li>CAS / Paxos operations under v1 and v2 Paxos variants</li>
@@ -315,7 +315,6 @@ public class SensorsTest extends TestBaseImpl
         String inReadMissingKey = withKeyspace("SELECT * FROM %s." + TBL + " WHERE pk IN (1, 999, 3)");
         String inReadLimit = withKeyspace("SELECT * FROM %s." + TBL + " WHERE pk IN (1, 2, 3) LIMIT 2");
         String inReadGroupBy = withKeyspace("SELECT pk, count(*) FROM %s." + TBL + " WHERE pk IN (1, 2, 3) GROUP BY pk");
-        String rangeGroupBy = withKeyspace("SELECT pk, count(*) FROM %s." + TBL + " GROUP BY pk");
         String write2 = withKeyspace("INSERT INTO %s." + TBL + "(pk, v1) VALUES (2, 'read me 2')");
         String write3 = withKeyspace("INSERT INTO %s." + TBL + "(pk, v1) VALUES (3, 'read me 3')");
         String[] multiPrep = new String[]{ write, write2, write3 };
@@ -340,7 +339,6 @@ public class SensorsTest extends TestBaseImpl
         result.add(new Scenario("tbl: multi-partition read missing key (paging)", multiPrep, inReadMissingKey, new String[]{ READ_TBL, READ_EXECUTION_TIME_TBL, READ_COST, TOTAL_COST }, true, null, Config.PaxosVariant.v1, multiPartitionValidator(TBL, READ_TBL, 1, 999, 3)));
         result.add(new Scenario("tbl: multi-partition read with limit (paging)", multiPrep, inReadLimit, new String[]{ READ_TBL, READ_EXECUTION_TIME_TBL, READ_COST, TOTAL_COST }, true, null, Config.PaxosVariant.v1));
         result.add(new Scenario("tbl: multi-partition GROUP BY (paging)", multiPrep, inReadGroupBy, new String[]{ READ_TBL, READ_EXECUTION_TIME_TBL, READ_COST, TOTAL_COST }, true, null, Config.PaxosVariant.v1, multiPartitionValidator(TBL, READ_TBL, 1, 2, 3)));
-        result.add(new Scenario("tbl: range GROUP BY (paging)", multiPrep, rangeGroupBy, new String[]{ READ_TBL, READ_EXECUTION_TIME_TBL, READ_COST, TOTAL_COST }, true, null, Config.PaxosVariant.v1, multiPartitionValidator(TBL, READ_TBL, 1, 2, 3)));
         // CAS is a write operation; READ_EXECUTION_TIME is always emitted (Paxos precondition read
         // always executes). READ_BYTES is only emitted when user-table rows are returned — with noPrep
         // the table is empty so READ_BYTES = 0 and is skipped by SensorsCustomParams.

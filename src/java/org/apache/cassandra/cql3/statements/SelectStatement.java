@@ -489,8 +489,12 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         }
         else
         {
-            boolean sharedSensors = query instanceof SinglePartitionReadQuery.Group
-                                    && ((SinglePartitionReadQuery.Group<?>) query).queries.size() > 1;
+            // These queries issue several underlying reads per client page (one per partition of a multi-partition read,
+            // one per aggregation sub-page): share a single RequestSensors across all of them so that their usage
+            // accumulates instead of each read overwriting the previous one's sensors.
+            boolean sharedSensors = aggregationSpec != null
+                                    || (query instanceof SinglePartitionReadQuery.Group
+                                        && ((SinglePartitionReadQuery.Group<?>) query).queries.size() > 1);
             if (sharedSensors)
                 StorageProxy.beginSharedReadSensors(table, cl);
             try
