@@ -46,7 +46,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// generates random data once for all tests, and verifies that queries with various WHERE
 /// clause combinations return correct results.
 ///
-/// This test is parameterized to run with both AA (earliest), default and the latest SAI version.
+/// This test is parameterized to run with AA (earliest), EC, the default and the latest SAI version.
 @RunWith(Parameterized.class)
 public class StaticAndRegularColumnIntersectionTest extends SAITester
 {
@@ -56,7 +56,8 @@ public class StaticAndRegularColumnIntersectionTest extends SAITester
     @Parameterized.Parameters(name = "{0}")
     public static Collection<Object[]> data()
     {
-        return Stream.of(Version.AA, Version.Selector.DEFAULT_VERSION, Version.LATEST)
+        return Stream.of(Version.AA, Version.EC, Version.Selector.DEFAULT_VERSION, Version.LATEST)
+                     .distinct()
                      .map(v -> new Object[]{ v })
                      .collect(Collectors.toList());
     }

@@ -111,7 +111,8 @@ public class Ordering
             this.column = column;
             this.vectorValue = vectorValue;
             this.direction = direction;
-            useSyntheticScore = useSyntheticScore(Version.current(column.ksName));
+            // a replica scores a row from the vector cell of the row, so the coordinator scores key and static vectors
+            useSyntheticScore = column.isRegular() && useSyntheticScore(Version.current(column.ksName));
         }
 
         public static boolean useSyntheticScore(Version version)

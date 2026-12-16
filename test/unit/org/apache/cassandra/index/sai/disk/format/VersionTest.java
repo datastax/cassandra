@@ -20,10 +20,13 @@ package org.apache.cassandra.index.sai.disk.format;
 import java.util.Optional;
 import javax.annotation.Nullable;
 
+import org.junit.Assume;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -100,6 +103,31 @@ public class VersionTest
 
         assertFalse(Version.AA.onOrAfter(Version.BA));
         assertFalse(Version.BA.onOrAfter(Version.CA));
+    }
+
+    @Test
+    public void testDefaultVersionFollowsStorageCompatibilityMode()
+    {
+        Assume.assumeFalse(CassandraRelevantProperties.SAI_CURRENT_VERSION.isPresent());
+
+        StorageCompatibilityMode originalMode = DatabaseDescriptor.getStorageCompatibilityMode();
+        try
+        {
+            // a node that can still roll back to HCD 1.2 writes a version that HCD 1.2 reads
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.CASSANDRA_4);
+            assertEquals(Version.EC, Version.Selector.DEFAULT.select("ks"));
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.HCD_1);
+            assertEquals(Version.EC, Version.Selector.DEFAULT.select("ks"));
+
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.UPGRADING);
+            assertEquals(Version.GA, Version.Selector.DEFAULT.select("ks"));
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+            assertEquals(Version.GA, Version.Selector.DEFAULT.select("ks"));
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(originalMode);
+        }
     }
 
     // Specific test for AA because it doesn't use the same file formatter than other versions.
