@@ -145,7 +145,7 @@ public class TriePartitionUpdater
     /// Merge an incoming tombstone with existing deletions.
     /// This will be called for all boundary tombstones in the update, but also for all existing boundaries that are
     /// covered by an incoming range.
-    TrieTombstoneMarker mergeMarkers(@Nullable TrieTombstoneMarker existing, TrieTombstoneMarker update)
+    TrieTombstoneMarker mergeMarkers(@Nullable TrieTombstoneMarker existing, TrieTombstoneMarker update, boolean onReturnPath)
     {
         if (existing == null)
         {

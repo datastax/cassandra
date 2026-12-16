@@ -360,7 +360,7 @@ extends InMemoryBaseTrie<T, DeletionAwareCursor<T, D>, DeletionAwareTrie<T, D>> 
     public class Mutator<V, E extends RangeState<E>>
     extends InMemoryBaseTrie.Mutator<T, V, BasicDeletionAwareCursor<V, E>, ApplyState<T, D>>
     {
-        final UpsertTransformer<D, E> deletionTransformer;
+        final InMemoryRangeTrie.RangeUpsertTransformer<D, E> deletionTransformer;
         final boolean deletionsAtFixedPoints;
         final InMemoryRangeTrie.RangeApplier<D, E> deletionApplier;
 
@@ -371,11 +371,11 @@ extends InMemoryBaseTrie<T, DeletionAwareCursor<T, D>, DeletionAwareTrie<T, D>> 
         /// True while the deletion transformer is called, when the key methods describe the deletion's position.
         boolean atDeletion;
 
-        /// See [InMemoryDeletionAwareTrie#mutator(UpsertTransformer, UpsertTransformer, UpsertTransformer, BiFunction, boolean, Predicate, Predicate)]
+        /// See [InMemoryDeletionAwareTrie#mutator]
         /// for the meaning of the parameters.
         @SuppressWarnings("unchecked")
         Mutator(DeletionAwareUpsertTransformer<T, D, V, E> liveTransformer,
-                UpsertTransformer<D, E> deletionTransformer,
+                InMemoryRangeTrie.RangeUpsertTransformer<D, E> deletionTransformer,
                 Predicate<NodeFeatures<V>> needsForcedCopyInLiveTrie,
                 Predicate<NodeFeatures<E>> needsForcedCopyInDeletionBranch,
                 Consumer<? super T> droppedContentCallback,
@@ -384,7 +384,7 @@ extends InMemoryBaseTrie<T, DeletionAwareCursor<T, D>, DeletionAwareTrie<T, D>> 
             super(liveTransformer, needsForcedCopyInLiveTrie, droppedContentCallback, applyState);
             this.deletionTransformer = deletionTransformer;
             this.deletionApplier = new InMemoryRangeTrie.RangeApplier<>(deletionState,
-                                                                        this::mergeDeletion,
+                                                                        (InMemoryRangeTrie.UpsertTransformerWithReturnPath<D, E>) this::mergeDeletion,
                                                                         needsForcedCopyInDeletionBranch,
                                                                         (Consumer<D>) droppedContentCallback);
             this.deletionsAtFixedPoints = deletionsAtFixedPoints;
@@ -580,10 +580,10 @@ extends InMemoryBaseTrie<T, DeletionAwareCursor<T, D>, DeletionAwareTrie<T, D>> 
             return (DeletionAwareUpsertTransformer<T, D, V, E>) transformer;
         }
 
-        private D mergeDeletion(D existing, E update)
+        private D mergeDeletion(D existing, E update, boolean onReturnPath)
         {
             atDeletion = true;
-            D merged = deletionTransformer.apply(existing, update);
+            D merged = deletionTransformer.apply(existing, update, onReturnPath);
             atDeletion = false;
             return merged;
         }
@@ -735,7 +735,7 @@ extends InMemoryBaseTrie<T, DeletionAwareCursor<T, D>, DeletionAwareTrie<T, D>> 
     /// [ContentManager#shouldPreserveWithoutChildren] returned false.
     public <V, E extends RangeState<E>>
     Mutator<V, E> mutator(final DeletionAwareUpsertTransformer<T, D, V, E> liveTransformer,
-                          final UpsertTransformer<D, E> deletionTransformer,
+                          final InMemoryRangeTrie.UpsertTransformerWithReturnPath<D, E> deletionTransformer,
                           boolean deletionsAtFixedPoints,
                           Predicate<NodeFeatures<V>> needsForcedCopyInLiveTrie,
                           Predicate<NodeFeatures<E>> needsForcedCopyInDeletions,
@@ -774,7 +774,7 @@ extends InMemoryBaseTrie<T, DeletionAwareCursor<T, D>, DeletionAwareTrie<T, D>> 
     /// [ContentManager#shouldPreserveWithoutChildren] returned false.
     public <V, E extends RangeState<E>>
     Mutator<V, E> mutator(final UpsertTransformer<T, V> liveTransformer,
-                          final UpsertTransformer<D, E> deletionTransformer,
+                          final InMemoryRangeTrie.UpsertTransformerWithoutReturnPath<D, E> deletionTransformer,
                           final UpsertTransformer<T, E> existingDeleter,
                           final BiFunction<D, V, V> insertedDeleter,
                           boolean deletionsAtFixedPoints,
@@ -782,14 +782,14 @@ extends InMemoryBaseTrie<T, DeletionAwareCursor<T, D>, DeletionAwareTrie<T, D>> 
                           Predicate<NodeFeatures<E>> needsForcedCopyInDeletions,
                           Consumer<? super T> droppedContentCallback)
     {
-        return mutator(new UpsertAdapter<>(liveTransformer,
-                                           existingDeleter,
-                                           insertedDeleter),
-                       deletionTransformer,
-                       deletionsAtFixedPoints,
-                       needsForcedCopyInLiveTrie,
-                       needsForcedCopyInDeletions,
-                       droppedContentCallback);
+        return new Mutator<>(new UpsertAdapter<>(liveTransformer,
+                                                 existingDeleter,
+                                                 insertedDeleter),
+                             deletionTransformer,
+                             needsForcedCopyInLiveTrie,
+                             needsForcedCopyInDeletions,
+                             droppedContentCallback,
+                             deletionsAtFixedPoints);
     }
 
     /// Creates a trie mutator that can be used to apply multiple modifications to the trie.
@@ -808,7 +808,7 @@ extends InMemoryBaseTrie<T, DeletionAwareCursor<T, D>, DeletionAwareTrie<T, D>> 
     /// guarantees to concurrent readers, applied in deletion branches. See [NodeFeatures] for details.
     public <V, E extends RangeState<E>>
     Mutator<V, E> mutator(final UpsertTransformer<T, V> liveTransformer,
-                          final UpsertTransformer<D, E> deletionTransformer,
+                          final InMemoryRangeTrie.UpsertTransformerWithoutReturnPath<D, E> deletionTransformer,
                           final UpsertTransformer<T, E> existingDeleter,
                           final BiFunction<D, V, V> insertedDeleter,
                           boolean deletionsAtFixedPoints,
@@ -851,7 +851,7 @@ extends InMemoryBaseTrie<T, DeletionAwareCursor<T, D>, DeletionAwareTrie<T, D>> 
     @SuppressWarnings({"rawtypes", "unchecked"})
     public <V, E extends RangeState<E>>
     Mutator<V, E> mutator(final UpsertTransformer<T, V> liveTransformer,
-                          final UpsertTransformer<D, E> deletionTransformer,
+                          final InMemoryRangeTrie.UpsertTransformerWithoutReturnPath<D, E> deletionTransformer,
                           final UpsertTransformer<T, E> existingDeleter,
                           final BiFunction<D, V, V> insertedDeleter,
                           boolean deletionsAtFixedPoints,
@@ -905,7 +905,7 @@ extends InMemoryBaseTrie<T, DeletionAwareCursor<T, D>, DeletionAwareTrie<T, D>> 
     public <V, E extends RangeState<E>>
     void apply(BasicDeletionAwareTrie<V, E> mutation,
                final UpsertTransformer<T, V> liveTransformer,
-               final UpsertTransformer<D, E> deletionTransformer,
+               final InMemoryRangeTrie.UpsertTransformerWithoutReturnPath<D, E> deletionTransformer,
                final UpsertTransformer<T, E> existingDeleter,
                final BiFunction<D, V, V> insertedDeleter,
                boolean deletionsAtFixedPoints,

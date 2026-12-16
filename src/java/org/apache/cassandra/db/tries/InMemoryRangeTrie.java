@@ -20,6 +20,7 @@ package org.apache.cassandra.db.tries;
 
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import javax.annotation.Nonnull;
 
 import org.apache.cassandra.io.compress.BufferType;
 import org.apache.cassandra.utils.ObjectSizes;
@@ -821,7 +822,7 @@ public class InMemoryRangeTrie<S extends RangeState<S>> extends InMemoryBaseTrie
 
         void applyContent(S existingState, U mutationState) throws TrieSpaceExhaustedException
         {
-            S combined = transformer.apply(existingState, mutationState);
+            S combined = ((RangeUpsertTransformer<S, U>) transformer).apply(existingState, mutationState, false);
             S existing = existingState;
             if (combined != null && !combined.isBoundary())
                 combined = null;
@@ -834,7 +835,7 @@ public class InMemoryRangeTrie<S extends RangeState<S>> extends InMemoryBaseTrie
 
         private void ascendWithUpdatedReturnPathContent(int existingContentId, S existingState, U content) throws TrieSpaceExhaustedException
         {
-            S combined = transformer.apply(existingState, content);
+            S combined = ((RangeUpsertTransformer<S, U>) transformer).apply(existingState, content, true);
             S existing = existingState;
             if (combined != null && !combined.isBoundary())
                 combined = null;
@@ -857,6 +858,29 @@ public class InMemoryRangeTrie<S extends RangeState<S>> extends InMemoryBaseTrie
         }
     }
 
+    public interface RangeUpsertTransformer<S extends RangeState<S>, U> extends UpsertTransformer<S, U>
+    {
+        S apply(S existing, @Nonnull U update, boolean onReturnPath);
+    }
+
+    public interface UpsertTransformerWithReturnPath<S extends RangeState<S>, U> extends RangeUpsertTransformer<S, U>
+    {
+        @Override
+        default S apply(S existing, @Nonnull U update)
+        {
+            return apply(existing, update, false);
+        }
+    }
+
+    public interface UpsertTransformerWithoutReturnPath<S extends RangeState<S>, U> extends RangeUpsertTransformer<S, U>
+    {
+        @Override
+        default S apply(S existing, @Nonnull U update, boolean onReturnPath)
+        {
+            return apply(existing, update);
+        }
+    }
+
     /// Range trie mutator, binding the trie with merge configuration (i.e. transformer and predicates).
     /// Can be used to apply multiple modifications to the trie using [#apply(BasicRangeTrie)].
     public class Mutator<U extends RangeState<U>> extends InMemoryBaseTrie.Mutator<S, U, BasicRangeCursor<U>, ApplyState<S>>
@@ -865,7 +889,7 @@ public class InMemoryRangeTrie<S extends RangeState<S>> extends InMemoryBaseTrie
 
         /// See [InMemoryTrie#mutator(UpsertTransformer, Predicate)] for the meaning of the
         /// parameters.
-        Mutator(UpsertTransformer<S, U> transformer, Predicate<NodeFeatures<U>> needsForcedCopy, Consumer<? super S> droppedContentCallback)
+        Mutator(RangeUpsertTransformer<S, U> transformer, Predicate<NodeFeatures<U>> needsForcedCopy, Consumer<? super S> droppedContentCallback)
         {
             super(transformer, needsForcedCopy, droppedContentCallback, applyState);
             this.applier = new RangeApplier<>(applyState, transformer, needsForcedCopy, droppedContentCallback);
@@ -931,6 +955,17 @@ public class InMemoryRangeTrie<S extends RangeState<S>> extends InMemoryBaseTrie
         }
     }
 
+    /// Creates a trie mutator that can be used to apply multiple modifications to the trie.
+    ///
+    /// @param transformer a function applied to the potentially pre-existing value for the given key, and the new
+    /// value. Applied even if there's no pre-existing value in the memtable trie.
+    /// @param needsForcedCopy a predicate which decides when to fully copy a branch to provide atomicity guarantees to
+    /// concurrent readers. See NodeFeatures for details.
+    public <U extends RangeState<U>> Mutator<U> mutator(RangeUpsertTransformer<S, U> transformer,
+                                                        Predicate<NodeFeatures<U>> needsForcedCopy)
+    {
+        return new Mutator<>(transformer, needsForcedCopy, null);
+    }
 
     /// Creates a trie mutator that can be used to apply multiple modifications to the trie.
     ///
@@ -938,7 +973,19 @@ public class InMemoryRangeTrie<S extends RangeState<S>> extends InMemoryBaseTrie
     /// value. Applied even if there's no pre-existing value in the memtable trie.
     /// @param needsForcedCopy a predicate which decides when to fully copy a branch to provide atomicity guarantees to
     /// concurrent readers. See NodeFeatures for details.
-    public <U extends RangeState<U>> Mutator<U> mutator(final UpsertTransformer<S, U> transformer,
+    public <U extends RangeState<U>> Mutator<U> mutator(UpsertTransformerWithReturnPath<S, U> transformer,
+                                                        Predicate<NodeFeatures<U>> needsForcedCopy)
+    {
+        return new Mutator<>(transformer, needsForcedCopy, null);
+    }
+
+    /// Creates a trie mutator that can be used to apply multiple modifications to the trie.
+    ///
+    /// @param transformer a function applied to the potentially pre-existing value for the given key, and the new
+    /// value. Applied even if there's no pre-existing value in the memtable trie.
+    /// @param needsForcedCopy a predicate which decides when to fully copy a branch to provide atomicity guarantees to
+    /// concurrent readers. See NodeFeatures for details.
+    public <U extends RangeState<U>> Mutator<U> mutator(UpsertTransformerWithoutReturnPath<S, U> transformer,
                                                         Predicate<NodeFeatures<U>> needsForcedCopy)
     {
         return new Mutator<>(transformer, needsForcedCopy, null);
@@ -952,7 +999,37 @@ public class InMemoryRangeTrie<S extends RangeState<S>> extends InMemoryBaseTrie
     /// concurrent readers. See NodeFeatures for details.
     /// @param droppedContentCallback function to call when childless content is dropped because
     /// [ContentManager#shouldPreserveWithoutChildren] returned false.
-    public <U extends RangeState<U>> Mutator<U> mutator(final UpsertTransformer<S, U> transformer,
+    public <U extends RangeState<U>> Mutator<U> mutator(RangeUpsertTransformer<S, U> transformer,
+                                                        Predicate<NodeFeatures<U>> needsForcedCopy,
+                                                        Consumer<? super S> droppedContentCallback)
+    {
+        return new Mutator<>(transformer, needsForcedCopy, droppedContentCallback);
+    }
+
+    /// Creates a trie mutator that can be used to apply multiple modifications to the trie.
+    ///
+    /// @param transformer a function applied to the potentially pre-existing value for the given key, and the new
+    /// value. Applied even if there's no pre-existing value in the memtable trie.
+    /// @param needsForcedCopy a predicate which decides when to fully copy a branch to provide atomicity guarantees to
+    /// concurrent readers. See NodeFeatures for details.
+    /// @param droppedContentCallback function to call when childless content is dropped because
+    /// [ContentManager#shouldPreserveWithoutChildren] returned false.
+    public <U extends RangeState<U>> Mutator<U> mutator(UpsertTransformerWithReturnPath<S, U> transformer,
+                                                        Predicate<NodeFeatures<U>> needsForcedCopy,
+                                                        Consumer<? super S> droppedContentCallback)
+    {
+        return new Mutator<>(transformer, needsForcedCopy, droppedContentCallback);
+    }
+
+    /// Creates a trie mutator that can be used to apply multiple modifications to the trie.
+    ///
+    /// @param transformer a function applied to the potentially pre-existing value for the given key, and the new
+    /// value. Applied even if there's no pre-existing value in the memtable trie.
+    /// @param needsForcedCopy a predicate which decides when to fully copy a branch to provide atomicity guarantees to
+    /// concurrent readers. See NodeFeatures for details.
+    /// @param droppedContentCallback function to call when childless content is dropped because
+    /// [ContentManager#shouldPreserveWithoutChildren] returned false.
+    public <U extends RangeState<U>> Mutator<U> mutator(UpsertTransformerWithoutReturnPath<S, U> transformer,
                                                         Predicate<NodeFeatures<U>> needsForcedCopy,
                                                         Consumer<? super S> droppedContentCallback)
     {
@@ -974,7 +1051,7 @@ public class InMemoryRangeTrie<S extends RangeState<S>> extends InMemoryBaseTrie
     /// applied, the covered content is copied to ensure that consumer cannot see unclosed ranges due to intermediate
     /// state. See [NodeFeatures] for more details.
     public <U extends RangeState<U>> void apply(BasicRangeTrie<U> mutation,
-                                                final UpsertTransformer<S, U> transformer,
+                                                UpsertTransformerWithoutReturnPath<S, U> transformer,
                                                 Predicate<NodeFeatures<U>> needsForcedCopy)
     throws TrieSpaceExhaustedException
     {

@@ -183,7 +183,7 @@ public class BasicCursorTest extends DeletionAwareTestBase
                                            incomingLive = DataPoint.deleteLive(existingDeletion, incomingLive);
                                        return incomingLive != null ? DataPoint.combineLive(existingLive, incomingLive) : existingLive;
                                    },
-                                   DataPoint::combineDeletion,
+                                   DataPoint::combineDeletionWithReturnPath,
                                    true,
                                    v -> false,
                                    v -> false,

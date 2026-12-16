@@ -91,9 +91,11 @@ public final class TriePartitionUpdaterLegacyIndex extends TriePartitionUpdater
     }
 
     @Override
-    public TrieTombstoneMarker mergeMarkers(@Nullable TrieTombstoneMarker existing, TrieTombstoneMarker update)
+    public TrieTombstoneMarker mergeMarkers(@Nullable TrieTombstoneMarker existing, TrieTombstoneMarker update, boolean onReturnPath)
     {
-        TrieTombstoneMarker merged = super.mergeMarkers(existing, update);
+        TrieTombstoneMarker merged = super.mergeMarkers(existing, update, onReturnPath);
+        if (onReturnPath)
+            return merged; // only process one side of row or column deletions
         if (merged == null)
             return null; // Note: Row markers always survive deletions and this path will never be reached for them.
 
