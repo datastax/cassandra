@@ -26,6 +26,7 @@ import org.apache.cassandra.db.ClusteringComparator;
 import org.apache.cassandra.db.DeletionTime;
 import org.apache.cassandra.db.LivenessInfo;
 import org.apache.cassandra.db.rows.Cell;
+import org.apache.cassandra.db.rows.CellData;
 import org.apache.cassandra.db.rows.ColumnData;
 import org.apache.cassandra.db.rows.ComplexColumnData;
 import org.apache.cassandra.db.rows.EncodingStats;
@@ -81,6 +82,7 @@ class PartitionIteratorTrieStream implements EntryStreamTrie.EntryStream<Object,
     int partitionKeyEndLength;
     UnfilteredRowIterator rowIterator;
     TrieTombstoneMarker.Covering partitionDeletion;
+    boolean partitionHasDeletions;
 
     /// Position of the end of the clustering key in the composite trie key (i.e. length of partition key plus length of
     /// clustering key). Used to reset the path length when moving to another column in the row.
@@ -207,12 +209,17 @@ class PartitionIteratorTrieStream implements EntryStreamTrie.EntryStream<Object,
 
         // Updates made without collecting statistics have NO_STATS, which does not tell if they have deletions.
         EncodingStats stats = rowIterator.stats();
-        boolean partitionHasDeletions = stats.getMinLocalDeletionTime() <= nowInSeconds || stats == EncodingStats.NO_STATS;
+        long minLocalDeletionTime = stats.getMinLocalDeletionTime();
+        boolean partitionHasDeletions = minLocalDeletionTime <= nowInSeconds ||
+                                        minLocalDeletionTime == CellData.INVALID_DELETION_TIME ||
+                                        stats == EncodingStats.NO_STATS;
         if (partitionHasDeletions)
             features |= IS_DELETION_ROOT;
+        this.partitionHasDeletions = partitionHasDeletions;
 
         if (!deletion.isLive())
         {
+            verifyInDeletionBranch(deletion);
             activeRowLevelDeletion = partitionDeletion = TrieTombstoneMarker.covering(deletion, TrieTombstoneMarker.Kind.PARTITION);
             currentMarker = makeBoundary(null, partitionDeletion, null);
             features |= HAS_DELETION;
@@ -224,6 +231,12 @@ class PartitionIteratorTrieStream implements EntryStreamTrie.EntryStream<Object,
         }
         nextStage = Stage.GET_FIRST_UNFILTERED;
         return features;
+    }
+
+    private void verifyInDeletionBranch(Object deletion)
+    {
+        if (!partitionHasDeletions)
+            throw new IllegalStateException("Deletion reported in a partition without deletions: " + deletion);
     }
 
     int enterUnfiltered(Unfiltered unfiltered, EntryStreamTrie.BytesReceiver receiver)
@@ -244,6 +257,7 @@ class PartitionIteratorTrieStream implements EntryStreamTrie.EntryStream<Object,
         int features = 0;
         if (rowHasDeletions)
         {
+            verifyInDeletionBranch(row);
             Row.Deletion deletion = row.deletion();
             if (supersedes(deletion.time(), activeRowLevelDeletion))
                 rowDeletion = TrieTombstoneMarker.covering(deletion.time(), TrieTombstoneMarker.Kind.ROW);
@@ -348,6 +362,8 @@ class PartitionIteratorTrieStream implements EntryStreamTrie.EntryStream<Object,
 
     private int processRangeTombstone(RangeTombstoneMarker marker)
     {
+        verifyInDeletionBranch(marker);
+
         if (activeRowLevelDeletion != partitionDeletion)
             assert activeRowLevelDeletion.equals(marker.closeDeletionTime(false)) : "Mismatched range markers. Expected " + activeRowLevelDeletion + " got " + marker.closeDeletionTime(false);
 

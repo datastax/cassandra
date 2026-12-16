@@ -1077,7 +1077,9 @@ separation. It presents the live content and the deletions in a single walk, whe
 Consumers that build a deletion-aware structure, i.e. in-memory mutation and writing to disk, have to recover the shape
 of the full cursor from this walk, and for that they need to know where the deletion branches are rooted. Basic
 deletion-aware cursors designate these positions with the `MAY_HAVE_DELETION_BRANCH` flag: all deletions are at or
-below a flagged position, and flagged positions are never nested.
+below a flagged position. Flagged positions can be nested, e.g. a cursor made from a stream of entries can flag every
+position that has a deletion. A deletion branch is rooted at the highest flagged position, and consumers ignore the
+flag on positions inside a deletion branch.
 
 The basic cursor of a deletion-aware trie is, by default, made by `DeletionAwareCursor.AsBasic`, which walks each
 deletion branch of the trie's cursor together with the live branch it is attached to.

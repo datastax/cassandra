@@ -28,8 +28,10 @@ import javax.annotation.Nullable;
 ///
 /// Consumers that have to recover the shape of the full cursor, e.g. to apply the trie to an in-memory trie or write
 /// it to disk, need to know where the deletion branches are rooted. These positions are marked with the
-/// [Cursor#MAY_HAVE_DELETION_BRANCH_BIT] flag: all deletions are at or below a marked position, and no marked position
-/// is below another.
+/// [Cursor#MAY_HAVE_DELETION_BRANCH_BIT] flag: all deletions are at or below a marked position. A marked position can
+/// be below another, e.g. a cursor made from a stream of entries can mark every position that has a deletion
+/// (see [EntryStreamCursor]). The deletion branch is rooted at the highest marked position, and consumers must ignore
+/// the mark on positions inside a deletion branch.
 ///
 /// The requirements of [DeletionAwareCursor] apply: every deletion range opened under a deletion branch root must be
 /// closed under it, and the live content must not be deleted by the deletions of the same cursor.

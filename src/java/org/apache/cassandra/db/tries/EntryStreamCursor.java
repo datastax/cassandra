@@ -34,12 +34,14 @@ import static org.apache.cassandra.db.tries.EntryStreamTrie.EXHAUSTED;
 ///
 /// The class takes as argument an [EntryStreamTrie.EntryStream] and calls its `advance` method to get entries.
 /// The stream responds by adding transition bytes for the next entry that we buffer and follow along in [#advance]
-/// and [#advanceMultiple] calls. The stream must obey satisfy the following restrictions:
-/// - Entries must be returned in iteration order.
+/// and [#advanceMultiple] calls. The stream must obey the following restrictions:
+/// - Entries must be returned in iteration order. Because of the complexity involved, this cursor will not verify
+///   it is given entries in the correct order.
 /// - The relevant flags must be set when the entries present content or deletions.
 /// - Deletions can only be presented under a deletion branch root. To make things simple we allow (and ignore) nested
 ///   deletion branch roots, so that e.g. a stream can set the deletion branch flag every time it has a deletion (beware
-///   that this will be problemmatic in combination with fixed deletion positions).
+///   that this will be problematic in combination with fixed deletion positions). The flag is passed through, and
+///   consumers ignore it inside a deletion branch (see [BasicDeletionAwareCursor]).
 /// - If the stream presents and return path positions, they must be visited after the children of the branch.
 /// - Return path positions cannot carry content or a deletion branch root, i.e. only `HAS_DELETIONS` can be combined
 ///   with `IS_ON_RETURN_PATH`.
@@ -61,7 +63,9 @@ class EntryStreamCursor<T, D extends RangeState<D>> implements BasicDeletionAwar
     /// Current encoded position.
     private long currentPosition;
 
-    private int ascendDepth;
+    /// While an entry is fetched, the number of bytes we have in currentPath that have been given to the consumer.
+    /// Used to match incoming bytes to identify the precise ascent depth.
+    private int walkedBytesDepth;
 
     /// The depth (key length) of the entry to be presented next.
     private int entryDepth;
@@ -106,11 +110,16 @@ class EntryStreamCursor<T, D extends RangeState<D>> implements BasicDeletionAwar
     /// ascent we may need.
     private void fetchEntry()
     {
-        ascendDepth = currentDepth;
+        walkedBytesDepth = currentDepth;
         // This will call our BytesReceiver methods below.
-        int entryFeatures = stream.advance(this);
-        // The call above has added the new path bytes and resulted in new entryDepth and ascentDepth values.
-        currentDepth = ascendDepth;
+        int entryFeatures;
+        do
+        {
+            entryFeatures = stream.advance(this);
+        }
+        while (entryFeatures == 0); // skip unproductive entries
+
+        // The call above has added the new path bytes and resulted in new entryDepth and currentDepth values.
         if (entryFeatures == EXHAUSTED)
         {
             entryDepth = -1;
@@ -129,9 +138,9 @@ class EntryStreamCursor<T, D extends RangeState<D>> implements BasicDeletionAwar
             throw new IllegalArgumentException("Path length " + newLength + " outside previously given " + entryDepth + " bytes");
         entryDepth = newLength;
         // we can receive multiple resetPathLength calls (e.g. reset(0) add("path") reset(4) add("more"));
-        // make sure we don't move ascendDepth ahead in these cases.
-        if (newLength < ascendDepth)
-            ascendDepth = newLength;
+        // make sure we don't move currentDepth ahead in these cases.
+        if (newLength < currentDepth)
+            currentDepth = newLength;
     }
 
     @Override
@@ -147,14 +156,20 @@ class EntryStreamCursor<T, D extends RangeState<D>> implements BasicDeletionAwar
     public void addPathByte(int nextByte)
     {
         byte b = (byte) nextByte;
-        if (entryDepth == ascendDepth && entryDepth < currentDepth && b == currentPath[ascendDepth])
-            ++ascendDepth;
-        else
+        if (entryDepth == currentDepth)
         {
-            ensurePathCapacity(entryDepth + 1);
-            currentPath[entryDepth] = b; // note that this makes ascendDepth != entryDepth
+            if (entryDepth < walkedBytesDepth && b == currentPath[currentDepth])
+            {
+                ++currentDepth;
+                ++entryDepth;
+                return;
+            }
+            else
+                walkedBytesDepth = currentDepth; // make sure we don't match against bytes we have already modified if the path length gets reset again
         }
 
+        ensurePathCapacity(entryDepth + 1);
+        currentPath[entryDepth] = b;
         ++entryDepth;
     }
 
@@ -209,16 +224,19 @@ class EntryStreamCursor<T, D extends RangeState<D>> implements BasicDeletionAwar
         return currentPosition;
     }
 
+    /// The stream's values are only valid for the features it reported for the entry; see [EntryStream].
     @Override
     public T content()
     {
-        return currentPosition == entryPosition ? stream.content() : null;
+        // The flag can only be set when we are at an entry position.
+        return (currentPosition & EntryStreamTrie.HAS_CONTENT) != 0 ? stream.content() : null;
     }
 
     @Override
     public D deletion()
     {
-        return currentPosition == entryPosition ? stream.deletion() : null;
+        // The flag can only be set when we are at an entry position.
+        return (currentPosition & EntryStreamTrie.HAS_DELETION) != 0 ? stream.deletion() : null;
     }
 
     @Override

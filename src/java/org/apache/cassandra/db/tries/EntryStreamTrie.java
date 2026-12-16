@@ -1,13 +1,11 @@
 /*
- * Licensed to the Apache Software Foundation (ASF) under one
- * or more contributor license agreements.  See the NOTICE file
- * distributed with this work for additional information
- * regarding copyright ownership.  The ASF licenses this file
- * to you under the Apache License, Version 2.0 (the
- * "License"); you may not use this file except in compliance
- * with the License.  You may obtain a copy of the License at
+ * Copyright IBM Corp.
  *
- *     http://www.apache.org/licenses/LICENSE-2.0
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
  * Unless required by applicable law or agreed to in writing, software
  * distributed under the License is distributed on an "AS IS" BASIS,
@@ -61,11 +59,15 @@ public class EntryStreamTrie
         /// The method should call the methods of the given receiver to set the key through which the entry was reached.
         /// It is up to the user to decide whether to restart the key every time (by calling `resetPathLength(0)`)
         /// or to take advantage of known repeating bytes (e.g. it could save the byte position of a partition root
-        /// and reset the path only to that before inserting clustering key components.)
+        /// and reset the path only to that before inserting clustering key components.) The path can be reset more than
+        /// once (e.g. to advance over non-productive entries), but all changes to the path must strictly bring it
+        /// forward in iteration order.
         int advance(BytesReceiver receiver);
 
-        T content(); // only queried when advance's return has HAS_CONTENT
-        D deletion(); // only queried when advance's return has HAS_DELETION
+        /// Only queried when the return of `advance` has [#HAS_CONTENT]; the value can be stale otherwise.
+        T content();
+        /// Only queried when the return of `advance` has [#HAS_DELETION]; the value can be stale otherwise.
+        D deletion();
     }
 
     /// Create a basic trie from a stream source.

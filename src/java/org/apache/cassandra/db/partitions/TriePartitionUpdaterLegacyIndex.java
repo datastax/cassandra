@@ -99,7 +99,11 @@ public final class TriePartitionUpdaterLegacyIndex extends TriePartitionUpdater
         if (merged == null)
             return null; // Note: Row markers always survive deletions and this path will never be reached for them.
 
-        if (merged.hasLevelMarker(TrieTombstoneMarker.LevelMarker.ROW))
+        // Pre-existing implementations do not report rows deleted by covering (partition or range) deletions, thus we
+        // only process rows that are specifically given in the mutation.
+        // If the row also has a live portion, applyIncomingRpwMarker has handed the job of starting the row to us, and
+        // its decision when to do this must match this check.
+        if (startsDeletedRow(update))
             processRowDeletionUpdate(existing, merged.applicableToPointForward());
         else if (update.isBoundary())
             processMarkerBoundary(update); // the indexer is told of the update's deletions, whose ranges are closed in it
@@ -255,8 +259,9 @@ public final class TriePartitionUpdaterLegacyIndex extends TriePartitionUpdater
     CellData<?, ?> applyCell(@Nullable TrieCellData existing, Covering existingDeletion, CellData<?, ?> update, Covering updatedDeletion)
     {
         CellData<?, ?> mergedCellData = super.applyCell(existing, existingDeletion, update, updatedDeletion);
-        if (existing == null && mergedCellData == null)
-            return null; // an incoming cell deleted by an existing deletion, nothing changes
+        if (mergedCellData == existing)
+            return mergedCellData; // nothing changes, e.g. an incoming deletion older than the cell, or an incoming
+                                   // cell deleted by an existing deletion
         byte[] cellPath = mutator.getCurrentKeyBytes(currentRowDepth);
         Cell<?> existingAsCell = null;
         Cell<?> mergedAsCell = null;

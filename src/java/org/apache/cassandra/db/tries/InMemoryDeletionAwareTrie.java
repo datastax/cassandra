@@ -535,7 +535,6 @@ extends InMemoryBaseTrie<T, DeletionAwareCursor<T, D>, DeletionAwareTrie<T, D>> 
         private void applyUntil(long position, E deletion)
         throws TrieSpaceExhaustedException
         {
-            deletionApplier.applyUntil(position, deletion);
             int limitTransition = Cursor.incomingTransition(position);
             boolean limitOnReturnPath = Cursor.isOnReturnPath(position);
             int limitDepth = Cursor.depth(position);
@@ -546,6 +545,7 @@ extends InMemoryBaseTrie<T, DeletionAwareCursor<T, D>, DeletionAwareTrie<T, D>> 
 
             assert limitDepth == deletionBranchDepth || state.alternateBranch() == NONE
                 : "Deletion branch found inside another deletion branch. Are deletions really at fixed points?";
+            deletionApplier.applyUntil(position, deletion);
             maybeUpdateForcedCopyDepth(limitDepth);
         }
 
@@ -749,6 +749,31 @@ extends InMemoryBaseTrie<T, DeletionAwareCursor<T, D>, DeletionAwareTrie<T, D>> 
                              deletionsAtFixedPoints);
     }
 
+    /// Creates a trie mutator that can be used to apply multiple modifications to the trie.
+    ///
+    /// @param liveTransformer a function applied to the potentially pre-existing value for the given key, and the new
+    /// value. Applied even if there's no pre-existing value in the memtable trie. The transformer can return null
+    /// if the entry should not be added or preserved.
+    /// @param deletionTransformer a function applied to combine overlapping deletions into a consistent view. Called
+    /// even if there is no pre-existing deletion to convert the marker type. The transformer can return null if
+    /// deletions cancel out or should not be preserved.
+    /// @param deletionsAtFixedPoints True if deletion branches are at predetermined positions. See
+    /// [DeletionAwareTrie.MergeResolver#deletionsAtFixedPoints].
+    /// @param needsForcedCopy a predicate which decides when to fully copy a branch to provide atomicity
+    /// guarantees to concurrent readers. See [NodeFeatures] for details.
+    public <V, E extends RangeState<E>>
+    Mutator<V, E> mutator(final DeletionAwareUpsertTransformer<T, D, V, E> liveTransformer,
+                          final InMemoryRangeTrie.UpsertTransformerWithReturnPath<D, E> deletionTransformer,
+                          boolean deletionsAtFixedPoints,
+                          Predicate<NodeFeatures<?>> needsForcedCopy)
+    {
+        return new Mutator<>(liveTransformer,
+                             deletionTransformer,
+                             (Predicate) needsForcedCopy,
+                             (Predicate) needsForcedCopy,
+                             null,
+                             deletionsAtFixedPoints);
+    }
 
     /// Creates a trie mutator that can be used to apply multiple modifications to the trie.
     ///

@@ -1054,11 +1054,13 @@ with a deletion branch) or the mutation (a marked position). From that point unt
   using the range trie logic above.
 - While a deletion of the mutation is open, the walk of the live trie visits all existing content between the
   mutation's positions to apply the deletion to it.
-- The mutation's live content is merged into the live trie after applying to it the target's deletion that covers its
-  position (to make sure preexisting deletions are taken into account for incoming data that happens to be older).
-  Deletions are processed before the live content at the same position, so that they only apply to preexisting
-  content. The exception is live content at the root of the deletion branch, which is processed before the branch: it
-  is merged without applying the target's deletion to it, and the mutation's deletion at the root, if any, is then
-  applied to the result.
+- At a position of the mutation, its live content is merged first, with a `DeletionAwareUpsertTransformer` that is
+  given the deletions of both sides that apply there: the target's deletion that covers the position before the
+  mutation is applied (to make sure preexisting deletions are taken into account for incoming data that happens to be
+  older), and the mutation's (to apply it to the preexisting content; the mutation's deletions do not apply to its own
+  live content). The mutation's deletion at the position is merged into the deletion branch after that.
+- For what the target has between two positions of the mutation while a deletion of the mutation is open, the live and
+  deletion branches are walked separately. This means that the `apply` method is called with no `existingDeletion` even
+  when there is one, and that one cannot rely on seeing entries on the two branches in any specific order.
 
 When the walk leaves the root of the deletion branch, the updated branch is attached to it.

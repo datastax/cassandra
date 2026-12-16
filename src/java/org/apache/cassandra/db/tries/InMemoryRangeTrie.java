@@ -683,11 +683,22 @@ public class InMemoryRangeTrie<S extends RangeState<S>> extends InMemoryBaseTrie
             // from a node that does not exist in the trie.
             if (existingCoveringStateIsValid)
             {
-                int parentDepth = onReturnPath ? depth : depth - 1;
-                existingCoveringStateIsValid &= parentDepth >= 0 && isNull(state.existingFullNodeAtDepth(parentDepth)) ||
-                                                (!onReturnPath
-                                                 && depth == state.currentDepth + 1
-                                                 && state.trie.getNextTransition(state.updatedPostContentNode(), state.transition() + 1) >= transition);
+                if (onReturnPath)
+                {
+                    // The move passes over the branch of the target node, which has no boundaries only if the node
+                    // does not exist. This can only be known if the walk is at or below the node: the cursor can also
+                    // go to the return path of a node it did not stop at on the descent.
+                    existingCoveringStateIsValid = depth > 0 &&
+                                                   state.currentDepth >= depth &&
+                                                   state.transitionAtDepth(depth - 1) == transition &&
+                                                   isNull(state.existingFullNodeAtDepth(depth));
+                }
+                else
+                {
+                    existingCoveringStateIsValid = depth > 0 && isNull(state.existingFullNodeAtDepth(depth - 1)) ||
+                                                   depth == state.currentDepth + 1 &&
+                                                   state.trie.getNextTransition(state.updatedPostContentNode(), state.transition() + 1) >= transition;
+                }
             }
             return state.advanceToMutationPosition(depth, transition, onReturnPath, forcedCopyDepth);
         }
@@ -724,7 +735,10 @@ public class InMemoryRangeTrie<S extends RangeState<S>> extends InMemoryBaseTrie
                     case NEEDS_ASCENT:
                     {
                         // There are no more existing children. Ascend, applying the range to a boundary on the return
-                        // path of the node.
+                        // path of the node. The range is still open, thus its boundaries are not all in the branch of
+                        // this node, and the parent must be copied too: until the closest node that has all of them
+                        // is attached in one write, readers must not see any of the changes.
+                        forcedCopyDepth = Math.min(forcedCopyDepth, state.currentDepth - 1);
                         int existingContentId = state.getAscentPathContentId();
                         if (existingContentId != NONE)
                         {
@@ -769,12 +783,19 @@ public class InMemoryRangeTrie<S extends RangeState<S>> extends InMemoryBaseTrie
 
             S existing = existingContent != null ? existingContent : existingCoveringState(onReturnPath);
             U mutation = mutationContent != null ? mutationContent : mutationCoveringState;
+            U succeedingState = mutation.succedingState(Direction.FORWARD);
             if (onReturnPath)
+            {
+                // A range that is open after this boundary has its other boundary outside the branch of this node.
+                // Copy the parent too, so that the boundary is not seen before the other one exists.
+                if (succeedingState != null)
+                    forcedCopyDepth = Math.min(forcedCopyDepth, state.currentDepth - 1);
                 ascendWithUpdatedReturnPathContent(existingContentId, existing, mutation);
+            }
             else
                 applyContent(existing, mutation);
 
-            mutationCoveringState = mutation.succedingState(Direction.FORWARD);
+            mutationCoveringState = succeedingState;
             setExistingCoveringState(rightSideAsCovering(existing));
             return mutationCoveringState;
         }
@@ -1048,8 +1069,9 @@ public class InMemoryRangeTrie<S extends RangeState<S>> extends InMemoryBaseTrie
     /// value, as well as to pre-existing content that falls under a range in the mutation.
     /// @param needsForcedCopy a predicate which decides when to fully copy a branch to provide atomicity guarantees to
     /// concurrent readers. Note that this only applies to separate ranges in the mutation. Whenever a mutation range is
-    /// applied, the covered content is copied to ensure that consumer cannot see unclosed ranges due to intermediate
-    /// state. See [NodeFeatures] for more details.
+    /// applied, the nodes it changes are copied up to the closest node that has both of its boundaries, which is then
+    /// attached in one write, to ensure that consumers cannot see unclosed ranges due to intermediate state. See
+    /// [NodeFeatures] for more details.
     public <U extends RangeState<U>> void apply(BasicRangeTrie<U> mutation,
                                                 UpsertTransformerWithoutReturnPath<S, U> transformer,
                                                 Predicate<NodeFeatures<U>> needsForcedCopy)

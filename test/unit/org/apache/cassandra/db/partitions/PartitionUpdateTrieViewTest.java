@@ -17,6 +17,8 @@
 
 package org.apache.cassandra.db.partitions;
 
+import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
@@ -40,11 +42,17 @@ import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.rows.BTreeRow;
 import org.apache.cassandra.db.rows.BufferCell;
 import org.apache.cassandra.db.rows.CellPath;
+import org.apache.cassandra.db.rows.DeserializationHelper;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.TrieTombstoneMarker;
+import org.apache.cassandra.db.rows.UnfilteredRowIterator;
+import org.apache.cassandra.db.rows.UnfilteredRowIteratorSerializer;
 import org.apache.cassandra.db.tries.BasicCursorWalks;
 import org.apache.cassandra.db.tries.BasicCursorWalks.Step;
 import org.apache.cassandra.db.tries.Direction;
+import org.apache.cassandra.io.util.DataInputBuffer;
+import org.apache.cassandra.io.util.DataOutputBuffer;
+import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
@@ -146,23 +154,64 @@ public class PartitionUpdateTrieViewTest
     @Test
     public void testUpdatesWithoutCollectedStats()
     {
+        for (PartitionUpdate update : updatesWithoutCollectedStats(metadata, factory))
+            compare(update, Direction.FORWARD, true);
+    }
+
+    /// Once serialized and deserialized (by another node, commit log replay, hints or the batchlog), updates made without
+    /// collecting statistics carry a copy of `EncodingStats.NO_STATS` rather than the constant itself.
+    @Test
+    public void testDeserializedUpdatesWithoutCollectedStats() throws IOException
+    {
+        for (PartitionUpdate update : updatesWithoutCollectedStats(metadata, factory))
+        {
+            PartitionUpdate deserialized = roundTrip(update, factory);
+            compare(deserialized, Direction.FORWARD, true);
+        }
+    }
+
+    /// A partition deletion, a row deletion and a complex deletion in updates that the factory makes without collecting
+    /// statistics (the b-tree factory gives all of them `EncodingStats.NO_STATS`, the stage 2 factory the first).
+    static List<PartitionUpdate> updatesWithoutCollectedStats(TableMetadata metadata, PartitionUpdate.Factory factory)
+    {
         RandomPartitionUpdates g = new RandomPartitionUpdates(metadata, factory, new Random(4), true);
         DecoratedKey key = g.key(1);
         ColumnMetadata r1 = metadata.getColumn(ByteBufferUtil.bytes("r1"));
         ColumnMetadata c1 = metadata.getColumn(ByteBufferUtil.bytes("c1"));
+        List<PartitionUpdate> updates = new ArrayList<>();
 
-        compare(factory.fullPartitionDelete(metadata, key, 10, NOW), Direction.FORWARD, true);
+        updates.add(factory.fullPartitionDelete(metadata, key, 10, NOW));
 
         Row.Builder rb = BTreeRow.sortedBuilder();
         rb.newRow(g.clustering(1, 2));
         rb.addRowDeletion(Row.Deletion.regular(DeletionTime.build(20, NOW)));
-        compare(factory.singleRowUpdate(metadata, key, rb.build()), Direction.FORWARD, true);
+        updates.add(factory.singleRowUpdate(metadata, key, rb.build()));
 
         rb = BTreeRow.sortedBuilder();
         rb.newRow(g.clustering(1, 3));
         rb.addCell(BufferCell.live(r1, 30, ByteBufferUtil.bytes(1)));
         rb.addComplexDeletion(c1, DeletionTime.build(28, NOW));
-        compare(factory.singleRowUpdate(metadata, key, rb.build()), Direction.FORWARD, true);
+        updates.add(factory.singleRowUpdate(metadata, key, rb.build()));
+        return updates;
+    }
+
+    /// Serializes the update in the b-tree encoding and deserializes it with the given factory, as
+    /// `PartitionUpdate.serializer` does with the table's factory.
+    static PartitionUpdate roundTrip(PartitionUpdate update, PartitionUpdate.Factory factory) throws IOException
+    {
+        int version = MessagingService.current_version;
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            try (UnfilteredRowIterator iterator = update.unfilteredIterator())
+            {
+                UnfilteredRowIteratorSerializer.serializer.serialize(iterator, null, out, version, update.rowCount());
+            }
+            try (DataInputBuffer in = new DataInputBuffer(out.buffer(), false);
+                 UnfilteredRowIterator iterator = UnfilteredRowIteratorSerializer.serializer.deserialize(in, version, update.metadata(), null, DeserializationHelper.Flag.LOCAL))
+            {
+                return factory.fromIterator(iterator);
+            }
+        }
     }
 
     /// Random updates that also have cell tombstones and expiring cells and liveness. The view takes these as possible

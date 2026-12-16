@@ -105,7 +105,7 @@ public class BasicCursorTest extends DeletionAwareTestBase
         ByteComparable w = before(10);
         ByteComparable x = at(20);
         ByteComparable v = before(22);
-        ByteComparable y = at(25);
+        ByteComparable y = at(23);
         ByteComparable z = before(30);
         List<DataPoint> existing = Arrays.asList(new LivePoint(root, 15),
                                                  new DeletionMarker(w, -1, 2),
@@ -149,8 +149,8 @@ public class BasicCursorTest extends DeletionAwareTestBase
                                    "insertedDeleter " + str(x),
                                    "liveTransformer " + str(x),
                                    "deletionTransformer " + str(x),
-                                   "deletionTransformer " + str(v),
                                    "existingDeleter " + str(y),
+                                   "deletionTransformer " + str(v),
                                    "deletionTransformer " + str(z)),
                      calls);
         assertEquals(expectedMerge(existing, update), toList(trie));

@@ -17,6 +17,7 @@
 
 package org.apache.cassandra.db.partitions;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -28,13 +29,17 @@ import org.junit.Test;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DataRange;
+import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.LivenessInfo;
 import org.apache.cassandra.db.commitlog.CommitLogPosition;
 import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.db.memtable.TrieMemtable;
+import org.apache.cassandra.db.rows.BTreeRow;
+import org.apache.cassandra.db.rows.BufferCell;
 import org.apache.cassandra.db.rows.CellData;
+import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.TrieTombstoneMarker;
 import org.apache.cassandra.db.rows.Unfiltered;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
@@ -44,6 +49,7 @@ import org.apache.cassandra.db.tries.Direction;
 import org.apache.cassandra.index.transactions.UpdateTransaction;
 import org.apache.cassandra.io.sstable.SSTableReadsListener;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.concurrent.OpOrder;
 
 import static org.junit.Assert.assertEquals;
@@ -102,6 +108,64 @@ public class PartitionUpdateTrieViewMemtableTest extends CQLTester
                 discard(viewed);
             }
         }
+    }
+
+    /// Deletions in deserialized updates that were made without collecting statistics, merged into a memtable that has
+    /// no deletion branch for their partition: one with no data for it, and one with live data written through the
+    /// view (as e.g. replaying the commit log does with a logged batch and its removal from the batchlog).
+    @Test
+    public void testDeserializedUpdatesWithoutCollectedStats() throws IOException
+    {
+        createTable("CREATE TABLE %s (" + RandomPartitionUpdates.TABLE_COLUMNS + ")");
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        TableMetadata metadata = cfs.metadata();
+        for (PartitionUpdate.Factory factory : Arrays.asList(BTreePartitionUpdate.FACTORY, TriePartitionUpdateStage2.FACTORY))
+        {
+            for (PartitionUpdate update : PartitionUpdateTrieViewTest.updatesWithoutCollectedStats(metadata, factory))
+            {
+                PartitionUpdate deserialized = PartitionUpdateTrieViewTest.roundTrip(update, factory);
+                for (boolean withLiveData : new boolean[]{ false, true })
+                {
+                    Memtable converted = cfs.createMemtable(new AtomicReference<>(CommitLogPosition.NONE));
+                    Memtable viewed = cfs.createMemtable(new AtomicReference<>(CommitLogPosition.NONE));
+                    try
+                    {
+                        try (OpOrder.Group opGroup = Keyspace.writeOrder.start())
+                        {
+                            if (withLiveData)
+                            {
+                                PartitionUpdate live = liveDataUpdate(metadata, factory, update.partitionKey());
+                                converted.put(TriePartitionUpdate.asTrieUpdate(live), UpdateTransaction.NO_OP, opGroup);
+                                viewed.put(live, UpdateTransaction.NO_OP, opGroup);
+                            }
+                            converted.put(TriePartitionUpdate.asTrieUpdate(deserialized), UpdateTransaction.NO_OP, opGroup);
+                            viewed.put(deserialized, UpdateTransaction.NO_OP, opGroup);
+                        }
+                        compare(metadata, converted, viewed, true);
+                    }
+                    finally
+                    {
+                        discard(converted);
+                        discard(viewed);
+                    }
+                }
+            }
+        }
+    }
+
+    /// An update with live cells only, built by the factory with collected statistics.
+    private static PartitionUpdate liveDataUpdate(TableMetadata metadata, PartitionUpdate.Factory factory, DecoratedKey key)
+    {
+        PartitionUpdate.Builder builder = factory.builder(metadata, key, metadata.regularAndStaticColumns(), 2);
+        for (int ck = 1; ck <= 3; ++ck)
+        {
+            Row.Builder rb = BTreeRow.sortedBuilder();
+            rb.newRow(metadata.comparator.make(1, ck));
+            rb.addPrimaryKeyLivenessInfo(LivenessInfo.create(5, 1_000_000));
+            rb.addCell(BufferCell.live(metadata.getColumn(ByteBufferUtil.bytes("r1")), 5, ByteBufferUtil.bytes(ck)));
+            builder.add(rb.build());
+        }
+        return builder.build();
     }
 
     /// The live data size that the memtable tracks as updates are merged into it must be the size of the data it

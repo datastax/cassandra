@@ -32,7 +32,6 @@ import org.apache.cassandra.db.rows.BTreeRow;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.TrieTombstoneMarker;
 import org.apache.cassandra.db.tries.DeletionAwareTrie;
-import org.apache.cassandra.db.tries.InMemoryBaseTrie;
 import org.apache.cassandra.db.tries.InMemoryDeletionAwareTrie;
 import org.apache.cassandra.db.tries.TrieSpaceExhaustedException;
 import org.apache.cassandra.index.transactions.UpdateTransaction;
@@ -47,7 +46,7 @@ import static org.apache.cassandra.db.partitions.TrieBackedPartitionStage3.RowDa
  */
 public final class TriePartitionUpdaterStage3
 extends BasePartitionUpdater
-implements InMemoryBaseTrie.UpsertTransformer<Object, Object>
+implements InMemoryDeletionAwareTrie.DeletionAwareUpsertTransformer<Object, TrieTombstoneMarker, Object, TrieTombstoneMarker>
 {
     private final UpdateTransaction indexer;
     private final TableMetadata metadata;
@@ -70,8 +69,6 @@ implements InMemoryBaseTrie.UpsertTransformer<Object, Object>
         this.owner = owner;
         this.mutator = data.mutator(this,
                                     this::mergeMarkers,
-                                    this::applyIncomingMarker,
-                                    this::applyExistingMarkerToIncomingRow,
                                     true,
                                     TrieMemtableStage3.FORCE_COPY_PARTITION_BOUNDARY);
     }
@@ -80,6 +77,29 @@ implements InMemoryBaseTrie.UpsertTransformer<Object, Object>
     throws TrieSpaceExhaustedException
     {
         mutator.apply(update);
+    }
+
+    @Override
+    public Object apply(Object existingLive, TrieTombstoneMarker existingDeletion, Object incomingLive, TrieTombstoneMarker incomingDeletion)
+    {
+        if (existingDeletion != null && incomingLive != null)
+            incomingLive = applyExistingMarkerToIncomingRow(existingDeletion, incomingLive);
+        Object merged;
+        if (incomingLive == TrieBackedPartitionStage3.PARTITION_MARKER || existingLive == TrieBackedPartitionStage3.PARTITION_MARKER)
+        {
+            merged = mergePartitionMarkers((TrieMemtableStage3.PartitionData) existingLive);
+            if (incomingDeletion != null && merged != null)
+                merged = applyIncomingMarker(merged, incomingDeletion);
+            return merged;
+        }
+        else
+        {
+            if (incomingDeletion != null && existingLive != null)
+                existingLive = applyIncomingMarker(existingLive, incomingDeletion);
+            if (incomingLive == null)
+                return existingLive;
+            return apply(existingLive, incomingLive);
+        }
     }
 
     @Override
@@ -93,7 +113,7 @@ implements InMemoryBaseTrie.UpsertTransformer<Object, Object>
             throw new AssertionError("Unexpected update type: " + update.getClass());
     }
 
-    public TrieTombstoneMarker mergeMarkers(@Nullable TrieTombstoneMarker existing, TrieTombstoneMarker update)
+    public TrieTombstoneMarker mergeMarkers(@Nullable TrieTombstoneMarker existing, TrieTombstoneMarker update, boolean onReturnPath)
     {
         if (indexer != UpdateTransaction.NO_OP)
         {

@@ -329,8 +329,12 @@ public class EncodingStats implements IMeasurableMemory
         {
             long minTimestamp = in.readUnsignedVInt() + TIMESTAMP_EPOCH;
             long minLocalDeletionTime = in.readUnsignedVInt32() + DELETION_TIME_EPOCH;
-            int minTTL = (int)in.readUnsignedVInt32() + TTL_EPOCH;
-            return new EncodingStats(minTimestamp, minLocalDeletionTime, minTTL);
+            int minTTL = in.readUnsignedVInt32() + TTL_EPOCH;
+            return minTimestamp == NO_STATS.minTimestamp &&
+                   minLocalDeletionTime == NO_STATS.minLocalDeletionTime &&
+                   minTTL == NO_STATS.minTTL
+                   ? NO_STATS
+                   : new EncodingStats(minTimestamp, minLocalDeletionTime, minTTL);
         }
     }
 }
