@@ -18,10 +18,14 @@
 
 package org.apache.cassandra.transport;
 
+import java.io.DataInputStream;
 import java.io.IOException;
+import java.net.Socket;
 import java.util.Random;
+import java.util.concurrent.TimeUnit;
 
 import com.google.common.collect.ImmutableMap;
+import io.netty.buffer.Unpooled;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -32,8 +36,10 @@ import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.exceptions.TransportException;
+import org.apache.cassandra.transport.messages.ErrorMessage;
 import org.apache.cassandra.transport.messages.OptionsMessage;
 import org.apache.cassandra.transport.messages.QueryMessage;
+import org.apache.cassandra.transport.messages.ResultMessage;
 import org.apache.cassandra.transport.messages.StartupMessage;
 
 import static com.datastax.driver.core.ProtocolVersion.NEWEST_BETA;
@@ -44,6 +50,7 @@ import static com.datastax.driver.core.ProtocolVersion.V3;
 import static com.datastax.driver.core.ProtocolVersion.V4;
 import static com.datastax.driver.core.ProtocolVersion.V5;
 import static com.datastax.driver.core.ProtocolVersion.V6;
+import static org.apache.cassandra.transport.messages.StartupMessage.COMPRESSION;
 import static org.apache.cassandra.transport.messages.StartupMessage.CQL_VERSION;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -95,6 +102,35 @@ public class ProtocolNegotiationTest extends CQLTester
     }
 
     @Test
+    public void bodylessOlderVersionRequestsGetProtocolError() throws IOException
+    {
+        testBodylessOptions(ProtocolVersion.V1);
+        testBodylessOptions(ProtocolVersion.V2);
+    }
+
+    @Test
+    public void connectsWithLowerCaseCompressionOption()
+    {
+        // The server matches COMPRESSION case-insensitively; SimpleClient.connect(Map) has to as well, or the server
+        // compresses while the client has no compressor and nothing after STARTUP can be decoded.
+        for (ProtocolVersion version : new ProtocolVersion[]{ ProtocolVersion.V4, ProtocolVersion.V5 })
+        {
+            try (SimpleClient client = SimpleClient.builder(nativeAddr.getHostAddress(), nativePort)
+                                                   .protocolVersion(version)
+                                                   .build())
+            {
+                client.connect(ImmutableMap.of(CQL_VERSION, QueryProcessor.CQL_VERSION.toString(), COMPRESSION, "lz4"));
+                Message.Response response = client.execute(new QueryMessage("SELECT * FROM system.local", QueryOptions.DEFAULT));
+                assertTrue(version + ": expected rows but received " + response, response instanceof ResultMessage.Rows);
+            }
+            catch (IOException e)
+            {
+                throw new RuntimeException(e);
+            }
+        }
+    }
+
+    @Test
     public void preNegotiationResponsesHaveCorrectStreamId()
     {
         ProtocolVersion.SUPPORTED.forEach(this::testStreamIdsAcrossNegotiation);
@@ -125,34 +161,57 @@ public class ProtocolNegotiationTest extends CQLTester
             for (int i = 0; i < 100; i++)
             {
                 int streamId = random.nextInt(254) + 1;
-                options.setStreamId(streamId);
+                options.setSource(new Envelope(Envelope.Header.dummy(streamId, options.type), null));
                 Message.Response response = client.execute(options);
+                // The stream id is stamped onto the frame at encoding time; verify it round-trips by
+                // reading it back off the response's source envelope.
                 assertEquals(String.format("StreamId mismatch; version: %s, seed: %s, iter: %s, expected: %s, actual: %s",
-                                           version, seed, i, streamId, response.getStreamId()),
-                             streamId, response.getStreamId());
+                                           version, seed, i, streamId, response.getSource().header.streamId),
+                             streamId, response.getSource().header.streamId);
             }
 
             int streamId = random.nextInt(254) + 1;
             // STARTUP messages are handled by the initial connection handler
             StartupMessage startup = new StartupMessage(ImmutableMap.of(CQL_VERSION, QueryProcessor.CQL_VERSION.toString()));
-            startup.setStreamId(streamId);
+            startup.setSource(new Envelope(Envelope.Header.dummy(streamId, startup.type), null));
             Message.Response response = client.execute(startup);
             assertEquals(String.format("StreamId mismatch after negotiation; version: %s, expected: %s, actual %s",
-                                       version, streamId, response.getStreamId()),
-                         streamId, response.getStreamId());
+                                       version, streamId, response.getSource().header.streamId),
+                         streamId, response.getSource().header.streamId);
 
             // Following STARTUP, the version specific handlers are fully responsible for processing messages
             QueryMessage query = new QueryMessage("SELECT * FROM system.local", QueryOptions.DEFAULT);
-            query.setStreamId(streamId);
+            query.setSource(new Envelope(Envelope.Header.dummy(streamId, query.type), null));
             response = client.execute(query);
             assertEquals(String.format("StreamId mismatch after negotiation; version: %s, expected: %s, actual %s",
-                                       version, streamId, response.getStreamId()),
-                         streamId, response.getStreamId());
+                                       version, streamId, response.getSource().header.streamId),
+                         streamId, response.getSource().header.streamId);
         }
         catch (IOException e)
         {
             e.printStackTrace();
             fail("Error establishing connection");
+        }
+    }
+
+    private void testBodylessOptions(ProtocolVersion version) throws IOException
+    {
+        int streamId = 7;
+        try (Socket socket = new Socket(nativeAddr, nativePort))
+        {
+            socket.setSoTimeout((int) TimeUnit.SECONDS.toMillis(10));
+            // v1/v2 header: version, flags, single-byte stream id, opcode, body length
+            socket.getOutputStream().write(new byte[]{ (byte) version.asInt(), 0, (byte) streamId, (byte) Message.Type.OPTIONS.opcode, 0, 0, 0, 0 });
+
+            DataInputStream in = new DataInputStream(socket.getInputStream());
+            assertEquals(Message.Direction.RESPONSE.addToVersion(version.asInt()), in.readUnsignedByte());
+            in.readByte(); // flags
+            assertEquals(streamId, in.readByte());
+            assertEquals(Message.Type.ERROR.opcode, in.readByte());
+            byte[] body = new byte[in.readInt()];
+            in.readFully(body);
+            ErrorMessage error = ErrorMessage.codec.decode(Unpooled.wrappedBuffer(body), version);
+            assertTrue(error.error.getMessage(), error.error.getMessage().contains("Invalid or unsupported protocol version"));
         }
     }
 
@@ -214,9 +273,9 @@ public class ProtocolNegotiationTest extends CQLTester
             QueryMessage query = new QueryMessage("SELECT * FROM system.local", QueryOptions.DEFAULT)
             {
                 @Override
-                public Envelope encode(ProtocolVersion originalVersion)
+                public Envelope encode(ProtocolVersion originalVersion, int streamId)
                 {
-                    return super.encode(v);
+                    return super.encode(v, streamId);
                 }
             };
             try
