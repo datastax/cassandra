@@ -21,7 +21,6 @@ package org.apache.cassandra.index.sai.disk.v5;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.IntPredicate;
 import java.util.function.IntUnaryOperator;
 import java.util.stream.IntStream;
@@ -110,11 +109,16 @@ public class V5VectorPostingsWriter<T>
 
     /**
      * This method describes the mapping done during construction of the graph so that we can easily create
-     * an appropriate V5VectorPostingsWriter.  No ordinal remapping is performed because (V5) compaction writes
-     * vectors to disk as they are added to the graph, so there is no opportunity to reorder the way there is
-     * in a Memtable index.
+     * an appropriate V5VectorPostingsWriter.
+     * <p>
+     * For ONE_TO_ONE and ONE_TO_MANY structures, no ordinal remapping is performed: compaction writes vectors to
+     * disk as they are added to the graph, so there is no opportunity to reorder the way there is in a Memtable
+     * index.
+     * <p>
+     * For ZERO_OR_ONE_TO_MANY with V5 postings, live ordinals are renumbered without gaps when rows without vectors
+     * or duplicate vectors left gaps in the ordinals.  Otherwise the mapping is the identity.
      */
-    public static RemappedPostings describeForCompaction(Structure structure, int graphSize, int maxRowId, int maxOrdinal, ChronicleMap<VectorFloat<?>, VectorPostings.CompactionVectorPostings> postingsMap)
+    public static RemappedPostings describeForCompaction(Structure structure, int graphSize, int maxRowId, int maxOrdinal, ChronicleMap<VectorFloat<?>, VectorPostings.CompactionVectorPostings> postingsMap, Version version)
     {
         assert !postingsMap.isEmpty(); // flush+compact should skip writing an index component in this case
 
@@ -124,29 +128,28 @@ public class V5VectorPostingsWriter<T>
                                         graphSize - 1,
                                         graphSize - 1,
                                         null,
-                                        null,
                                         new OrdinalMapper.IdentityMapper(graphSize - 1));
         }
 
         if (structure == Structure.ONE_TO_MANY)
         {
             // compute extraOrdinals from the postingsMap
-            var extraOrdinals = new Int2IntHashMap(Integer.MIN_VALUE);
+            Int2IntHashMap extraOrdinals = new Int2IntHashMap(Integer.MIN_VALUE);
             postingsMap.forEachEntry(entry -> {
                 VectorPostings.CompactionVectorPostings.Marshaller.recordExtraOrdinals(entry, extraOrdinals);
             });
 
-            var skippedOrdinals = extraOrdinals.keySet();
             return new RemappedPostings(Structure.ONE_TO_MANY,
                                         maxOrdinal,
                                         maxRowId,
-                                        null,
                                         extraOrdinals,
-                                        new OmissionAwareIdentityMapper(maxOrdinal, skippedOrdinals::contains));
+                                        new OmissionAwareIdentityMapper(maxOrdinal, extraOrdinals::containsKey));
         }
 
         assert structure == Structure.ZERO_OR_ONE_TO_MANY : structure;
-        return createGenericIdentityMapping(postingsMap, maxRowId, maxOrdinal);
+        return V5OnDiskFormat.writeV5VectorPostings(version) && maxOrdinal + 1 > graphSize
+               ? createGenericRenumberedMapping(postingsMap, maxRowId, maxOrdinal)
+               : createGenericIdentityMapping(postingsMap, maxRowId, maxOrdinal);
     }
 
     public long writePostings(SequentialWriter writer,
@@ -338,7 +341,8 @@ public class V5VectorPostingsWriter<T>
 
     /**
      * RemappedPostings is a
-     *   - BiMap of original vector ordinal to the first row id it is associated with
+     *   - OrdinalMapper of original vector ordinal to new ordinal, which for ONE_TO_ONE and ONE_TO_MANY memtable
+     *     postings is the first row id it is associated with
      *   - Map of row id to original vector ordinal for rows that are NOT the first row associated with their vector
      * <p>
      * Example, using digits as ordianls and letters as row ids.  Postings map contains
@@ -346,7 +350,7 @@ public class V5VectorPostingsWriter<T>
      * 1 -> A
      * 2 -> D
      * <p>
-     * The returned ordinalMap would be {0 <-> B, 1 <-> A, 2 <-> D} and the extraPostings would be {C -> 0}
+     * The ordinalMapper would map {0 -> B, 1 -> A, 2 -> D} and the extraPostings would be {C -> 0}
      */
     public static class RemappedPostings
     {
@@ -362,8 +366,8 @@ public class V5VectorPostingsWriter<T>
         /** public api */
         public final OrdinalMapper ordinalMapper;
 
-        /** visible for V2VectorPostingsWriter.remapPostings, everyone else should use factory methods */
-        public RemappedPostings(Structure structure, int maxNewOrdinal, int maxRowId, BiMap<Integer, Integer> ordinalMap, Int2IntHashMap extraPostings, OrdinalMapper ordinalMapper)
+        /** visible for V2VectorPostingsWriter.remapForMemtable, everyone else should use factory methods */
+        public RemappedPostings(Structure structure, int maxNewOrdinal, int maxRowId, Int2IntHashMap extraPostings, OrdinalMapper ordinalMapper)
         {
             this.structure = structure;
             this.maxNewOrdinal = maxNewOrdinal;
@@ -433,9 +437,9 @@ public class V5VectorPostingsWriter<T>
 
         // create the mapping
         if (structure == Structure.ZERO_OR_ONE_TO_MANY)
-            return createGenericRenumberedMapping(ordinalMap.keySet(), maxOldOrdinal, maxRow);
+            return createGenericRenumberedMapping(ordinalMap::containsKey, maxRow, maxOldOrdinal);
         var ordinalMapper = new BiMapMapper(maxNewOrdinal, ordinalMap);
-        return new RemappedPostings(structure, maxNewOrdinal, maxRow, ordinalMap, extraPostings, ordinalMapper);
+        return new RemappedPostings(structure, maxNewOrdinal, maxRow, extraPostings, ordinalMapper);
     }
 
     /** Whether a one-to-many mapping is ruled out: too many holes, or a file format that cannot store them. */
@@ -467,20 +471,32 @@ public class V5VectorPostingsWriter<T>
     /**
      * return an exhaustive zero-to-many mapping with the live ordinals renumbered sequentially
      */
-    private static RemappedPostings createGenericRenumberedMapping(Set<Integer> liveOrdinals, int maxOldOrdinal, int maxRow)
+    private static RemappedPostings createGenericRenumberedMapping(ChronicleMap<VectorFloat<?>, VectorPostings.CompactionVectorPostings> postingsMap, int maxRowId, int maxOldOrdinal)
     {
-        var oldToNew = new Int2IntHashMap(maxOldOrdinal, 0.65f, Integer.MIN_VALUE);
-        int nextOrdinal = 0;
-        for (int i = 0; i <= maxOldOrdinal; i++) {
-            if (liveOrdinals.contains(i))
-                oldToNew.put(i, nextOrdinal++);
-        }
+        // Use Chronicle-specific forEachEntry instead of iterating the map with a for loop to avoid costly deserialization.
+        // Collect into a FixedBitSet so that the subsequent scan over 0..maxOldOrdinal is deterministic
+        // (ascending old-ordinal order), regardless of ChronicleMap iteration order.
+        var liveOrdinals = new FixedBitSet(maxOldOrdinal + 1);
+        postingsMap.forEachEntry(entry ->
+            liveOrdinals.set(VectorPostings.CompactionVectorPostings.Marshaller.extractOrdinal(entry))
+        );
+        return createGenericRenumberedMapping(liveOrdinals::get, maxRowId, maxOldOrdinal);
+    }
+
+    /**
+     * return an exhaustive zero-to-many mapping with the live ordinals renumbered sequentially
+     *
+     * @param isLive predicate that returns {@code true} for each old ordinal that has at least one live row;
+     *               ordinals for which this returns {@code false} are omitted from the new numbering
+     */
+    private static RemappedPostings createGenericRenumberedMapping(IntPredicate isLive, int maxRow, int maxOldOrdinal)
+    {
+        var mapper = new RenumberingMapper(isLive, maxOldOrdinal);
         return new RemappedPostings(Structure.ZERO_OR_ONE_TO_MANY,
-                                    nextOrdinal - 1,
+                                    mapper.maxOrdinal(),
                                     maxRow,
                                     null,
-                                    null,
-                                    new OrdinalMapper.MapMapper(oldToNew));
+                                    mapper);
     }
 
     /**
@@ -497,7 +513,6 @@ public class V5VectorPostingsWriter<T>
                                     maxOldOrdinal,
                                     maxRow,
                                     null,
-                                    null,
                                     new OmissionAwareIdentityMapper(maxOldOrdinal, i -> !presentOrdinals.get(i)));
     }
 
@@ -509,14 +524,13 @@ public class V5VectorPostingsWriter<T>
         var presentOrdinals = new FixedBitSet(maxOldOrdinal + 1);
 
         // Iterate the whole map using the low level API that avoids deserialization penalties.
-        postingsMap.forEachEntry(entry -> {
-            presentOrdinals.set(VectorPostings.CompactionVectorPostings.Marshaller.extractOrdinal(entry));
-        });
+        postingsMap.forEachEntry(entry ->
+            presentOrdinals.set(VectorPostings.CompactionVectorPostings.Marshaller.extractOrdinal(entry))
+        );
 
         return new RemappedPostings(Structure.ZERO_OR_ONE_TO_MANY,
                                     maxOldOrdinal,
                                     maxRowId,
-                                    null,
                                     null,
                                     new OmissionAwareIdentityMapper(maxOldOrdinal, i -> !presentOrdinals.get(i)));
     }
@@ -548,6 +562,58 @@ public class V5VectorPostingsWriter<T>
         public int newToOld(int i)
         {
             return ordinalMap.inverse().getOrDefault(i, OMITTED);
+        }
+    }
+
+    /**
+     * Renumbers the live ordinals without gaps, in ascending order of their old ordinals; the other old ordinals map to
+     * {@link OrdinalMapper#OMITTED}.
+     */
+    public static class RenumberingMapper implements OrdinalMapper
+    {
+        private final int[] oldToNew;
+        private final int[] newToOld;
+
+        /**
+         * @param isLive        whether an old ordinal has at least one live row
+         * @param maxOldOrdinal the largest old ordinal
+         */
+        private RenumberingMapper(IntPredicate isLive, int maxOldOrdinal)
+        {
+            oldToNew = new int[maxOldOrdinal + 1];
+            int nextOrdinal = 0;
+            for (int i = 0; i <= maxOldOrdinal; i++)
+                oldToNew[i] = isLive.test(i) ? nextOrdinal++ : OMITTED;
+            newToOld = new int[nextOrdinal];
+            for (int i = 0; i <= maxOldOrdinal; i++)
+            {
+                if (oldToNew[i] != OMITTED)
+                    newToOld[oldToNew[i]] = i;
+            }
+        }
+
+        @Override
+        public int maxOrdinal()
+        {
+            return newToOld.length - 1;
+        }
+
+        @Override
+        public int oldToNew(int i)
+        {
+            return oldToNew[i];
+        }
+
+        @Override
+        public int newToOld(int i)
+        {
+            return newToOld[i];
+        }
+
+        /** the old ordinal of each new ordinal; not to be modified */
+        public int[] newToOld()
+        {
+            return newToOld;
         }
     }
 
