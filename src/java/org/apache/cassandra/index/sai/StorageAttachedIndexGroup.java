@@ -626,7 +626,7 @@ public class StorageAttachedIndexGroup implements Index.Group, INotificationCons
     }
 
     /**
-     * @return the SAI version of the table, without checking the selected version again
+     * @return the SAI version last decided for the table (see {@link #currentVersion})
      */
     Version version()
     {
@@ -634,9 +634,9 @@ public class StorageAttachedIndexGroup implements Index.Group, INotificationCons
     }
 
     /**
-     * Checks the selected version again, and makes the table use it from now on if it changed and can write the
-     * provided indexes, or another version that can (see {@link Version#forTable}). The memtables created from now on
-     * take that version, while existing memtables keep theirs.
+     * Decides the SAI version of the table for the provided indexes from the version selected for its keyspace (see
+     * {@link Version#forTable}), and records it as the table's version. Memtables created afterwards take the recorded
+     * version, while existing memtables keep theirs.
      *
      * @param indexes the indexes written, which a concurrent CREATE or DROP INDEX can't change
      * @return the SAI version of the table for a new memtable or a new write
@@ -653,10 +653,10 @@ public class StorageAttachedIndexGroup implements Index.Group, INotificationCons
                 if (decided.equals(selected))
                     logger.info("Table {} now uses SAI on-disk format version {}", table, decided);
                 else
-                    logger.info("Table {} now uses SAI on-disk format version {} instead of the configured {}, which can't " +
-                                "write its {}; {} is the newest version {}",
-                                table, decided, selected, selected.unwritableIndex(table, indexes), decided,
-                                decided.equals(Version.LATEST) ? "this release writes" : "of its SAI components");
+                    logger.info("Table {} now uses SAI on-disk format version {} instead of the configured {}, " +
+                                "which can't write its {}; {} is the newest version {}",
+                                table, decided, selected, selected.firstUnwritableIndex(table, indexes), decided,
+                                decided.equals(Version.LATEST) ? "this release writes" : "of its existing SAI components");
                 version = decided;
             }
             return decided;
@@ -673,7 +673,7 @@ public class StorageAttachedIndexGroup implements Index.Group, INotificationCons
     }
 
     /**
-     * @return the versions of the complete per-SSTable components of the finished SSTables of the provided table, read
+     * @return the SAI versions of the complete per-SSTable components of the finished SSTables of the provided table, read
      * without adding SSTables to the descriptors tracked by the group
      */
     private static Stream<Version> sstableVersions(ColumnFamilyStore cfs, @Nullable StorageAttachedIndexGroup group)
