@@ -31,6 +31,7 @@ compaction = {
      'enabled' : (true | false),
      'log_all' : (true | false),
      'only_purge_repaired_tombstone' : (true | false),
+     'only_purge_repair_covered_tombstones' : (true | false),
      'tombstone_threshold' : <ratio>,
      'tombstone_compaction_interval' : <sec>,
      'unchecked_tombstone_compaction' : (true | false),
@@ -66,6 +67,14 @@ When its been a long time between repairs, the database keeps all tombstones.
 * `true` - Only allow tombstone purges on repaired SSTables.
 * `false` - Purge tombstones on SSTables during compaction even if the table has not been repaired.
 
++
+Default: `false`
+
+*only_purge_repair_covered_tombstones* ::
+Purge a tombstone only once a successful full repair has covered its deletion time.
+A table that is not repaired stops purging tombstones.
+The option can only be set on a node where `repair_covered_tombstone_purge_enabled` is `true`.
+See xref:managing/operating/compaction/tombstones.adoc#repair-covered-purge[Purging only tombstones a repair has covered].
 +
 Default: `false`
 

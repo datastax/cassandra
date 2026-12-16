@@ -42,6 +42,7 @@ import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.FileDataInput;
 import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.io.util.ReadPattern;
+import org.apache.cassandra.repair.purge.RepairPurgeBound;
 import org.apache.cassandra.schema.CompactionParams.TombstoneOption;
 import org.apache.cassandra.utils.concurrent.OpOrder;
 
@@ -130,7 +131,7 @@ public class CompactionController extends AbstractCompactionController
     {
         if (overlapTracker == null)
             return Collections.emptySet();
-        return getFullyExpiredSSTables(realm, compacting, c -> overlapTracker.overlaps(), gcBefore, ignoreOverlaps());
+        return getFullyExpiredSSTables(realm, compacting, c -> overlapTracker.overlaps(), gcBefore, ignoreOverlaps(), repairPurgeBound);
     }
 
     /**
@@ -140,6 +141,7 @@ public class CompactionController extends AbstractCompactionController
      * 1. find "global" minTimestamp of overlapping sstables, compacting sstables and memtables containing any non-expired data
      * 2. build a list of fully expired candidates
      * 3. check if the candidates to be dropped actually can be dropped {@code (maxTimestamp < global minTimestamp)}
+     *    and a repair has covered all their deletions {@code (maxLocalDeletionTime < repairPurgeBound over their span)}
      *    - if not droppable, remove from candidates
      * 4. return candidates.
      *
@@ -148,14 +150,16 @@ public class CompactionController extends AbstractCompactionController
      * @param overlappingSupplier called on the compacting sstables to compute the set of sstables that overlap with them if needed
      * @param gcBefore
      * @param ignoreOverlaps don't check if data shadows/overlaps any data in other sstables
+     * @param repairPurgeBound the operation's {@link CompactionRealm#repairPurgeBound}
      * @return
      */
-    public static
+    static
     Set<CompactionSSTable> getFullyExpiredSSTables(CompactionRealm realm,
                                                    Iterable<? extends CompactionSSTable> compacting,
                                                    UnaryOperator<Iterable<? extends CompactionSSTable>> overlappingSupplier,
                                                    long gcBefore,
-                                                   boolean ignoreOverlaps)
+                                                   boolean ignoreOverlaps,
+                                                   RepairPurgeBound repairPurgeBound)
     {
         logger.trace("Checking droppable sstables in {}", realm);
 
@@ -186,7 +190,9 @@ public class CompactionController extends AbstractCompactionController
         for (CompactionSSTable candidate : compacting)
         {
             if (candidate.getMaxLocalDeletionTime() < gcBefore &&
-                candidate.getMaxTimestamp() < minTimestamp)
+                candidate.getMaxTimestamp() < minTimestamp &&
+                candidate.getMaxLocalDeletionTime() < repairPurgeBound.minCoveredBefore(candidate.getFirst().getToken(),
+                                                                                       candidate.getLast().getToken()))
             {
                 logger.trace("Dropping {}expired SSTable {} (maxLocalDeletionTime={}, gcBefore={})",
                              ignoreOverlaps ? "overlap ignored " : "",
@@ -221,6 +227,16 @@ public class CompactionController extends AbstractCompactionController
         }
 
         return minTimestamp;
+    }
+
+    public static
+    Set<CompactionSSTable> getFullyExpiredSSTables(CompactionRealm realm,
+                                                   Iterable<? extends CompactionSSTable> compacting,
+                                                   UnaryOperator<Iterable<? extends CompactionSSTable>> overlappingSupplier,
+                                                   long gcBefore,
+                                                   boolean ignoreOverlaps)
+    {
+        return getFullyExpiredSSTables(realm, compacting, overlappingSupplier, gcBefore, ignoreOverlaps, realm.repairPurgeBound());
     }
 
     public static

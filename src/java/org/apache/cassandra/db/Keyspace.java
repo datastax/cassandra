@@ -121,6 +121,8 @@ public class Keyspace
     public final ViewManager viewManager;
     private final KeyspaceWriteHandler writeHandler;
     private volatile ReplicationParams replicationParams;
+    // see getReplicationChanges
+    private final AtomicLong replicationChanges = new AtomicLong();
     private final KeyspaceRepairManager repairManager;
     private final SchemaProvider schema;
 
@@ -408,8 +410,13 @@ public class Keyspace
     private void createReplicationStrategy(KeyspaceMetadata ksm)
     {
         logger.debug("Creating replication strategy " + ksm.name + " params " + ksm.params);
-        replicationStrategy = ksm.createReplicationStrategy();
-        if (!ksm.params.replication.equals(replicationParams))
+        AbstractReplicationStrategy strategy = ksm.createReplicationStrategy();
+        boolean replicationChanged = !ksm.params.replication.equals(replicationParams);
+        // counted before the new strategy is visible, so that whoever sees it finds the change counted
+        if (replicationChanged)
+            replicationChanges.incrementAndGet();
+        replicationStrategy = strategy;
+        if (replicationChanged)
         {
             logger.debug("New replication settings for keyspace {} - invalidating disk boundary caches", ksm.name);
             columnFamilyStores.values().forEach(ColumnFamilyStore::invalidateLocalRangesAndDiskBoundaries);
@@ -751,6 +758,15 @@ public class Keyspace
     public AbstractReplicationStrategy getReplicationStrategy()
     {
         return replicationStrategy;
+    }
+
+    /**
+     * @return how often the replication parameters of this keyspace have been set to different ones, the first included;
+     * each change is counted before {@link #getReplicationStrategy} returns the strategy of the new parameters
+     */
+    public long getReplicationChanges()
+    {
+        return replicationChanges.get();
     }
 
     public List<Future<?>> flush(ColumnFamilyStore.FlushReason reason)

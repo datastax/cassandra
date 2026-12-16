@@ -46,6 +46,7 @@ import org.apache.cassandra.io.sstable.SequenceBasedSSTableId;
 import org.apache.cassandra.io.sstable.UUIDBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.repair.purge.RepairPurgeBound;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.TableMetadataRef;
 import org.apache.cassandra.utils.FBUtilities;
@@ -148,6 +149,7 @@ public class BaseCompactionStrategyTest
         when(realm.getTableName()).thenReturn(table);
         when(realm.getDiskBoundaries()).thenReturn(diskBoundaries);
         when(realm.buildShardManager()).thenCallRealMethod();
+        when(realm.repairPurgeBound()).thenReturn(RepairPurgeBound.UNRESTRICTED);
         when(diskBoundaries.getLocalRanges()).thenReturn(localRanges);
         when(diskBoundaries.isOutOfDate()).thenReturn(false);
         when(realm.getLiveSSTables()).thenAnswer(request -> dataTracker.getLiveSSTables());

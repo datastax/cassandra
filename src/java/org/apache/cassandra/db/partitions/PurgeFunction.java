@@ -32,6 +32,8 @@ public abstract class PurgeFunction extends Transformation<UnfilteredRowIterator
     private boolean isReverseOrder;
 
     private boolean ignoreGcGraceSeconds;
+    // neutral until applyToPartition sets it: RepairedDataInfo drives this transformation without applyToPartition
+    private long coveredBefore = Long.MAX_VALUE;
 
     public PurgeFunction(long nowInSec, long gcBefore, long oldestUnrepairedTombstone, boolean onlyPurgeRepairedTombstones,
                          boolean enforceStrictLiveness)
@@ -40,6 +42,7 @@ public abstract class PurgeFunction extends Transformation<UnfilteredRowIterator
         this.purger = (timestamp, localDeletionTime) ->
                       !(onlyPurgeRepairedTombstones && localDeletionTime >= oldestUnrepairedTombstone)
                       && (localDeletionTime < gcBefore || ignoreGcGraceSeconds)
+                      && localDeletionTime < coveredBefore
                       && getPurgeEvaluator().test(timestamp);
         this.enforceStrictLiveness = enforceStrictLiveness;
     }
@@ -68,6 +71,14 @@ public abstract class PurgeFunction extends Transformation<UnfilteredRowIterator
         return false;
     }
 
+    // Called at the beginning of each new partition, after onNewPartition
+    // Return the local deletion time before which a repair has covered the deletions of the current partition; only
+    // deletions older than that may be purged.
+    protected long repairCoveredBefore()
+    {
+        return Long.MAX_VALUE;
+    }
+
     protected void setReverseOrder(boolean isReverseOrder)
     {
         this.isReverseOrder = isReverseOrder;
@@ -79,6 +90,7 @@ public abstract class PurgeFunction extends Transformation<UnfilteredRowIterator
         onNewPartition(partition.partitionKey());
 
         ignoreGcGraceSeconds = shouldIgnoreGcGrace();
+        coveredBefore = repairCoveredBefore();
 
         setReverseOrder(partition.isReverseOrder());
         UnfilteredRowIterator purged = Transformation.apply(partition, this);

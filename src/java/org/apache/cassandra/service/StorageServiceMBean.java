@@ -393,6 +393,7 @@ public interface StorageServiceMBean extends NotificationEmitter
      * Forces compaction for a list of partition keys on a table.
      * The method will ignore the gc_grace_seconds for the partitionKeysIgnoreGcGrace during the comapction,
      * in order to purge the tombstones and free up space quicker.
+     * A table with only_purge_repair_covered_tombstones still keeps each tombstone until a repair has covered it.
      */
     public void forceCompactionKeysIgnoringGcGrace(String keyspaceName, String tableName, String... partitionKeysIgnoreGcGrace) throws IOException, ExecutionException, InterruptedException;
 
@@ -1270,6 +1271,21 @@ public interface StorageServiceMBean extends NotificationEmitter
     void setPaxosDcLocalCommitEnabled(boolean v);
 
     String getPaxosBallotLowBound(String keyspace, String table, String key);
+
+    /**
+     * @return for the table: whether only_purge_repair_covered_tombstones is on, its OldestRepairCoveredBefore metric, and
+     * the ranges recorded by covering repairs, each with the time in seconds before which it was covered and the host ids
+     * of the replicas that took part; a recorded range lets tombstones be purged only while those hosts are its replicas.
+     * The ranges are not loaded, and the metric covers nothing, until the node has replayed its commit log.
+     */
+    String getRepairPurgeHistory(String keyspace, String table);
+
+    /**
+     * repair_covered_tombstone_purge_enabled on this node. A value set here is not persisted: the one in cassandra.yaml
+     * applies again at restart.
+     */
+    boolean getRepairCoveredTombstonePurgeEnabled();
+    void setRepairCoveredTombstonePurgeEnabled(boolean enabled);
 
     public Long getRepairRpcTimeout();
     public void setRepairRpcTimeout(Long timeoutInMillis);

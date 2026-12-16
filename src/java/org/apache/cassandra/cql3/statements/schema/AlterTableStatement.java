@@ -590,6 +590,10 @@ public abstract class AlterTableStatement extends AlterSchemaStatement
             if (!params.compression.isEnabled())
                 Guardrails.uncompressedTablesEnabled.ensureEnabled(state);
 
+            // only if this statement sets the compaction params, not for the option the table already has
+            if (attrs.hasOption(TableParams.Option.COMPACTION))
+                validateRepairCoveredPurge(params.compaction);
+
             TableMetadata.Builder builder = table.unbuild().params(params);
             for (DroppedColumn.Raw record : attrs.droppedColumnRecords())
                 builder.recordColumnDrop(record.prepare(keyspaceName, tableName, keyspace.types));

@@ -616,6 +616,13 @@ Default value: true
 
 Default value: false
 
+| only_purge_repair_covered_tombstones
+| If set to `true`, allows purging a tombstone only once a successful full repair has covered its deletion time.
+A table that is not repaired stops purging tombstones.
+See xref:cassandra:managing/operating/compaction/tombstones.adoc#repair-covered-purge[Purging only tombstones a repair has covered] for what the option does and does not guarantee, and how to enable it.
+
+Default value: false
+
 | scaling_parameters
 | A list of per-level scaling parameters, specified as stem:[L_{f}], stem:[T_{f}], stem:[N], or an integer value specifying stem:[w] directly. 
 If more levels are present than the length of this list, the last value is used for all higher levels. 

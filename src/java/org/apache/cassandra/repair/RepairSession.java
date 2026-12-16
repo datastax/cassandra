@@ -116,6 +116,7 @@ public class RepairSession extends AsyncFuture<RepairSessionResult> implements I
     public final RepairParallelism parallelismDegree;
     public final boolean pushRepair;
     public final boolean pullRepair;
+    public final boolean offlineService;
 
     /** Range to repair */
     public final boolean isIncremental;
@@ -181,6 +182,7 @@ public class RepairSession extends AsyncFuture<RepairSessionResult> implements I
         this.isIncremental = isIncremental;
         this.previewKind = options.getPreviewKind();
         this.pullRepair = options.isPullRepair();
+        this.offlineService = options.isOfflineService();
         this.optimiseStreams = options.optimiseStreams();
         this.entityId = options.getEntityId();
         this.repairType = options.getRepairType();

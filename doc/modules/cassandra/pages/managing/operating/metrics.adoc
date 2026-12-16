@@ -229,6 +229,13 @@ on disk.
 |BytesPendingRepair |Gauge<Long> |Size of table data isolated for an
 ongoing incremental repair
 
+|OldestRepairCoveredBefore |Gauge<Long> |With `only_purge_repair_covered_tombstones`,
+the oldest time, in seconds since the epoch, before which a successful full repair covered the
+ranges of this table that the node replicates, or `-9223372036854775808` while one of them is not
+covered. Alert when the value falls behind the current time by more than the repair interval plus
+some slack. Its values are described in
+xref:cassandra:managing/operating/compaction/tombstones.adoc#repair-covered-purge[Purging only tombstones a repair has covered].
+
 |SpeculativeRetries |Counter |Number of times speculative retries were
 sent for this table.
 

@@ -114,6 +114,9 @@ public abstract class RepairMessage
         allowsRetry.add(Verb.FINALIZE_PROMISE_MSG);
         allowsRetry.add(Verb.FINALIZE_COMMIT_MSG);
         allowsRetry.add(Verb.FAILED_SESSION_MSG);
+        // repair purge coverage messages
+        allowsRetry.add(Verb.PURGE_COVERAGE_REQ);
+        allowsRetry.add(Verb.PURGE_COVERAGE_RECORD_REQ);
         ALLOWS_RETRY = Collections.unmodifiableSet(allowsRetry);
     }
 

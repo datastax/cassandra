@@ -47,6 +47,7 @@ import org.apache.cassandra.repair.asymmetric.DifferenceHolder;
 import org.apache.cassandra.repair.asymmetric.HostDifferences;
 import org.apache.cassandra.repair.asymmetric.PreferedNodeFilter;
 import org.apache.cassandra.repair.asymmetric.ReduceHelper;
+import org.apache.cassandra.repair.purge.PurgeCoverageRecorder;
 import org.apache.cassandra.streaming.PreviewKind;
 import org.apache.cassandra.service.paxos.cleanup.PaxosCleanup;
 import org.apache.cassandra.tracing.Tracing;
@@ -132,6 +133,8 @@ public class RepairJob extends AsyncFuture<RepairResult> implements Runnable
         cfs.metric.repairsStarted.inc();
         List<InetAddressAndPort> allEndpoints = new ArrayList<>(session.state.commonRange.endpoints);
         allEndpoints.add(ctx.broadcastAddressAndPort());
+        // what the job's purge coverage round checks the ring against once the job has synced
+        PurgeCoverageRecorder.RingAtStart ringAtStart = PurgeCoverageRecorder.RingAtStart.capture(session, cfs, desc, allEndpoints);
 
         Future<Void> paxosRepair;
         if (paxosRepairEnabled() && ((useV2() && session.repairPaxos) || session.paxosOnly))
@@ -229,7 +232,11 @@ public class RepairJob extends AsyncFuture<RepairResult> implements Runnable
                     RepairProgressReporter.instance.onRepairSucceeded(session.getId(), desc.keyspace, desc.columnFamily);
                 }
                 cfs.metric.repairsCompleted.inc();
-                trySuccess(new RepairResult(desc, stats));
+                // Done only once the job's purge coverage is recorded: the participants apply a record only while they
+                // still have the parent session, which the coordinator cleans up once all its jobs are done.
+                RepairResult result = new RepairResult(desc, stats);
+                PurgeCoverageRecorder.record(ctx, session, desc, cfs, allEndpoints, ringAtStart)
+                                     .addCallback((recorded, failure) -> trySuccess(result));
             }
 
             /**

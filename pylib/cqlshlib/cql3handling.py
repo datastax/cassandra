@@ -64,7 +64,8 @@ class Cql3ParsingRuleSet(CqlParsingRuleSet):
         #  list of known map keys)
         ('compaction', 'compaction_strategy_options',
             ('class', 'max_threshold', 'tombstone_compaction_interval', 'tombstone_threshold', 'enabled',
-             'unchecked_tombstone_compaction', 'only_purge_repaired_tombstones', 'provide_overlapping_tombstones')),
+             'unchecked_tombstone_compaction', 'only_purge_repaired_tombstones', 'only_purge_repair_covered_tombstones',
+             'provide_overlapping_tombstones')),
         ('compression', 'compression_parameters',
             ('class', 'chunk_length_in_kb', 'enabled', 'min_compress_ratio', 'max_compressed_length')),
         ('caching', None,

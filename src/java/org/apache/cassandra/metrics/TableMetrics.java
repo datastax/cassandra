@@ -102,6 +102,8 @@ public class TableMetrics
 
     public static final String TABLE_EXTENSIONS_HISTOGRAMS_METRICS_KEY = "HISTOGRAM_METRICS";
 
+    public static final String OLDEST_REPAIR_COVERED_BEFORE = "OldestRepairCoveredBefore";
+
     @VisibleForTesting // Length of the caching period for estimated partition count. Changed by tests.
     static long ESTIMATED_PARTITION_COUNT_CACHE_PERIOD_SECONDS = TimeUnit.MINUTES.toSeconds(5);
 
@@ -319,6 +321,16 @@ public class TableMetrics
     public final Gauge<Long> bytesRepaired;
     public final Gauge<Long> bytesUnrepaired;
     public final Gauge<Long> bytesPendingRepair;
+    /**
+     * With only_purge_repair_covered_tombstones, the oldest time, in seconds, before which a successful full repair
+     * covered the ranges this node replicates. Long.MIN_VALUE while one of them is not covered, so that no tombstone there
+     * is purged: never repaired since the option was turned on, its replicas changed since, or in the middle of a topology
+     * change involving this node; until this node has replayed its commit log at startup; and, for a table that follows
+     * its repair history, while this node has not joined the ring. Long.MAX_VALUE with the option off, for an index, in
+     * a SimpleStrategy or NetworkTopologyStrategy keyspace with a replication factor of 1, where no other replica can
+     * have missed a deletion, or if this node replicates no range of the keyspace.
+     */
+    public final Gauge<Long> oldestRepairCoveredBefore;
     /** Number of started repairs as coordinator on this table */
     public final Counter repairsStarted;
     /** Number of completed repairs as coordinator on this table */
@@ -845,6 +857,9 @@ public class TableMetrics
                 return size;
             }
         });
+
+        // no global gauge: a sum of the tables' times means nothing
+        oldestRepairCoveredBefore = createTableGauge(OLDEST_REPAIR_COVERED_BEFORE, cfs::minRepairCoveredBefore, null);
 
         readLatency = createLatencyMetrics("Read", cfs.getKeyspaceMetrics().readLatency, GLOBAL_READ_LATENCY);
         writeLatency = createLatencyMetrics("Write", cfs.getKeyspaceMetrics().writeLatency, GLOBAL_WRITE_LATENCY);

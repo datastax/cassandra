@@ -29,6 +29,7 @@ import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.lifecycle.CapturedMemtables;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.IVerbHandler;
 import org.apache.cassandra.net.Message;
@@ -187,7 +188,15 @@ public class RepairMessageVerbHandler implements IVerbHandler<RepairMessage>
                     TableRepairManager repairManager = cfs.getRepairManager();
                     if (prs.isGlobal)
                     {
-                        repairManager.snapshot(desc.parentSessionId.toString(), prs.getRanges(), false);
+                        // Only a snapshot of all the session's ranges serves the validations of all its sessions. Its
+                        // time is kept for a full repair of a table whose validations can apply the repair purge rule,
+                        // and only if this call takes it: with a snapshot of that name already there, none is taken.
+                        String snapshotName = desc.parentSessionId.toString();
+                        if (!prs.isIncremental && !prs.isPreview() && cfs.onlyPurgeRepairCoveredTombstones()
+                            && !cfs.snapshotExists(snapshotName))
+                            snapshotKeepingTime(cfs, repairManager, prs, desc.parentSessionId);
+                        else
+                            repairManager.snapshot(snapshotName, prs.getRanges(), false);
                     }
                     else
                     {
@@ -431,6 +440,41 @@ public class RepairMessageVerbHandler implements IVerbHandler<RepairMessage>
             default:
                 throw new IllegalStateException("Unknown result: " + result);
         }
+    }
+
+    /**
+     * Takes the snapshot of all the parent session's ranges and keeps the time read before it on the session, once it
+     * is complete. Everything this node had accepted by then is in a memtable switched out no later than the flush
+     * here, which waits for all of them to be flushed, so the snapshot links their sstables; if one of them was not
+     * flushed, no time is kept.
+     */
+    private void snapshotKeepingTime(ColumnFamilyStore cfs, TableRepairManager repairManager, ActiveRepairService.ParentRepairSession prs, TimeUUID parentId)
+    {
+        String snapshotName = parentId.toString();
+        // the snapshot itself flushes only a dirty current memtable, and does not wait for an earlier one still flushing
+        Long beforeSnapshotSec = CapturedMemtables.readTimeThenFlush(cfs, ctx.clock(), ColumnFamilyStore.FlushReason.SNAPSHOT, "repair snapshot");
+        repairManager.snapshot(snapshotName, prs.getRanges(), false);
+
+        try
+        {
+            ctx.repair().getParentRepairSession(parentId);
+        }
+        catch (NoSuchRepairSessionException removed)
+        {
+            // The session was removed while this waited for the flush, before the snapshot task was queued. Removing it
+            // queued the clearing of its snapshots on the snapshot executor, which runs this snapshot's task as well,
+            // so that clearing may have run first and left this snapshot behind: clear it the same way, after it.
+            logger.info("[repair #{}] Clearing the snapshot of {}.{} taken after its repair session was removed",
+                        parentId, cfs.getKeyspaceName(), cfs.getTableName());
+            ctx.repair().snapshotExecutor.submit(() -> {
+                if (cfs.snapshotExists(snapshotName))
+                    cfs.clearSnapshot(snapshotName);
+            });
+            return;
+        }
+
+        if (beforeSnapshotSec != null)
+            prs.setSnapshotDataFixedAtSec(cfs.metadata.id, beforeSnapshotSec);
     }
 
     private void logErrorAndSendFailureResponse(String errorMessage, Message<?> respondTo)

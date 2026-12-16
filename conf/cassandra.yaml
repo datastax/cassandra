@@ -888,6 +888,33 @@ memtable_allocation_type: offheap_objects
 #       base_sleep_time: 30s
 #       max_sleep_time: 1m
 
+# Allows CREATE TABLE and ALTER TABLE statements run on this node to set the
+# compaction option only_purge_repair_covered_tombstones, to any value. With
+# the option true, a tombstone is purged only once a successful full repair
+# has covered its deletion time. Tables that already have the option keep it
+# whatever this setting is. While this setting is false, this node neither
+# records a covering repair nor confirms one to the repair's coordinator.
+# Turning this setting off does not turn the option off: tables that have it
+# keep purging only what earlier repairs covered, so they stop purging newer
+# tombstones. Remove the option from a table to go back to gc_grace_seconds
+# alone.
+# Enable only once every node runs a build that has this setting: repairs of
+# tables with the option send repair messages that older builds do not know,
+# and a node that receives one closes the connection, dropping the other
+# messages in flight on it.
+# A node downgraded to a build without the option cannot load a schema that
+# carries it, so remove the option from every table first. Then run nodetool
+# drain on the node: the writes to system.repair_purge_history are on disk
+# only in the commit log until that table is flushed, and such a build does
+# not delete a replayed commit log segment that holds a mutation for a table
+# it does not know.
+# This setting can be changed at runtime through the
+# RepairCoveredTombstonePurgeEnabled attribute of the StorageService MBean.
+# Such a change is not persisted: the value here applies again at restart.
+# What the option does and does not guarantee, and how to monitor it, is
+# described on the Tombstones page of the compaction documentation.
+repair_covered_tombstone_purge_enabled: false
+
 # Total space to use for commit logs on disk.
 #
 # If space gets above this value, Cassandra will flush every dirty CF

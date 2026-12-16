@@ -31,6 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
@@ -894,6 +895,41 @@ public class ActiveRepairService implements IEndpointStateChangeSubscriber, IFai
         return session;
     }
 
+    /**
+     * Records on the job's parent session, if it is registered, the time a validation that applied the repair purge rule
+     * tells (see {@link ParentRepairSession#recordPurgeCoverage}). A validation that finishes after the session was
+     * removed records nothing; one that finishes as it is removed records on the removed session, and goes with it.
+     *
+     * @param desc the job as the validation request carried it
+     */
+    public void recordPurgeCoverage(RepairJobDesc desc, long dataFixedAtSec)
+    {
+        ParentRepairSession session = registeredParentSession(desc);
+        if (session != null)
+            session.recordPurgeCoverage(desc, dataFixedAtSec);
+    }
+
+    /**
+     * @return the time recorded for the job by {@link #recordPurgeCoverage}, or null if this node has not validated it
+     * with the repair purge rule applied since it started, or the parent session has been removed
+     */
+    @Nullable
+    public Long getPurgeCoverage(RepairJobDesc desc)
+    {
+        ParentRepairSession session = registeredParentSession(desc);
+        return session == null ? null : session.getPurgeCoverage(desc);
+    }
+
+    /**
+     * @return the job's parent session if it is registered, or null; also for a job without one, which the map, taking
+     * no null key, would throw for
+     */
+    @Nullable
+    public ParentRepairSession registeredParentSession(RepairJobDesc desc)
+    {
+        return desc.parentSessionId == null ? null : parentRepairSessions.get(desc.parentSessionId);
+    }
+
     public void handleMessage(Message<? extends RepairMessage> message)
     {
         RepairMessage payload = message.payload;
@@ -946,6 +982,21 @@ public class ActiveRepairService implements IEndpointStateChangeSubscriber, IFai
         public final InetAddressAndPort coordinator;
         public final PreviewKind previewKind;
         public final AtomicBoolean hasSnapshots = new AtomicBoolean(false);
+        // by table, the clock read before a snapshot of all of this session's ranges was taken, once it has been
+        private final Map<TableId, Long> snapshotDataFixedAtSec = new ConcurrentHashMap<>();
+        // by job, as its validation request carried it, the time this node's validation of the job tells, if it applied
+        // the repair purge rule
+        private final Map<RepairJobDesc, Long> purgeCoverageDataFixedAtSec = new ConcurrentHashMap<>();
+        // the tables of which a job, as this node coordinates the session, has not covered the purge of its deletions
+        private final Set<TableId> notCoveringPurge = ConcurrentHashMap.newKeySet();
+        // the tables of which a job's purge coverage round, as this node coordinates the session, has failed
+        private final Set<TableId> failedPurgeCoverageRound = ConcurrentHashMap.newKeySet();
+        // How often the placement of data in the ring of the keyspace's strategy, and the keyspace's replication, had
+        // changed when the session was registered. The coordinator registers it before it sends any message for the
+        // repair, and so before any participant fixes the data it validates for it: a job that may cover deletions
+        // compares the counts with these when it ends (see PurgeCoverageRecorder).
+        public final long placementChangesAtStart;
+        public final long replicationChangesAtStart;
 
         public ParentRepairSession(InetAddressAndPort coordinator, List<ColumnFamilyStore> columnFamilyStores, Collection<Range<Token>> ranges, boolean isIncremental, long repairedAt, boolean isGlobal, PreviewKind previewKind)
         {
@@ -959,6 +1010,8 @@ public class ActiveRepairService implements IEndpointStateChangeSubscriber, IFai
 
             Preconditions.checkArgument(keyspaces.size() == 1, "repair sessions cannot operate on multiple keyspaces");
             this.keyspace = Iterables.getOnlyElement(keyspaces);
+            this.placementChangesAtStart = keyspace.getReplicationStrategy().getTokenMetadata().getPlacementChanges();
+            this.replicationChangesAtStart = keyspace.getReplicationChanges();
 
             this.ranges = ranges;
             this.repairedAt = repairedAt;
@@ -1005,6 +1058,72 @@ public class ActiveRepairService implements IEndpointStateChangeSubscriber, IFai
         public boolean setHasSnapshots()
         {
             return hasSnapshots.compareAndSet(false, true);
+        }
+
+        /**
+         * Notes that a snapshot of the table covering all of this session's ranges has been taken, with everything this
+         * node had accepted before {@code dataFixedAtSec} in it. The caller provides that: it reads the time, then waits
+         * for every memtable holding data by then to be flushed before the snapshot links the table's sstables, and
+         * keeps no time if one of them was not. Called only once the snapshot is complete, so that a validation which
+         * finds the time finds the whole snapshot.
+         */
+        public void setSnapshotDataFixedAtSec(TableId table, long dataFixedAtSec)
+        {
+            snapshotDataFixedAtSec.put(table, dataFixedAtSec);
+        }
+
+        /**
+         * @return the time given to {@link #setSnapshotDataFixedAtSec} for the table, or null if no snapshot of it
+         * covering all of this session's ranges has been taken
+         */
+        @Nullable
+        public Long getSnapshotDataFixedAtSec(TableId table)
+        {
+            return snapshotDataFixedAtSec.get(table);
+        }
+
+        /**
+         * Notes what this node's validation of the job, which applied the repair purge rule, tells (see
+         * {@link org.apache.cassandra.repair.ValidationPartitionIterator#getPurgeCoverageDataFixedAtSec}), for the
+         * coordinator to ask once the job has succeeded. A repair covers a deletion only if every participant validated
+         * with the rule applied, and only if it was deleted before the earliest time a participant's validation tells:
+         * everything that participant had accepted before that time is in the data it validated.
+         *
+         * @param desc the job as the validation request carried it: its hash depends on the order of the ranges
+         */
+        public void recordPurgeCoverage(RepairJobDesc desc, long dataFixedAtSec)
+        {
+            purgeCoverageDataFixedAtSec.put(desc, dataFixedAtSec);
+        }
+
+        /**
+         * @return the time given to {@link #recordPurgeCoverage} for the job, or null if this node has not validated it
+         * with the repair purge rule applied
+         */
+        @Nullable
+        public Long getPurgeCoverage(RepairJobDesc desc)
+        {
+            return purgeCoverageDataFixedAtSec.get(desc);
+        }
+
+        /**
+         * Notes that a job of the table, as this node coordinates the session, does not cover the purge of its deletions.
+         *
+         * @return whether it is the first job of the table to have been noted
+         */
+        public boolean firstNotCoveringPurge(TableId table)
+        {
+            return notCoveringPurge.add(table);
+        }
+
+        /**
+         * Notes that the purge coverage round of a job of the table, as this node coordinates the session, has failed.
+         *
+         * @return whether it is the first job of the table to have been noted
+         */
+        public boolean firstFailedPurgeCoverageRound(TableId table)
+        {
+            return failedPurgeCoverageRound.add(table);
         }
     }
 

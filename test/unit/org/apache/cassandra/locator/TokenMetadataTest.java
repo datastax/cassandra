@@ -19,8 +19,10 @@ package org.apache.cassandra.locator;
 
 import java.net.UnknownHostException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.UUID;
@@ -444,5 +446,159 @@ public class TokenMetadataTest
 
         assertEquals(tmd.getHostId(first), firstId);
         assertEquals(tmd.getHostId(updatedNode), secondId);
+    }
+
+    /**
+     * A node restarting has its tokens, location and host id applied again, unchanged.
+     */
+    @Test
+    public void testPlacementUnchangedBySameStateAppliedAgain() throws UnknownHostException
+    {
+        LocationSnitch snitch = new LocationSnitch();
+        TokenMetadata metadata = new TokenMetadata(snitch);
+        InetAddressAndPort first = InetAddressAndPort.getByName("127.0.0.1");
+        InetAddressAndPort second = InetAddressAndPort.getByName("127.0.0.6");
+        UUID firstId = UUID.randomUUID();
+        UUID secondId = UUID.randomUUID();
+        metadata.updateHostId(firstId, first);
+        metadata.updateNormalTokens(Arrays.asList(token(ONE), token("3")), first);
+        metadata.updateHostId(secondId, second);
+        metadata.updateNormalToken(token(SIX), second);
+        long changes = metadata.getPlacementChanges();
+
+        metadata.updateHostId(firstId, first);
+        metadata.updateHostIds(Collections.singletonMap(secondId, second));
+        metadata.updateNormalTokens(Arrays.asList(token("3"), token(ONE)), first);
+        Multimap<InetAddressAndPort, Token> endpointTokens = HashMultimap.create();
+        endpointTokens.putAll(first, Arrays.asList(token(ONE), token("3")));
+        endpointTokens.put(second, token(SIX));
+        metadata.updateNormalTokens(endpointTokens);
+        metadata.updateTopology(first);
+        metadata.updateTopology();
+
+        assertEquals(changes, metadata.getPlacementChanges());
+    }
+
+    /**
+     * Bootstrap tokens, leaving and moving endpoints and pending ranges are not where data is placed, nor is the host id
+     * a node announces before it joins.
+     */
+    @Test
+    public void testPlacementUnchangedByPendingChanges() throws UnknownHostException
+    {
+        InetAddressAndPort first = InetAddressAndPort.getByName("127.0.0.1");
+        InetAddressAndPort second = InetAddressAndPort.getByName("127.0.0.6");
+        InetAddressAndPort joining = InetAddressAndPort.getByName("127.0.0.3");
+        long changes = tmd.getPlacementChanges();
+
+        tmd.updateHostId(UUID.randomUUID(), joining);
+        tmd.addBootstrapTokens(Collections.singleton(token("3")), joining);
+        tmd.addLeavingEndpoint(first);
+        tmd.addMovingEndpoint(token("5"), second);
+        tmd.removeFromMoving(second);
+        tmd.removeBootstrapTokens(Collections.singleton(token("3")));
+        // as a node that failed to bootstrap is removed
+        tmd.removeEndpoint(joining);
+
+        assertEquals(changes, tmd.getPlacementChanges());
+    }
+
+    @Test
+    public void testPlacementChangedByJoinMoveAndLeave() throws UnknownHostException
+    {
+        InetAddressAndPort third = InetAddressAndPort.getByName("127.0.0.3");
+        long changes = tmd.getPlacementChanges();
+
+        tmd.updateNormalToken(token("3"), third);
+        assertEquals("join", ++changes, tmd.getPlacementChanges());
+        // without having been a moving endpoint
+        tmd.updateNormalToken(token("4"), third);
+        assertEquals("move", ++changes, tmd.getPlacementChanges());
+        tmd.updateNormalTokens(Arrays.asList(token("4"), token(SIX)), third);
+        assertEquals("token of another member taken over", ++changes, tmd.getPlacementChanges());
+        tmd.removeEndpoint(third);
+        assertEquals("leave", ++changes, tmd.getPlacementChanges());
+    }
+
+    @Test
+    public void testPlacementChangedByLocation() throws UnknownHostException
+    {
+        LocationSnitch snitch = new LocationSnitch();
+        TokenMetadata metadata = new TokenMetadata(snitch);
+        InetAddressAndPort first = InetAddressAndPort.getByName("127.0.0.1");
+        InetAddressAndPort second = InetAddressAndPort.getByName("127.0.0.6");
+        metadata.updateNormalToken(token(ONE), first);
+        metadata.updateNormalToken(token(SIX), second);
+        long changes = metadata.getPlacementChanges();
+
+        snitch.racks.put(first, "rack2");
+        metadata.updateTopology(first);
+        assertEquals("rack of one", ++changes, metadata.getPlacementChanges());
+        metadata.updateTopology(first);
+        assertEquals(changes, metadata.getPlacementChanges());
+
+        snitch.datacenters.put(second, "datacenter2");
+        metadata.updateTopology();
+        assertEquals("datacenter of all", ++changes, metadata.getPlacementChanges());
+        metadata.updateTopology();
+        assertEquals(changes, metadata.getPlacementChanges());
+
+        // a node restarting in another rack, with its tokens unchanged
+        snitch.racks.put(first, "rack3");
+        metadata.updateNormalToken(token(ONE), first);
+        assertEquals("rack with the tokens applied again", ++changes, metadata.getPlacementChanges());
+    }
+
+    @Test
+    public void testPlacementChangedByHostId() throws UnknownHostException
+    {
+        InetAddressAndPort first = InetAddressAndPort.getByName("127.0.0.1");
+        InetAddressAndPort second = InetAddressAndPort.getByName("127.0.0.6");
+        tmd.updateHostId(UUID.randomUUID(), first);
+        tmd.updateHostId(UUID.randomUUID(), second);
+        long changes = tmd.getPlacementChanges();
+
+        tmd.updateHostId(UUID.randomUUID(), first);
+        assertEquals(++changes, tmd.getPlacementChanges());
+        tmd.updateHostIds(Collections.singletonMap(UUID.randomUUID(), second));
+        assertEquals(++changes, tmd.getPlacementChanges());
+        tmd.updateAddressForHostId(tmd.getHostId(second), second, InetAddressAndPort.getByName("127.0.0.10"));
+        assertEquals(++changes, tmd.getPlacementChanges());
+    }
+
+    @Test
+    public void testPlacementChangedByUpdateAddressForNormalTokens() throws UnknownHostException
+    {
+        long changes = tmd.getPlacementChanges();
+        tmd.updateAddressForNormalTokens(Collections.singleton(token(ONE)), InetAddressAndPort.getByName("127.0.0.1"),
+                                         InetAddressAndPort.getByName("127.0.0.10"));
+        assertEquals(++changes, tmd.getPlacementChanges());
+    }
+
+    /**
+     * Places every endpoint in datacenter1 and rack1, unless told otherwise.
+     */
+    private static final class LocationSnitch extends AbstractEndpointSnitch
+    {
+        final Map<InetAddressAndPort, String> datacenters = new HashMap<>();
+        final Map<InetAddressAndPort, String> racks = new HashMap<>();
+
+        @Override
+        public String getRack(InetAddressAndPort endpoint)
+        {
+            return racks.getOrDefault(endpoint, "rack1");
+        }
+
+        @Override
+        public String getDatacenter(InetAddressAndPort endpoint)
+        {
+            return datacenters.getOrDefault(endpoint, "datacenter1");
+        }
+
+        @Override
+        public int compareEndpoints(InetAddressAndPort target, Replica a1, Replica a2)
+        {
+            return 0;
+        }
     }
 }

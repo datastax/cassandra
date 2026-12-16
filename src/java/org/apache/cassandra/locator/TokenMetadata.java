@@ -115,6 +115,10 @@ public class TokenMetadata
     @GuardedBy("lock")
     private volatile long ringVersion = 0;
 
+    // counts the changes of where data is placed, see getPlacementChanges
+    @GuardedBy("lock")
+    private volatile long placementChanges = 0;
+
     public TokenMetadata()
     {
         this(SortedBiMultiValMap.create(),
@@ -235,6 +239,7 @@ public class TokenMetadata
         try
         {
             boolean shouldSortTokens = false;
+            boolean placementChanged = false;
             Topology.Builder topologyBuilder = topology.unbuild();
             for (InetAddressAndPort endpoint : endpointTokens.keySet())
             {
@@ -243,11 +248,14 @@ public class TokenMetadata
                 assert tokens != null && !tokens.isEmpty();
 
                 bootstrapTokens.removeValue(endpoint);
-                tokenToEndpointMap.removeValue(endpoint);
+                Collection<Token> previousTokens = tokenToEndpointMap.removeValue(endpoint);
                 topologyBuilder.addEndpoint(endpoint);
                 leavingEndpoints.remove(endpoint);
                 replacementToOriginal.remove(endpoint);
                 removeFromMoving(endpoint); // also removing this endpoint from moving
+
+                if (!tokens.containsAll(previousTokens) || !previousTokens.containsAll(tokens))
+                    placementChanged = true;
 
                 for (Token token : tokens)
                 {
@@ -255,12 +263,17 @@ public class TokenMetadata
                     if (!endpoint.equals(prev))
                     {
                         if (prev != null)
+                        {
                             logger.warn("Token {} changing ownership from {} to {}", token, prev, endpoint);
+                            placementChanged = true;
+                        }
                         shouldSortTokens = true;
                     }
                 }
             }
             topology = topologyBuilder.build();
+            if (placementChanged || topologyBuilder.locationsChanged())
+                placementChanges++;
 
             if (shouldSortTokens)
                 sortedTokens = sortTokens();
@@ -336,6 +349,7 @@ public class TokenMetadata
                 tokenToEndpointMap.put(token, current);
 
             topology = topologyBuilder.build();
+            placementChanges++;
 
             sortedTokens = sortTokens();
         }
@@ -417,6 +431,8 @@ public class TokenMetadata
 
             endpointToHostIdMap.remove(existing);
             endpointToHostIdMap.forcePut(current, hostId);
+            if (!existing.equals(current))
+                placementChanges++;
         }
         finally
         {
@@ -443,6 +459,9 @@ public class TokenMetadata
         if ((storedId != null) && (!storedId.equals(hostId)))
             logger.warn("Changing {}'s host ID from {} to {}", endpoint, storedId, hostId);
 
+        // the endpoint, or the one that had the host ID, has another host ID now
+        if ((storedId != null && !storedId.equals(hostId)) || (storedEp != null && !storedEp.equals(endpoint)))
+            placementChanges++;
         endpointToHostIdMap.forcePut(endpoint, hostId);
     }
 
@@ -644,7 +663,8 @@ public class TokenMetadata
         {
             bootstrapTokens.removeValue(endpoint);
 
-            topology = topology.unbuild().removeEndpoint(endpoint).build();
+            Topology.Builder topologyBuilder = topology.unbuild().removeEndpoint(endpoint);
+            topology = topologyBuilder.build();
             leavingEndpoints.remove(endpoint);
             if (replacementToOriginal.remove(endpoint) != null)
             {
@@ -654,8 +674,13 @@ public class TokenMetadata
             Collection<Token> removedTokens = tokenToEndpointMap.removeValue(endpoint);
             if (removedTokens != null && !removedTokens.isEmpty())
             {
+                placementChanges++;
                 sortedTokens = sortTokens();
                 invalidateCachedRingsUnsafe();
+            }
+            else if (topologyBuilder.locationsChanged())
+            {
+                placementChanges++;
             }
         }
         finally
@@ -675,8 +700,11 @@ public class TokenMetadata
         try
         {
             logger.info("Updating topology for {}", endpoint);
-            topology = topology.unbuild().updateEndpoint(endpoint).build();
+            Topology.Builder topologyBuilder = topology.unbuild().updateEndpoint(endpoint);
+            topology = topologyBuilder.build();
             invalidateCachedRingsUnsafe();
+            if (topologyBuilder.locationsChanged())
+                placementChanges++;
             return topology;
         }
         finally
@@ -695,8 +723,11 @@ public class TokenMetadata
         try
         {
             logger.info("Updating topology for all endpoints that have changed");
-            topology = topology.unbuild().updateEndpoints().build();
+            Topology.Builder topologyBuilder = topology.unbuild().updateEndpoints();
+            topology = topologyBuilder.build();
             invalidateCachedRingsUnsafe();
+            if (topologyBuilder.locationsChanged())
+                placementChanges++;
             return topology;
         }
         finally
@@ -1396,6 +1427,7 @@ public class TokenMetadata
             sortedTokens.clear();
             topology = Topology.empty();
             invalidateCachedRingsUnsafe();
+            placementChanges++;
         }
         finally
         {
@@ -1555,6 +1587,17 @@ public class TokenMetadata
         return ringVersion;
     }
 
+    /**
+     * @return how often the placement of data has changed: the owner of a normal token, or the location or host id of
+     * an endpoint. Applying the same state again, as when a node restarts, is not counted, nor are bootstrap tokens, the
+     * leaving and moving endpoints or the pending ranges. Each change is counted under the lock that guards it, so a
+     * reader that sees a change finds it counted. A copy of this counts from 0.
+     */
+    public long getPlacementChanges()
+    {
+        return placementChanges;
+    }
+
     public void invalidateCachedRings()
     {   
         lock.writeLock().lock();
@@ -1661,6 +1704,8 @@ public class TokenMetadata
             /** reverse-lookup map for endpoint to current known dc/rack assignment */
             private final Map<InetAddressAndPort, Pair<String, String>> currentLocations;
             private Supplier<IEndpointSnitch> snitchSupplier;
+            /** whether an endpoint has been added, removed or given another location since this was created */
+            private boolean locationsChanged;
 
             Builder(Supplier<IEndpointSnitch> snitchSupplier)
             {
@@ -1710,6 +1755,7 @@ public class TokenMetadata
                 dcRacks.get(dc).put(rack, ep);
 
                 currentLocations.put(ep, Pair.create(dc, rack));
+                locationsChanged = true;
             }
 
             /**
@@ -1728,6 +1774,7 @@ public class TokenMetadata
             {
                 dcRacks.get(current.left).remove(current.right, ep);
                 dcEndpoints.remove(current.left, ep);
+                locationsChanged = true;
             }
 
             Builder updateEndpoint(InetAddressAndPort ep)
@@ -1768,6 +1815,11 @@ public class TokenMetadata
             {
                 this.snitchSupplier = snitchSupplier;
                 return this;
+            }
+
+            boolean locationsChanged()
+            {
+                return locationsChanged;
             }
 
             Topology build()

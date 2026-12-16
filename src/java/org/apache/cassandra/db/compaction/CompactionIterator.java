@@ -456,6 +456,15 @@ public class CompactionIterator implements UnfilteredPartitionIterator
         }
 
         /*
+         * Called at the beginning of each new partition, after onNewPartition, which sets currentKey.
+         */
+        @Override
+        protected long repairCoveredBefore()
+        {
+            return controller.repairPurgeBound.coveredBefore(currentKey.getToken());
+        }
+
+        /*
          * Evaluates whether a tombstone with the given deletion timestamp can be purged. This is the minimum
          * timestamp for any sstable containing `currentKey` outside of the set of sstables involved in this compaction.
          * This is computed lazily on demand as we only need this if there is tombstones and this a bit expensive

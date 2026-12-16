@@ -86,6 +86,7 @@ import org.apache.cassandra.db.commitlog.AbstractCommitLogSegmentManager;
 import org.apache.cassandra.db.commitlog.CommitLog;
 import org.apache.cassandra.db.commitlog.CommitLogSegmentManagerCDC;
 import org.apache.cassandra.db.commitlog.CommitLogSegmentManagerStandard;
+import org.apache.cassandra.db.compaction.CompactionStrategyOptions;
 import org.apache.cassandra.dht.IPartitioner;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.fql.FullQueryLoggerOptions;
@@ -1107,6 +1108,8 @@ public class DatabaseDescriptor
         if (conf.use_deterministic_table_id)
             logger.warn("use_deterministic_table_id is deprecated and will be ignored in a future release.");
 
+        validateDefaultCompaction(conf);
+
         // run audit logging options through sanitation and validation
         if (conf.audit_logging_options != null)
             setAuditLoggingOptions(conf.audit_logging_options);
@@ -1196,6 +1199,19 @@ public class DatabaseDescriptor
     {
         if (config.repair_command_pool_size < 1)
             config.repair_command_pool_size = config.concurrent_validations;
+    }
+
+    /**
+     * Every table without compaction params of its own takes default_compaction, the local system tables too, which are
+     * never repaired; and only CREATE and ALTER TABLE check the flag that only_purge_repair_covered_tombstones needs.
+     */
+    @VisibleForTesting
+    static void validateDefaultCompaction(Config config)
+    {
+        if (config.default_compaction != null && config.default_compaction.parameters != null
+            && config.default_compaction.parameters.containsKey(CompactionStrategyOptions.ONLY_PURGE_REPAIR_COVERED_TOMBSTONES))
+            throw new ConfigurationException("default_compaction cannot set " + CompactionStrategyOptions.ONLY_PURGE_REPAIR_COVERED_TOMBSTONES +
+                                             ": it is set per table, with CREATE TABLE or ALTER TABLE", false);
     }
 
     @VisibleForTesting
@@ -5317,6 +5333,20 @@ public class DatabaseDescriptor
         {
             logger.info("Setting repair_state_size to {}", size);
             conf.repair_state_size = size;
+        }
+    }
+
+    public static boolean getRepairCoveredTombstonePurgeEnabled()
+    {
+        return conf.repair_covered_tombstone_purge_enabled;
+    }
+
+    public static void setRepairCoveredTombstonePurgeEnabled(boolean v)
+    {
+        if (conf.repair_covered_tombstone_purge_enabled != v)
+        {
+            logger.info("Setting repair_covered_tombstone_purge_enabled to {}", v);
+            conf.repair_covered_tombstone_purge_enabled = v;
         }
     }
 

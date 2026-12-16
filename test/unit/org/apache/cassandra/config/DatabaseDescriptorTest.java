@@ -33,6 +33,7 @@ import java.util.function.Consumer;
 
 import com.google.common.base.Throwables;
 import com.google.common.collect.HashMultiset;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Multiset;
 import org.junit.Assert;
 import org.junit.BeforeClass;
@@ -41,6 +42,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.compaction.CompactionStrategyOptions;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.io.util.FileUtils;
@@ -548,6 +550,32 @@ public class DatabaseDescriptorTest
         assertThatExceptionOfType(ConfigurationException.class)
             .isThrownBy(() -> DatabaseDescriptor.applyMemtableSpace(conf))
             .withMessageContaining("memtable_heap_space must be positive");
+    }
+
+    /**
+     * Every table without compaction params of its own takes default_compaction, so the option, which is set per table,
+     * cannot be set there, to any value.
+     */
+    @Test
+    public void testDefaultCompactionCannotSetOnlyPurgeRepairCoveredTombstones()
+    {
+        Config conf = new Config();
+        for (String value : Arrays.asList("true", "false"))
+        {
+            conf.default_compaction = new ParameterizedClass("UnifiedCompactionStrategy",
+                                                             ImmutableMap.of(CompactionStrategyOptions.ONLY_PURGE_REPAIR_COVERED_TOMBSTONES, value));
+            assertThatExceptionOfType(ConfigurationException.class)
+                .isThrownBy(() -> DatabaseDescriptor.validateDefaultCompaction(conf))
+                .withMessageContaining("default_compaction cannot set " + CompactionStrategyOptions.ONLY_PURGE_REPAIR_COVERED_TOMBSTONES);
+        }
+
+        conf.default_compaction = new ParameterizedClass("UnifiedCompactionStrategy",
+                                                         ImmutableMap.of(CompactionStrategyOptions.ONLY_PURGE_REPAIRED_TOMBSTONES, "true"));
+        DatabaseDescriptor.validateDefaultCompaction(conf);
+        conf.default_compaction = new ParameterizedClass("UnifiedCompactionStrategy", null);
+        DatabaseDescriptor.validateDefaultCompaction(conf);
+        conf.default_compaction = null;
+        DatabaseDescriptor.validateDefaultCompaction(conf);
     }
 
     @Test

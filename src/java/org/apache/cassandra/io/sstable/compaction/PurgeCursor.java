@@ -28,6 +28,7 @@ import org.apache.cassandra.db.DeletionTime;
 import org.apache.cassandra.db.LivenessInfo;
 import org.apache.cassandra.db.compaction.CompactionController;
 import org.apache.cassandra.db.rows.Cell;
+import org.apache.cassandra.repair.purge.RepairPurgeHistory;
 import org.apache.cassandra.schema.ColumnMetadata;
 
 /**
@@ -37,7 +38,9 @@ import org.apache.cassandra.schema.ColumnMetadata;
  * - there is no data in sstables not taking part in this compaction that may be covered by the tombstone, and
  * - the gc_grace period, during which we protect tombstones to ensure that they are propagated to other replicas, has
  *   expired, and
- * - we are compacting repaired sstables or the CFS does not request that only repaired tombstones are purged.
+ * - we are compacting repaired sstables or the CFS does not request that only repaired tombstones are purged, and
+ * - a successful full repair has covered the tombstone, if the CFS requests it (see
+ *   {@link org.apache.cassandra.db.compaction.CompactionRealm#repairPurgeBound}).
  * Additionally, the purger converts expiring cells that have gone beyond their time-to-live to tombstones (deleting
  * their data), and collects said tombstones if they are purgeable.
  *
@@ -52,6 +55,8 @@ public class PurgeCursor implements SSTableCursor, DeletionPurger
     private final long gcBefore;
     private final boolean purgeTombstones;
     private LongPredicate purgeEvaluator;
+    // set at each PARTITION, before anything in it can be purged; nothing may be purged before that
+    private long coveredBefore = RepairPurgeHistory.NEVER;
 
     private DeletionTime partitionLevelDeletion;
     private DeletionTime activeRangeDeletion = DeletionTime.LIVE;
@@ -75,6 +80,7 @@ public class PurgeCursor implements SSTableCursor, DeletionPurger
     {
         return purgeTombstones
                && (localDeletionTime < gcBefore || controller.realm.shouldIgnoreGcGraceForKey(partitionKey()))
+               && localDeletionTime < coveredBefore
                && getPurgeEvaluator().test(timestamp);
     }
 
@@ -106,6 +112,7 @@ public class PurgeCursor implements SSTableCursor, DeletionPurger
                     return type;
                 case PARTITION:
                     purgeEvaluator = null;
+                    coveredBefore = controller.repairPurgeBound.coveredBefore(partitionKey().getToken());
                     partitionLevelDeletion = maybePurge(wrapped.partitionLevelDeletion());
                     assert activeRangeDeletion == DeletionTime.LIVE;
                     return type;
