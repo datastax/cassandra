@@ -111,10 +111,17 @@ public abstract class StorageCompatibilityModeWritersTester
         return path;
     }
 
-    /** Initializes as a client ({@code CQLSSTableWriter}) with the property naming {@code mode}, then writes. */
-    protected static void clientInitialization(StorageCompatibilityMode mode) throws Exception
+    /**
+     * Initializes as a client ({@code CQLSSTableWriter}) with the property naming {@code mode}, or without it if it is
+     * null, then writes.
+     */
+    protected static void clientInitialization(@Nullable StorageCompatibilityMode mode) throws Exception
     {
-        PROPERTIES.set(CLIENT_STORAGE_COMPATIBILITY_MODE, mode.name()).set(FORCE_LOAD_LOCAL_KEYSPACES, true);
+        if (mode != null)
+            PROPERTIES.set(CLIENT_STORAGE_COMPATIBILITY_MODE, mode.name());
+        else
+            PROPERTIES.clear(CLIENT_STORAGE_COMPATIBILITY_MODE);
+        PROPERTIES.set(FORCE_LOAD_LOCAL_KEYSPACES, true);
         String dataDir = TEMP.newFolder("data").getAbsolutePath();
         DatabaseDescriptor.clientInitialization(true, () -> {
             Config config = new Config();

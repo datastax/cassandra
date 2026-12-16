@@ -141,9 +141,9 @@ Upgrading
       the bti format in CASSANDRA_4 (a client selects big). Earlier releases wrote as in NONE outside the DSE modes,
       which a node rolled back to HCD 1.x could not read. They still read big sstables up to oa in every mode, so in
       HCD_1 or CASSANDRA_4, where big is the selected format, sstableupgrade rewrites big oa sstables at nb and leaves
-      nb ones as they are; with bti selected (HCD_1 only) it rewrites both at bti cc. Without a configured mode they
-      still write as in NONE, while a node whose cassandra.yaml has no storage_compatibility_mode runs in HCD_1: set
-      it explicitly in the cassandra.yaml the tools read.
+      nb ones as they are; with bti selected (HCD_1 only) it rewrites both at bti cc. A tool whose cassandra.yaml has
+      no storage_compatibility_mode writes as a node with that file runs, in HCD_1; a client without the property
+      still writes as in NONE.
 
 5.0.7
 ======
