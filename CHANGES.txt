@@ -1,4 +1,5 @@
 5.0.9
+ * Fix native protocol buffer and capacity leaks on refused, failed and timed out requests, answer requests refused by the connection state, bound declared lengths, and accept native_transport_max_message_size_in_bytes as a deprecated name of native_transport_max_message_size (CNDB-20720)
  * Add configurable authentication timeout for native transport connections (CASSANDRA-21756)
  * Verify that the decompressed length matches the frame header in FrameDecoderLZ4 (CASSANDRA-21921)
  * Prevent negative BufferPool overflow memory accounting (CASSANDRA-21815)
