@@ -218,37 +218,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
         assert term != null && term.remaining() != 0;
 
         var vector = vts.createFloatVector(serializer.deserializeFloatArray(term));
-        // Validate the vector.  Almost always, this is called at insert time (which sets invalid behavior to FAIL,
-        // resulting in the insert being aborted if the vector is invalid), or while writing out an sstable
-        // from flush or compaction (which sets invalid behavior to IGNORE, since we can't just rip existing data out of
-        // the table).
-        //
-        // However, it's also possible for this to be called during commitlog replay if the node previously crashed
-        // AFTER processing CREATE INDEX, but BEFORE flushing active memtables.  Commitlog replay will then follow
-        // the normal insert code path, (which would set behavior to FAIL) so we special-case it here; see VECTOR-269.
-        var behavior = invalidVectorBehavior;
-        if (!StorageService.instance.isInitialized())
-            behavior = InvalidVectorBehavior.IGNORE; // we're replaying the commitlog so force IGNORE
-        if (behavior == InvalidVectorBehavior.IGNORE)
-        {
-            try
-            {
-                VectorValidation.validateIndexable(vector, similarityFunction);
-            }
-            catch (InvalidRequestException e)
-            {
-                if (StorageService.instance.isInitialized())
-                    logger.trace("Ignoring invalid vector during index build against existing data: {}", (Object) e);
-                else
-                    logger.trace("Ignoring invalid vector during commitlog replay: {}", (Object) e);
-                return 0;
-            }
-        }
-        else
-        {
-            assert behavior == InvalidVectorBehavior.FAIL;
-            VectorValidation.validateIndexable(vector, similarityFunction);
-        }
+        if (!isIndexable(vector))
+            return 0;
 
         var bytesUsed = 0L;
 
@@ -287,9 +258,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
                 bytesUsed += builder.addGraphNode(ordinal, vector);
 
                 // If necessary, check if the vector is unit length.
-                if (!sourceModel.hasKnownUnitLengthVectors() && allVectorsAreUnitLength)
-                    if (!(Math.abs(VectorUtil.dotProduct(vector, vector) - 1.0f) < 0.01))
-                        allVectorsAreUnitLength = false;
+                if (allVectorsAreUnitLength && !isUnitLength(sourceModel, vector))
+                    allVectorsAreUnitLength = false;
 
                 return bytesUsed;
             }
@@ -305,6 +275,45 @@ public class CassandraOnHeapGraph<T> implements Accountable
         }
 
         return bytesUsed;
+    }
+
+    /**
+     * @return false if the vector is invalid and invalid vectors are ignored
+     */
+    private boolean isIndexable(VectorFloat<?> vector)
+    {
+        // Validate the vector.  Almost always, this is called at insert time (which sets invalid behavior to FAIL,
+        // resulting in the insert being aborted if the vector is invalid), or while writing out an sstable
+        // from flush or compaction (which sets invalid behavior to IGNORE, since we can't just rip existing data out of
+        // the table).
+        //
+        // However, it's also possible for this to be called during commitlog replay if the node previously crashed
+        // AFTER processing CREATE INDEX, but BEFORE flushing active memtables.  Commitlog replay will then follow
+        // the normal insert code path, (which would set behavior to FAIL) so we special-case it here; see VECTOR-269.
+        var behavior = invalidVectorBehavior;
+        if (!StorageService.instance.isInitialized())
+            behavior = InvalidVectorBehavior.IGNORE; // we're replaying the commitlog so force IGNORE
+        if (behavior == InvalidVectorBehavior.IGNORE)
+        {
+            try
+            {
+                VectorValidation.validateIndexable(vector, similarityFunction);
+            }
+            catch (InvalidRequestException e)
+            {
+                if (StorageService.instance.isInitialized())
+                    logger.trace("Ignoring invalid vector during index build against existing data: {}", (Object) e);
+                else
+                    logger.trace("Ignoring invalid vector during commitlog replay: {}", (Object) e);
+                return false;
+            }
+        }
+        else
+        {
+            assert behavior == InvalidVectorBehavior.FAIL;
+            VectorValidation.validateIndexable(vector, similarityFunction);
+        }
+        return true;
     }
 
     public Collection<T> keysFromOrdinal(int node)
@@ -608,7 +617,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
                     if (matcher.apply(cv))
                     {
                         // We can exit now because we won't find a better candidate
-                        var candidate = new PqInfo(searcher.getPQ(), searcher.containsUnitVectors(), segment.metadata.numRows);
+                        var candidate = new PqInfo(searcher.getPQ(), segment.metadata.numRows);
                         if (segment.metadata.numRows >= ProductQuantization.MAX_PQ_TRAINING_SET_SIZE)
                             return candidate;
 
@@ -662,6 +671,11 @@ public class CassandraOnHeapGraph<T> implements Accountable
         // save (outside the synchronized block, this is io-bound not CPU)
         cv.write(writer, indexContext.version().onDiskFormat().jvectorFileFormatVersion());
         return null; // Don't need compressor in this case
+    }
+
+    static boolean isUnitLength(VectorSourceModel sourceModel, VectorFloat<?> vector)
+    {
+        return sourceModel.hasKnownUnitLengthVectors() || Math.abs(VectorUtil.dotProduct(vector, vector) - 1.0f) < 0.01;
     }
 
     static void writePqHeader(DataOutput writer, boolean unitVectors, CompressionType type, Version version)
@@ -721,14 +735,11 @@ public class CassandraOnHeapGraph<T> implements Accountable
     public static class PqInfo
     {
         public final ProductQuantization pq;
-        /** an empty Optional indicates that the index was written with an older version that did not record this information */
-        public final boolean unitVectors;
         public final long rowCount;
 
-        public PqInfo(ProductQuantization pq, boolean unitVectors, long rowCount)
+        public PqInfo(ProductQuantization pq, long rowCount)
         {
             this.pq = pq;
-            this.unitVectors = unitVectors;
             this.rowCount = rowCount;
         }
     }

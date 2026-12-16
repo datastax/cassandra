@@ -37,6 +37,7 @@ public class NodeScoreToRowIdWithScoreIterator extends AbstractIterator<RowIdWit
     private final CloseableIterator<SearchResult.NodeScore> nodeScores;
     private final RowIdsView rowIdsView;
     private final boolean isScoreApproximate;
+    private final float scoreScale;
 
     private PrimitiveIterator.OfInt segmentRowIdIterator = IntStream.empty().iterator();
     private float currentScore;
@@ -45,9 +46,21 @@ public class NodeScoreToRowIdWithScoreIterator extends AbstractIterator<RowIdWit
                                              RowIdsView rowIdsView,
                                              boolean isScoreApproximate)
     {
+        this(nodeScores, rowIdsView, isScoreApproximate, 1);
+    }
+
+    /**
+     * @param scoreScale scales the scores' distance from 0.5, the score of orthogonal vectors
+     */
+    public NodeScoreToRowIdWithScoreIterator(CloseableIterator<SearchResult.NodeScore> nodeScores,
+                                             RowIdsView rowIdsView,
+                                             boolean isScoreApproximate,
+                                             float scoreScale)
+    {
         this.nodeScores = nodeScores;
         this.rowIdsView = rowIdsView;
         this.isScoreApproximate = isScoreApproximate;
+        this.scoreScale = scoreScale;
     }
 
     @Override
@@ -61,7 +74,7 @@ public class NodeScoreToRowIdWithScoreIterator extends AbstractIterator<RowIdWit
             while (nodeScores.hasNext())
             {
                 SearchResult.NodeScore result = nodeScores.next();
-                currentScore = result.score;
+                currentScore = scoreScale == 1 ? result.score : 0.5f + (result.score - 0.5f) * scoreScale;
                 var ordinal = result.node;
                 segmentRowIdIterator = rowIdsView.getSegmentRowIdsMatching(ordinal);
                 if (segmentRowIdIterator.hasNext())
