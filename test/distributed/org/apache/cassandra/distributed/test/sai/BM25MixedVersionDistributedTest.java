@@ -69,8 +69,17 @@ public class BM25MixedVersionDistributedTest extends TestBaseImpl
             Object[][] mixed = coordinator.execute(select, ConsistencyLevel.ONE);
             cluster.get(1).forceCompact(KEYSPACE, "docs");
             Object[][] allGa = coordinator.execute(select, ConsistencyLevel.ONE);
-            assertRows(allGa, row(2), row(1));
-            assertRows(mixed, allGa);
+            assertRows(keys(allGa), row(2), row(1));
+            assertRows(keys(mixed), keys(allGa));
         }
+    }
+
+    // The rows also have the BM25 score
+    private static Object[][] keys(Object[][] rows)
+    {
+        Object[][] keys = new Object[rows.length][];
+        for (int i = 0; i < rows.length; i++)
+            keys[i] = new Object[]{ rows[i][0] };
+        return keys;
     }
 }
