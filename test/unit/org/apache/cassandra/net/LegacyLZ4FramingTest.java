@@ -166,7 +166,12 @@ public class LegacyLZ4FramingTest
 
         Messages(Random random, int count, float largeRatio, int version)
         {
-            ByteArrayOutputStream all = new ByteArrayOutputStream();
+            this(version, randomPayloads(random, count, largeRatio));
+        }
+
+        private static byte[][] randomPayloads(Random random, int count, float largeRatio)
+        {
+            byte[][] payloads = new byte[count][];
             for (int i = 0; i < count; i++)
             {
                 byte[] payload = random.nextFloat() < largeRatio
@@ -175,8 +180,18 @@ public class LegacyLZ4FramingTest
                 // a quarter of the payloads do not compress, so that the writers also emit uncompressed blocks
                 if (random.nextInt(4) == 0)
                     random.nextBytes(payload);
+                payloads[i] = payload;
+            }
+            return payloads;
+        }
+
+        Messages(int version, byte[]... payloads)
+        {
+            ByteArrayOutputStream all = new ByteArrayOutputStream();
+            for (byte[] payload : payloads)
+            {
                 byte[] message = serialize(Message.out(LEGACY_VERB, payload), version);
-                payloads.add(payload);
+                this.payloads.add(payload);
                 serialized.add(message);
                 all.write(message, 0, message.length);
             }
@@ -570,6 +585,45 @@ public class LegacyLZ4FramingTest
             assertThat(pipeline.handedOn).hasSize(3).allMatch(ShareableBytes::isReleased);
             assertThat(pipeline.decoder.stash).isNull();
             assertThat(pipeline.decoder.frames).isEmpty();
+        }
+    }
+
+    /**
+     * A large message and a small one, in blocks that end within the large message's header, exactly at the end of its
+     * header and within its body, with an end block (compressed and uncompressed lengths zero) after each: no frame is
+     * empty, and both messages read back whole.
+     */
+    @Test
+    public void blocksEndingAtTheHeaderOfALargeMessage() throws IOException
+    {
+        for (int version : new int[]{ VERSION_3014, VERSION_40 })
+        {
+            Random random = new Random(2);
+            byte[] largePayload = FramingTest.randomishBytes(random, LARGE_MESSAGE_THRESHOLD + 1,
+                                                             LARGE_MESSAGE_THRESHOLD + 1024);
+            Messages messages = new Messages(version, largePayload, FramingTest.randomishBytes(random, 1, 64));
+            ByteBuffer large = ByteBuffer.wrap(messages.serialized.get(0));
+            int headerEnd = 0;
+            while (Message.serializer.inferMessageSize(large, 0, headerEnd, version) < 0)
+                ++headerEnd;
+            int[] blockEnds = { 6, headerEnd, headerEnd + 1000, messages.stream.length };
+
+            ByteArrayOutputStream compressed = new ByteArrayOutputStream();
+            int blockStart = 0;
+            for (int blockEnd : blockEnds)
+            {
+                byte[] block = encodePayload(messages.stream, blockStart, blockEnd - blockStart);
+                compressed.write(block, 0, block.length);
+                lz4JavaStream(compressed, xxhash32()).close();
+                blockStart = blockEnd;
+            }
+
+            try (LegacyLZ4Pipeline pipeline = new LegacyLZ4Pipeline(version))
+            {
+                pipeline.feed(random, compressed.toByteArray());
+                pipeline.assertDeliveredExactly(messages, version);
+                assertThat(pipeline.partialFrames()).isPositive();
+            }
         }
     }
 

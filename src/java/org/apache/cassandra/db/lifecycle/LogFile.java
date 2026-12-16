@@ -21,6 +21,7 @@
 package org.apache.cassandra.db.lifecycle;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -34,7 +35,6 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import javax.annotation.concurrent.NotThreadSafe;
 
@@ -258,10 +258,18 @@ final class LogFile implements AutoCloseable
      */
     List<String> recordErrors()
     {
-        return Stream.concat(records.stream().map(LogRecord::error), replicas.errors().stream())
-                     .filter(error -> !error.isEmpty())
-                     .distinct()
-                     .collect(Collectors.toList());
+        List<String> replicaErrors = replicas.errors();
+        Set<String> errors = new LinkedHashSet<>();
+        for (LogRecord record : records)
+        {
+            String error = record.error();
+            if (!error.isEmpty())
+                errors.add(error);
+        }
+        for (String error : replicaErrors)
+            if (!error.isEmpty())
+                errors.add(error);
+        return new ArrayList<>(errors);
     }
 
     LogRecord setErrorInReplicas(LogRecord record)
