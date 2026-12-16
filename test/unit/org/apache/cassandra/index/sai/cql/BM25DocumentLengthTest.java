@@ -44,6 +44,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 public class BM25DocumentLengthTest extends SAITester
 {
+    private static final String HYBRID_SELECT = "SELECT c FROM %s WHERE n = 1 ORDER BY v BM25 OF 'apple' LIMIT 1";
+
+    private String literalIndex;
+    private String numericIndex;
+
     @After
     public void resetVersion()
     {
@@ -53,22 +58,21 @@ public class BM25DocumentLengthTest extends SAITester
     @Test
     public void testAverageDocumentLength()
     {
-        String select = "SELECT c FROM %s WHERE n = 1 ORDER BY v BM25 OF 'apple' LIMIT 1";
-
         try (WithProperties properties = new WithProperties(SAI_BM25_COMPUTE_EC_TERM_COUNT.getKey(), "false"))
         {
             createIndexAtVersion(Version.ED);
-            float expected = score(select);
+            float expected = score(sortFirst());
             createIndexAtVersion(Version.EC);
             // Only the longest document matches, so averaging over matches gives it a higher score.
-            float local = score(select);
+            float local = score(sortFirst());
             assertThat(local).isGreaterThan(expected);
 
             properties.set(SAI_BM25_COMPUTE_EC_TERM_COUNT, true);
-            assertThat(score(select)).isEqualTo(expected);
+            assertThat(score(sortFirst())).isEqualTo(expected);
+            assertThat(score(filterFirst())).isEqualTo(expected);
 
             properties.set(SAI_BM25_COMPUTE_EC_TERM_COUNT, false);
-            assertThat(score(select)).isEqualTo(local);
+            assertThat(score(sortFirst())).isEqualTo(local);
         }
     }
 
@@ -148,12 +152,24 @@ public class BM25DocumentLengthTest extends SAITester
         }
     }
 
+    // The BM25 index alone orders the rows and the results are filtered (sort-then-filter)
+    private String sortFirst()
+    {
+        return HYBRID_SELECT + " WITH included_indexes = {" + literalIndex + '}';
+    }
+
+    // The numeric index alone selects the rows, which are then ordered by BM25 (filter-then-sort)
+    private String filterFirst()
+    {
+        return HYBRID_SELECT + " WITH included_indexes = {" + numericIndex + '}';
+    }
+
     private void createIndexAtVersion(Version version)
     {
         SAIUtil.setCurrentVersion(version);
         createTable("CREATE TABLE %s (k int, c int, n int, v text, PRIMARY KEY (k, c))");
-        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex' WITH OPTIONS = {'index_analyzer': 'standard'}");
-        createIndex("CREATE CUSTOM INDEX ON %s(n) USING 'StorageAttachedIndex'");
+        literalIndex = createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex' WITH OPTIONS = {'index_analyzer': 'standard'}");
+        numericIndex = createIndex("CREATE CUSTOM INDEX ON %s(n) USING 'StorageAttachedIndex'");
         execute("INSERT INTO %s (k, c, n, v) VALUES (0, 1, 1, 'orange')");
         execute("INSERT INTO %s (k, c, n) VALUES (0, 2, 1)");
         execute("INSERT INTO %s (k, c, n, v) VALUES (0, 3, 1, 'apple apple pear peach')");
