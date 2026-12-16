@@ -251,7 +251,7 @@ public class InvertedIndexSearcher extends IndexSearcher
                                        orderer.bm25stats,
                                        indexContext,
                                        sstable.descriptor.id,
-                                       metadata.totalTermCount == INVALID_TOTAL_TERM_COUNT || orderer.bm25stats.hasOldFormatIndex());
+                                       hasInvalidTermCount() || orderer.bm25stats.hasOldFormatIndex());
     }
 
     @Override
@@ -277,7 +277,13 @@ public class InvertedIndexSearcher extends IndexSearcher
                                        orderer.bm25stats,
                                        indexContext,
                                        sstable.descriptor.id,
-                                       metadata.totalTermCount == INVALID_TOTAL_TERM_COUNT || orderer.bm25stats.hasOldFormatIndex());
+                                       hasInvalidTermCount() || orderer.bm25stats.hasOldFormatIndex());
+    }
+
+    // Versions before ED have no stored total; the query controller decides whether it can supply one
+    private boolean hasInvalidTermCount()
+    {
+        return metadata.totalTermCount == INVALID_TOTAL_TERM_COUNT && metadata.version.onOrAfter(Version.ED);
     }
 
     @Override
