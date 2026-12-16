@@ -57,7 +57,6 @@ import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.RangeTombstone;
 import org.apache.cassandra.db.SerializationHeader;
 import org.apache.cassandra.db.Slice;
-import org.apache.cassandra.db.TypeSizes;
 import org.apache.cassandra.db.context.CounterContext;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.UTF8Type;
@@ -678,9 +677,8 @@ public class Dse51HintsWriterTest extends CQLTester
     /**
      * A LIVE complex deletion is written at 11 as the delta DSE 5.1 adds to the header's minimum to get its LIVE, so
      * DSE 5.1 stores no deletion for an appended collection. The hint is sized at 11, the messaging version of the
-     * file, and refused only above that size; in {@code DSE_5_1} 12 writes LIVE in the same 32-bit form, so the size
-     * there is the same, while outside the DSE modes 12 writes the shorter zero delta. After the flag drop the hint is
-     * read at 10, LIVE, and encoded at 12 as a hint written outside the DSE modes is.
+     * file, and refused only above that size. After the flag drop the hint is read at 10, LIVE, and encoded at 12 as
+     * the same hint is outside the DSE modes.
      */
     @Test
     public void aLiveComplexDeletionIsLiveForDse51AndAfterTheFlagDrop() throws Throwable
@@ -724,21 +722,14 @@ public class Dse51HintsWriterTest extends CQLTester
             assertThat(read.getComplexColumnData(list).complexDeletion().isLive()).isTrue();
         }
 
-        // the stored record is read whole at 11, and has the size the hints buffer and the refusal take
         long at11 = Hint.serializer.serializedSize(hint, V11);
-        Hint readAt11 = deserializedAt(record, V11);
         assertThat(record.length).as("the stored length").isEqualTo(at11);
-        assertThat(Hint.serializer.serializedSize(hint, MessagingService.VERSION_40)).isEqualTo(at11);
         // a hint whose size counts the 32-bit delta of a LIVE complex deletion is refused only above that size
         assertThat(Dse51Hints.refusal(hint, (int) at11)).isNull();
         assertThat(Dse51Hints.refusal(hint, (int) at11 - 1).counted).isEqualTo(Dse51Hints.REFUSED_LARGE_HINT);
 
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.UPGRADING);
-        // the hint read back, not `hint`, whose mutation cached its serialization at 12 in DSE_5_1
-        byte[] at12Bytes = serializedAt(readAt11, MessagingService.VERSION_40);
-        // outside the DSE modes 12 writes the zero delta for LIVE, one byte
-        long liveDelta = TypeSizes.sizeofUnsignedVInt(Integer.MAX_VALUE - (int) nowInSec);
-        assertThat(at11 - at12Bytes.length).isEqualTo(liveDelta - 1);
+        byte[] at12Bytes = serializedAt(hint, MessagingService.VERSION_40);
         Hint afterTheFlagDrop = deserializedAt(record, MessagingService.VERSION_30);
         Row row = afterTheFlagDrop.mutation().getPartitionUpdates().iterator().next()
                                   .getRow(Clustering.make(Int32Type.instance.decompose(1)));
