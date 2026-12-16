@@ -128,6 +128,24 @@ public class Dse6ReadGuardTest extends CQLTester
         assertNull(DseReadGuard.unsupportedReadFeature(read(metadata, RowFilter.none())));
         assertNull(DseReadGuard.unsupportedReadFeature(read(metadata, filter(v, Operator.EQ, text))));
         assertNull(DseReadGuard.unsupportedReadFeature(read(metadata, filter(v, Operator.LIKE, text))));
+        for (Operator operator : new Operator[]{ Operator.LIKE_PREFIX, Operator.LIKE_SUFFIX, Operator.LIKE_CONTAINS })
+            assertNull(DseReadGuard.unsupportedReadFeature(read(metadata, filter(v, operator, text))));
+        ReadCommand likeMatches = read(metadata, filter(v, Operator.LIKE_MATCHES, text));
+        assertEquals(DseReadGuard.LIKE_PATTERN, DseReadGuard.unsupportedReadFeature(likeMatches));
+        // IN in the row filter is refused in DSE 5.1 mode only (refusesFilteredInOnlyInDse51Mode)
+        ReadCommand in = read(metadata, filter(v, Operator.IN, text));
+        assertNull(DseReadGuard.unsupportedReadFeature(in));
+        try
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
+            assertNull(DseReadGuard.unsupportedReadFeature(in));
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+            assertEquals(DseReadGuard.FILTERED_IN, DseReadGuard.unsupportedReadFeature(in));
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
+        }
 
         assertEquals("the " + Operator.NOT_IN + " operator", DseReadGuard.unsupportedReadFeature(read(metadata, filter(v, Operator.NOT_IN, text))));
         assertEquals("the " + Operator.ANN + " operator", DseReadGuard.unsupportedReadFeature(read(metadata, filter(vec, Operator.ANN, text))));
@@ -223,7 +241,8 @@ public class Dse6ReadGuardTest extends CQLTester
 
     /**
      * In DSE 5.1 compatibility mode the same rules apply, DSE 5.1 speaking the same pre-4.0 layout: no ANN, no operator
-     * above 14, no index hint, no disjunction, counted under the same reasons.
+     * above 14, no index hint, no disjunction, counted under the same reasons; filtered IN is refused in this mode only
+     * ({@link #refusesFilteredInOnlyInDse51Mode}).
      */
     @Test
     public void refusesInDse51ModeNamingDse51() throws Throwable
@@ -264,6 +283,128 @@ public class Dse6ReadGuardTest extends CQLTester
                                 "SELECT k FROM %s WHERE v = 'one' WITH included_indexes = {" + index + '}');
         assertRowsNet(executeNet("SELECT k FROM %s WHERE v = 'one'"), row(1));
         assertEquals(2, DseCompatRefusals.total());
+    }
+
+    /**
+     * A LIKE pattern with an inner wildcard, or with none, is sent as LIKE_MATCHES, which a DSE replica's row filter
+     * matches as a substring of the pattern's internal form: refused in every DSE mode. A prefix, suffix or substring
+     * match, escaped wildcards included, is read alike by both and is served.
+     */
+    @Test
+    public void refusesLikePatternsOtherThanPrefixSuffixAndContains() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int, c int, v text, PRIMARY KEY (k, c))");
+        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
+        String[] values = { "axb", "a_b", "other", "za_bz", "zaxbz", "axxb" };
+        for (int c = 0; c < values.length; c++)
+            execute("INSERT INTO %s (k, c, v) VALUES (1, ?, ?)", c, values[c]);
+        // the pattern is bound: the query is a format string; '!' escapes the patterns with ESCAPE
+        String[] refused = { "a_b", "a%b", "axb", "%a_b%", "a_b%", "%a%b" };
+        String[] refusedEscaped = { "a!_b", "a!_b!%" };
+        // with the mode off, the rows of each pattern
+        assertLike("a_b", "axb", "a_b");
+        assertLike("a%b", "axb", "a_b", "axxb");
+        assertLike("axb", "axb");
+        assertLike("%a_b%", "axb", "a_b", "za_bz", "zaxbz");
+        assertLike("a_b%", "axb", "a_b");
+        assertLike("%a%b", "axb", "a_b", "axxb");
+        assertLikeEscaped("a!_b", "a_b");
+        assertLikeEscaped("a!_b!%");
+
+        int count = 0;
+        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.DSE_6_8,
+                                                                            StorageCompatibilityMode.DSE_6_9,
+                                                                            StorageCompatibilityMode.DSE_5_1 })
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            String message = REFUSED.replace("DSE_6_8", mode.name()) + DseReadGuard.LIKE_PATTERN + REFUSAL_SUFFIX;
+            for (String pattern : refused)
+            {
+                assertInvalidMessageNet(message, "SELECT c FROM %s WHERE k = 1 AND v LIKE ?", pattern);
+                assertInvalidMessageNet(message, "SELECT c FROM %s WHERE k = 1 AND v LIKE ? ALLOW FILTERING", pattern);
+                count += 2;
+            }
+            for (String pattern : refusedEscaped)
+            {
+                assertInvalidMessageNet(message, "SELECT c FROM %s WHERE k = 1 AND v LIKE ? ESCAPE '!'", pattern);
+                count++;
+            }
+            assertLike("a%", "axb", "a_b", "axxb");
+            assertLike("%b", "axb", "a_b", "axxb");
+            assertLike("%x%", "axb", "zaxbz", "axxb");
+            assertLikeEscaped("a!_%", "a_b");
+            assertLikeEscaped("%!_b", "a_b");
+            assertLikeEscaped("%a!_b%", "a_b", "za_bz");
+            assertEquals(count, DseCompatRefusals.count("read with " + DseReadGuard.LIKE_PATTERN));
+        }
+        assertEquals(count, DseCompatRefusals.total());
+    }
+
+    /** Asserts the values of v, in clustering order, in the rows of key 1 that match the LIKE pattern. */
+    private void assertLike(String pattern, String... expected) throws Throwable
+    {
+        assertRowsNet(executeNet("SELECT v FROM %s WHERE k = 1 AND v LIKE ?", pattern), rowsOf(expected));
+    }
+
+    /** {@link #assertLike} for a pattern escaped with {@code '!'}. */
+    private void assertLikeEscaped(String pattern, String... expected) throws Throwable
+    {
+        assertRowsNet(executeNet("SELECT v FROM %s WHERE k = 1 AND v LIKE ? ESCAPE '!'", pattern), rowsOf(expected));
+    }
+
+    private static Object[][] rowsOf(String... values)
+    {
+        Object[][] rows = new Object[values.length][];
+        for (int i = 0; i < values.length; i++)
+            rows[i] = row(values[i]);
+        return rows;
+    }
+
+    /**
+     * DSE 5.1 cannot evaluate IN in a row filter (its replica fails the read): in DSE 5.1 mode IN on a regular column,
+     * on a partition key column or on a clustering column after an unrestricted one is refused; IN resolved by key
+     * selection is served. DSE 6 evaluates it: served in DSE 6 mode.
+     */
+    @Test
+    public void refusesFilteredInOnlyInDse51Mode() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k1 int, k2 int, c1 int, c2 int, v int, PRIMARY KEY ((k1, k2), c1, c2))");
+        execute("INSERT INTO %s (k1, k2, c1, c2, v) VALUES (1, 1, 1, 1, 6)");
+        execute("INSERT INTO %s (k1, k2, c1, c2, v) VALUES (1, 1, 2, 2, 8)");
+        String[] filtered = { "SELECT c1 FROM %s WHERE k1 = 1 AND k2 = 1 AND v IN (6, 7) ALLOW FILTERING",
+                              "SELECT c1 FROM %s WHERE k1 = 1 AND k2 = 1 AND c2 IN (1, 3) ALLOW FILTERING",
+                              "SELECT c1 FROM %s WHERE k1 = 1 AND k2 = 1 AND c1 > 0 AND c2 IN (1, 3) ALLOW FILTERING",
+                              "SELECT c1 FROM %s WHERE k1 = 1 AND k2 = 1 AND (c2) IN ((1), (3)) ALLOW FILTERING",
+                              "SELECT c1 FROM %s WHERE k2 IN (1, 3) AND c2 = 1 ALLOW FILTERING",
+                              // several partitions, one read command each (StorageProxy.read of a group)
+                              "SELECT c1 FROM %s WHERE k1 = 1 AND k2 IN (1, 3) AND v IN (6, 7) ALLOW FILTERING" };
+        String[] selected = { "SELECT c1 FROM %s WHERE k1 = 1 AND k2 IN (1, 3) AND c1 = 1",
+                              "SELECT c1 FROM %s WHERE k1 = 1 AND k2 = 1 AND c1 IN (1, 3)",
+                              "SELECT c1 FROM %s WHERE k1 = 1 AND k2 = 1 AND c1 = 1 AND c2 IN (1, 3)" };
+        // a control: a filtered EQ is served in every mode
+        String filteredEq = "SELECT c1 FROM %s WHERE k1 = 1 AND k2 = 1 AND v = 6 ALLOW FILTERING";
+
+        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.DSE_6_8,
+                                                                            StorageCompatibilityMode.DSE_6_9 })
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            for (String query : filtered)
+                assertRowsNet(executeNet(query), row(1));
+            for (String query : selected)
+                assertRowsNet(executeNet(query), row(1));
+            assertRowsNet(executeNet(filteredEq), row(1));
+        }
+        assertEquals(0, DseCompatRefusals.total());
+
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        String message = REFUSED.replace("DSE_6_8", "DSE_5_1") + DseReadGuard.FILTERED_IN + REFUSAL_SUFFIX;
+        for (String query : filtered)
+            assertInvalidMessageNet(message, query);
+        for (String query : selected)
+            assertRowsNet(executeNet(query), row(1));
+        assertRowsNet(executeNet(filteredEq), row(1));
+        assertEquals(filtered.length, DseCompatRefusals.count("read with " + DseReadGuard.FILTERED_IN));
+        assertEquals(filtered.length, DseCompatRefusals.total());
     }
 
     /** The guard sits in StorageProxy.read, before the choice between a regular and a SERIAL (Paxos) read. */

@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.27)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.28)
 
-> **Version 2.27, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
+> **Version 2.28, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
 > to check it, and when to stop.
 >
 > **Upgrading from DSE 5.1?** This runbook covers the upgrade from DSE 6.8 and 6.9 only. The upgrade from DSE 5.1.51
@@ -2144,9 +2144,10 @@ storage-attached index, accepted only in a schema loaded from DSE; use 'StorageA
 progress` (`an index hint`, `an SAI optimizer option` (`WITH optimizer_options` on a `SELECT` that filters rows), `a
 disjunction (OR) in the WHERE clause`, `a nested group of conditions in the WHERE clause`, `a row-filter expression of
 kind <n>`, `a user-defined row-filter expression`, `a map entry compared with <operator>`, `the <operator> operator`,
-`GROUP BY with a selector function`) — change the query or wait for the switch to `UPGRADING`. For an SAI optimizer
-option the client may get `SAI optimizer options are not supported in clusters below DS 20.` instead, and for an index
-hint `Index hints are not supported in clusters below DS 12.` (not counted): same remedy.
+`GROUP BY with a selector function`, `a LIKE pattern other than '<term>%', '%<term>' or '%<term>%'`, and in the upgrade
+from DSE 5.1 `an IN restriction on a filtered column`) — change the query or wait for the switch to `UPGRADING`. For an
+SAI optimizer option the client may get `SAI optimizer options are not supported in clusters below DS 20.` instead, and
+for an index hint `Index hints are not supported in clusters below DS 12.` (not counted): same remedy.
 
 ### <a id="a9"></a>A.9 Gossip, schema and messaging, logged
 
