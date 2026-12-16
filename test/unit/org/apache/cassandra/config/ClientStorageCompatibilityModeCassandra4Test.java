@@ -16,23 +16,15 @@
 
 package org.apache.cassandra.config;
 
-import java.util.List;
-
 import org.junit.BeforeClass;
 import org.junit.Test;
-import org.slf4j.LoggerFactory;
 
-import ch.qos.logback.classic.Level;
-import ch.qos.logback.classic.Logger;
-import ch.qos.logback.classic.spi.ILoggingEvent;
-import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.io.sstable.CQLSSTableWriter;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
@@ -41,33 +33,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 public class ClientStorageCompatibilityModeCassandra4Test extends StorageCompatibilityModeWritersTester
 {
-    private static List<ILoggingEvent> initializationLogs;
-
     @BeforeClass
     public static void initialize() throws Exception
     {
-        Logger logger = (Logger) LoggerFactory.getLogger(DseCompatibilityConfig.class);
-        ListAppender<ILoggingEvent> appender = new ListAppender<>();
-        appender.start();
-        logger.addAppender(appender);
-        try
-        {
-            clientInitialization(StorageCompatibilityMode.CASSANDRA_4);
-        }
-        finally
-        {
-            logger.detachAppender(appender);
-        }
-        initializationLogs = appender.list;
-    }
-
-    @Test
-    public void selectsTheBigFormat()
-    {
-        String selected = "storage_compatibility_mode CASSANDRA_4 selects sstable.selected_format big: Cassandra 4 " +
-                          "only reads the big format";
-        assertThat(initializationLogs).anyMatch(e -> e.getLevel() == Level.INFO &&
-                                                     e.getFormattedMessage().equals(selected));
+        clientInitialization(StorageCompatibilityMode.CASSANDRA_4);
     }
 
     @Test

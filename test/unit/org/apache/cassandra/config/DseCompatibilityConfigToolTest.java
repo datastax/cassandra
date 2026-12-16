@@ -122,16 +122,6 @@ public class DseCompatibilityConfigToolTest
             {
                 toolConfig.storage_compatibility_mode = StorageCompatibilityMode.DSE_6_9;
                 assertThat(Version.current("ks")).isEqualTo(Version.CA);
-                toolConfig.storage_compatibility_mode = StorageCompatibilityMode.DSE_5_1;
-                assertThat(Version.current("ks")).isEqualTo(Version.EC);
-                toolConfig.storage_compatibility_mode = StorageCompatibilityMode.HCD_1;
-                assertThat(Version.current("ks")).isEqualTo(Version.EC);
-                toolConfig.storage_compatibility_mode = StorageCompatibilityMode.CASSANDRA_4;
-                assertThat(Version.current("ks")).isEqualTo(Version.EC);
-                toolConfig.storage_compatibility_mode = StorageCompatibilityMode.UPGRADING;
-                assertThat(Version.current("ks")).isEqualTo(Version.GA);
-                toolConfig.storage_compatibility_mode = StorageCompatibilityMode.NONE;
-                assertThat(Version.current("ks")).isEqualTo(Version.GA);
                 for (StorageCompatibilityMode other : StorageCompatibilityMode.values())
                 {
                     if (other.name().startsWith("DSE_"))

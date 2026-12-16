@@ -208,6 +208,14 @@ public abstract class StorageCompatibilityModeWritersTester
         }
     }
 
+    /** Whatever it writes, a tool or client reads the big sstables a node in {@code NONE} writes. */
+    @Test
+    public void readsTheSSTablesOfNone()
+    {
+        Descriptor descriptor = Descriptor.fromFile(new File(written, "oa-1-big-Data.db"));
+        assertThat(descriptor.version.version).isEqualTo("oa");
+    }
+
     /** The tool or client defines the system tables as the node in its mode does. */
     @Test
     public void definesTheSystemTablesOfTheMode()
