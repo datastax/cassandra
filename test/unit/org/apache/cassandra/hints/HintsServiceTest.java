@@ -995,7 +995,8 @@ public class HintsServiceTest
 
     /**
      * The hint of a write at ANY whose replica left the ring before the hint task ran is stored for no one, and the
-     * write is still acknowledged by it, as before a hint stored for no target counted as not stored.
+     * hint task acknowledges the write, though {@link HintsService#tryWrite} reports a hint for no target as not
+     * stored.
      */
     @Test
     public void testWriteAtAnyToAReplicaNoLongerInTheRingIsAcknowledged() throws Exception

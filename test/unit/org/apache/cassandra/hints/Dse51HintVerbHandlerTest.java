@@ -20,11 +20,19 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.After;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
+import org.slf4j.LoggerFactory;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -42,17 +50,21 @@ import org.apache.cassandra.schema.KeyspaceParams;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.utils.Clock;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
+import static org.assertj.core.api.Assertions.as;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.InstanceOfAssertFactories.STRING;
 
 /**
  * A hint received in the DSE 5.1 storage mode that this node stores again: one for another host (from a decommissioning
  * node), or one for this node of a token it no longer owns, re-addressed to the replicas. When the mode's hints files
  * cannot hold it (a deletion time past 2038), it is refused, counted and answered with a failure, so that the sender
- * keeps it; outside the mode it is stored and acknowledged. A re-addressed hint no replica takes is answered with a
- * failure in the mode, acknowledged outside it.
+ * keeps it; outside the mode it is stored and acknowledged. A re-addressed hint no replica takes is acknowledged and
+ * dropped in every mode, with a WARN.
  */
 public class Dse51HintVerbHandlerTest
 {
@@ -61,6 +73,7 @@ public class Dse51HintVerbHandlerTest
 
     private StorageCompatibilityMode storageBefore;
     private final List<Message<?>> sent = new ArrayList<>();
+    private final ListAppender<ILoggingEvent> appender = new ListAppender<>();
 
     @BeforeClass
     public static void defineSchema()
@@ -78,11 +91,14 @@ public class Dse51HintVerbHandlerTest
             sent.add(message);
             return false;
         });
+        appender.start();
+        handlerLogger().addAppender(appender);
     }
 
     @After
     public void restore()
     {
+        handlerLogger().detachAppender(appender);
         MessagingService.instance().outboundSink.clear();
         DatabaseDescriptor.setStorageCompatibilityMode(storageBefore);
         HintsService.instance.deleteAllHints();
@@ -134,23 +150,38 @@ public class Dse51HintVerbHandlerTest
     }
 
     /**
-     * A hint re-addressed to replicas none of which takes a hint (hinted handoff disabled) is stored for no one: in the
-     * DSE modes it is answered with a failure, so that the sender keeps it instead of counting it as delivered; outside
-     * them it is acknowledged and dropped, as before.
+     * A hint re-addressed to replicas none of which takes a hint (hinted handoff disabled) is stored for no one, and
+     * acknowledged in every mode with a WARN: a failure would make the sender resend it, and hold back its later hints,
+     * until it expires.
      */
     @Test
-    public void aReaddressedHintNoReplicaTakesIsAnsweredWithAFailureInTheDseModes() throws IOException
+    public void aReaddressedHintNoReplicaTakesIsAcknowledgedWithAWarning() throws IOException
     {
         boolean enabledBefore = DatabaseDescriptor.hintedHandoffEnabled();
         DatabaseDescriptor.setHintedHandoffEnabled(false);
+        // past the interval of the WARN at each call, so that each mode logs it
+        AtomicLong now = new AtomicLong(Clock.Global.nanoTime());
+        NoSpamLogger.unsafeSetClock(() -> now.addAndGet(TimeUnit.HOURS.toNanos(1)));
         try
         {
-            readdressed(StorageCompatibilityMode.DSE_5_1, "readdressed-to-none-in-the-mode", Verb.FAILURE_RSP, 0, 0);
-            sent.clear();
-            readdressed(StorageCompatibilityMode.NONE, "readdressed-to-none", Verb.HINT_RSP, 0, 0);
+            for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.DSE_5_1,
+                                                                                 StorageCompatibilityMode.DSE_6_8,
+                                                                                 StorageCompatibilityMode.NONE })
+            {
+                sent.clear();
+                appender.list.clear();
+                readdressed(mode, "readdressed-to-none-" + mode, Verb.HINT_RSP, 0, 0);
+                assertThat(appender.list).filteredOn(event -> event.getLevel() == Level.WARN)
+                                         .map(ILoggingEvent::getFormattedMessage)
+                                         .filteredOn(warning -> warning.startsWith("Dropping a hint from "))
+                                         .as(mode.name())
+                                         .singleElement(as(STRING))
+                                         .contains("127.0.0.5", "which this node no longer owns: no replica takes");
+            }
         }
         finally
         {
+            NoSpamLogger.unsafeSetClock(Clock.Global::nanoTime);
             DatabaseDescriptor.setHintedHandoffEnabled(enabledBefore);
         }
     }
@@ -194,6 +225,11 @@ public class Dse51HintVerbHandlerTest
         return Message.builder(Verb.HINT_REQ, new HintMessage(hostId, hint))
                       .from(InetAddressAndPort.getByName("127.0.0.5"))
                       .build();
+    }
+
+    private static Logger handlerLogger()
+    {
+        return (Logger) LoggerFactory.getLogger(HintVerbHandler.class);
     }
 
     private void assertAnswered(Message<HintMessage> received, Verb answer)

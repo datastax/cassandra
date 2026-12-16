@@ -373,7 +373,7 @@ public class DseHintsInPlaceTest extends CQLTester
 
     /**
      * A hints file of this software (version 1, as it writes in the DSE modes) with a hint failing its trailing
-     * checksum keeps today's behaviour: the hint is dropped, the others delivered, and the file deleted.
+     * checksum is not kept: the hint is dropped, the others delivered, and the file deleted.
      */
     @Test
     public void aHintFailingItsChecksumInAFileOfThisSoftwareIsDropped() throws Throwable

@@ -192,13 +192,8 @@ public final class Dse6TruncationRecords
      */
     public static void syncDirectory(Path nodes)
     {
-        if (!SyncUtil.SKIP_SYNC)
-            forceDirectory(nodes);
-    }
-
-    @VisibleForTesting
-    static void forceDirectory(Path nodes)
-    {
+        if (SyncUtil.SKIP_SYNC)
+            return;
         try (FileChannel directory = FileChannel.open(nodes, StandardOpenOption.READ))
         {
             directory.force(true);

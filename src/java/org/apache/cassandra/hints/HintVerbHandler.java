@@ -31,7 +31,6 @@ import org.apache.cassandra.db.WriteOrigin;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.locator.InetAddressAndPort;
-import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.IVerbHandler;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
@@ -58,6 +57,7 @@ public final class HintVerbHandler implements IVerbHandler<HintMessage>
                                                              : new HintVerbHandler();
 
     private static final Logger logger = LoggerFactory.getLogger(HintVerbHandler.class);
+    private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1, TimeUnit.SECONDS);
 
     @Override
     public void doVerb(Message<HintMessage> message)
@@ -105,36 +105,31 @@ public final class HintVerbHandler implements IVerbHandler<HintMessage>
         {
             // the topology has changed, and we are no longer a replica of the mutation - since we don't know which node(s)
             // it has been handed over to, re-address the hint to all replicas; see CASSANDRA-5902.
+            // a hint no replica takes is acknowledged and dropped, as the write path drops a hint for these replicas
+            // (StorageProxy.shouldHint): a failure would make the sender resend the page, and hold back its later
+            // hints, until the hint expires; only a hint a DSE mode refuses is answered with a failure
             List<UUID> replicas = HintsService.instance.replicasToHint(hint);
-            // refused by a DSE mode, or, in a DSE mode, stored for no replica: the failure keeps it at the sender;
-            // outside the DSE modes a hint no replica takes is acknowledged and dropped, as before
-            boolean stored = HintsService.instance.tryWrite(replicas, hint) ||
-                             (replicas.isEmpty() && !DseCompat.enabled());
-            if (!stored && replicas.isEmpty())
-                NoSpamLogger.log(logger,
-                                 NoSpamLogger.Level.WARN,
-                                 1,
-                                 TimeUnit.MINUTES,
-                                 "Not storing a hint from {} for token {} in {}, which this node no longer owns: no " +
-                                 "replica takes a hint now (hinted handoff disabled for it, down past the hint " +
-                                 "window, at its hints size limit or not in the ring); the sender keeps it",
-                                 message.from(),
-                                 hint.mutation.key().getToken(),
-                                 hint.mutation.getKeyspaceName());
+            boolean stored = replicas.isEmpty() || HintsService.instance.tryWrite(replicas, hint);
+            if (replicas.isEmpty())
+                warnEvery(1, TimeUnit.MINUTES,
+                          "Dropping a hint from {} for token {} in {}, which this node no longer owns: no replica " +
+                          "takes a hint now (hinted handoff disabled for it, down past the hint window, at its hints " +
+                          "size limit or not in the ring)",
+                          message.from(),
+                          hint.mutation.key().getToken(),
+                          hint.mutation.getKeyspaceName());
 
             HintsService.instance.metrics.incrHintsReceivedForUnownedRanges();
             if (DatabaseDescriptor.getLogOutOfTokenRangeRequests())
             {
                 // Log at most 1 message per second
-                NoSpamLogger.log(logger,
-                                 NoSpamLogger.Level.WARN,
-                                 1,
-                                 TimeUnit.SECONDS,
-                                 "Receiving hint(s) for token(s) neither owned nor pending. Example: from {} for token {} in {}.{}",
-                                 message.from(),
-                                 hint.mutation.key().getToken(),
-                                 hint.mutation.getKeyspaceName(),
-                                 hint.mutation.getPartitionUpdates().iterator().next().metadata().name);
+                warnEvery(1, TimeUnit.SECONDS,
+                          "Receiving hint(s) for token(s) neither owned nor pending. " +
+                          "Example: from {} for token {} in {}.{}",
+                          message.from(),
+                          hint.mutation.key().getToken(),
+                          hint.mutation.getKeyspaceName(),
+                          hint.mutation.getPartitionUpdates().iterator().next().metadata().name);
             }
 
             if (stored)
@@ -158,7 +153,14 @@ public final class HintVerbHandler implements IVerbHandler<HintMessage>
         MessagingService.instance().send(respondTo.emptyResponse(), respondTo.from());
     }
 
-    /** A hint not stored (refused by the DSE 5.1 mode, or for no target in a DSE mode): the sender keeps it. */
+    /** Each statement has its own interval: NoSpamLogger.log applies the interval of the first call on the logger. */
+    private static void warnEvery(long interval, TimeUnit unit, String message, Object... arguments)
+    {
+        if (logger.isWarnEnabled())
+            noSpamLogger.getStatement(message, unit.toNanos(interval)).warn(arguments);
+    }
+
+    /** A hint the DSE 5.1 mode refused to store: the failure keeps it at the sender. */
     private static void respondRefused(Message<HintMessage> respondTo)
     {
         MessagingService.instance().send(respondTo.failureResponse(RequestFailureReason.UNKNOWN), respondTo.from());

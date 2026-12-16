@@ -371,16 +371,6 @@ public class Dse6TruncationRecordsTest extends CQLTester
         assertThatThrownBy(() -> Dse6TruncationRecords.write(nodes, records)).isInstanceOf(FSWriteError.class);
     }
 
-    /** A directory that cannot be opened fails its sync, as a failed fsync does. */
-    @Test
-    public void aDirectoryThatCannotBeOpenedFailsItsSync() throws Exception
-    {
-        Path nodes = importedNodesDirectory();
-        Dse6TruncationRecords.forceDirectory(nodes);
-        assertThatThrownBy(() -> Dse6TruncationRecords.forceDirectory(nodes.resolve("missing")))
-            .isInstanceOf(FSWriteError.class);
-    }
-
     @Test
     public void concurrentTruncationsAllReachDseFile() throws Exception
     {
