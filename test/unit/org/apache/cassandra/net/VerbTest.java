@@ -25,19 +25,43 @@ import java.util.function.Supplier;
 import org.junit.Test;
 
 import org.apache.cassandra.concurrent.Stage;
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.MutationVerbHandler;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 public class VerbTest
 {
+    /**
+     * Every verb is read back from its id in every mode, except the DSE 5.1 repair stub, whose id is a verb only in
+     * DSE_5_1 and stays unknown in the other modes.
+     */
     @Test
     public void idsMatch()
     {
-        for (Verb v : Verb.getValues())
-            assertEquals(v, Verb.fromId(v.id));
+        StorageCompatibilityMode before = DatabaseDescriptor.getStorageCompatibilityMode();
+        try
+        {
+            for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
+            {
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
+                for (Verb v : Verb.getValues())
+                {
+                    if (v == Verb._DSE51_REPAIR && !mode.isDse51())
+                        assertThrows(mode.name(), IllegalArgumentException.class, () -> Verb.fromId(v.id));
+                    else
+                        assertEquals(mode.name(), v, Verb.fromId(v.id));
+                }
+            }
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(before);
+        }
     }
 
     @Test

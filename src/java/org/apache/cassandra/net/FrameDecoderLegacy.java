@@ -103,6 +103,11 @@ class FrameDecoderLegacy extends FrameDecoder
 
             if (remainingBytesInLargeMessage > 0)
             {
+                // nothing left of the read (empty, or ending with a stashed header): an empty frame would end the large
+                // message's input early
+                if (!in.hasRemaining())
+                    return;
+
                 if (remainingBytesInLargeMessage >= newBytes.remaining())
                 {
                     remainingBytesInLargeMessage -= newBytes.remaining();

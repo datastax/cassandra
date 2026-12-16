@@ -29,6 +29,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -152,7 +153,8 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
         }
 
         List<PeerInfo> migrated = new ArrayList<>();
-        CC4NodesFileReader.tryReadPeers().forEachOrdered(migrated::add);
+        for (Iterator<PeerInfo> peers = CC4NodesFileReader.tryReadPeers().iterator(); peers.hasNext(); )
+            migrated.add(peers.next());
         // DSE always keeps a peers file once it wrote one (an empty map without peers): an absent file was
         // removed by someone else and says nothing about which peers are gone. Without a marker the tables can still
         // hold peers: those of an import before a rollback in place, which DSE may have removed or replaced since.
@@ -312,10 +314,12 @@ public class Dse6UpgradeNodesPersistence extends NodesPersistence
         for (PeerInfo peer : migrated)
             kept.add(peer.getPeerAddressAndPort());
         List<InetAddressAndPort> removed = new ArrayList<>();
-        super.loadPeers().forEachOrdered(peer -> {
-            if (!kept.contains(peer.getPeerAddressAndPort()))
-                removed.add(peer.getPeerAddressAndPort());
-        });
+        for (Iterator<PeerInfo> peers = super.loadPeers().iterator(); peers.hasNext(); )
+        {
+            InetAddressAndPort peer = peers.next().getPeerAddressAndPort();
+            if (!kept.contains(peer))
+                removed.add(peer);
+        }
         for (InetAddressAndPort peer : removed)
         {
             logger.info("Removing peer {} from the system tables: DSE's peers file does not list it", peer);
