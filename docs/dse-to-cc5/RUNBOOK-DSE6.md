@@ -1368,10 +1368,16 @@ rewrites the three files):
    * a partition to handle by hand because the quorum of the keyspace's replication factor is above the replicas a read
      can reach (a factor above the number of nodes, for example): `… QUORUM needs <q>, and <m> are up without this node`
      (`LOCAL_QUORUM` at `LOCAL_SERIAL`; with 2 replicas `…, and 2 exist`): where the quorum is no more than the replicas
-     that exist (at `LOCAL_SERIAL`, those of this data center), run the partition's read (`select` in the JSON) at its
-     serial consistency through this node once DSE runs on it, with every other replica up, as for
-     `/tmp/paxos-reads-after-start.cql`; where it is above them, no serial read can succeed and the commit is lost at
-     the rollback: accept it, or do not roll back;
+     that exist (at `LOCAL_SERIAL`, those of this data center) and they are of an even number, run the partition's read
+     (`select` in the JSON) at its serial consistency through this node once DSE runs on it, with every other replica
+     up, as for `/tmp/paxos-reads-after-start.cql`; with an odd number (a round with this node can then miss the other
+     replicas of a round it took part in), or where the quorum is above them (no serial read can succeed), the commit
+     is lost at the rollback: accept it, or do not roll back;
+   * `EverywhereStrategy` at `LOCAL_SERIAL` with an odd number of replicas in this data center whose quorum an upgraded
+     node cannot reach without this node: `…: run the read before DSE starts through a DSE 6 node of data center <dc>
+     (DSE 6 needs <q> of the <r>); without one, the round cannot be protected`: run the partition's read (`select` in
+     the JSON) at `LOCAL_SERIAL` through a DSE node of this data center before DSE starts here; without one, accept
+     that its Paxos state is lost at the rollback, or do not roll back;
    * an sstable of `system.paxos` that cannot be read or listed: check it by hand as in the next entry; the snapshot
      without `system/paxos-<id>/snapshots/<tag>`: check that the snapshot is complete before the restore;
    * an sstable the tool cannot read (a `big` one included), or a partition to handle by hand (the report says why; a
@@ -1399,7 +1405,11 @@ factor is above 2: step 5's partition to handle by hand), no quorum can be forme
 reads go to `/tmp/paxos-reads-after-start.cql`, which runs through this node once DSE runs on it (after "Then restore
 and start DSE"); with a total replication factor of 1, or a local one of 1 for `LOCAL_SERIAL`, this node is the whole
 quorum: a partition listed only for a commit the snapshot lacks needs no read, and an open proposal cannot be protected
-(its Paxos state is lost at the rollback).
+(its Paxos state is lost at the rollback). For `EverywhereStrategy` at `LOCAL_SERIAL`, an upgraded node counts every
+replica of the keyspace for `LOCAL_QUORUM`, DSE 6 those of the data center: the read is in
+`/tmp/paxos-reads-local-serial.cql` only where a quorum of every replica is up in this data center without this node,
+in `/tmp/paxos-reads-after-start.cql` otherwise with an even number of replicas in this data center, and to handle by
+hand (step 5) with an odd number.
 
 <a id="s4-restore"></a>**Then restore and start DSE.** Restore the `system` and `system_schema` tables of each data
 directory from the newest `pre-hcd-<timestamp>` snapshot, table by table: in each table directory, move the files HCD
@@ -1523,9 +1533,9 @@ another DSE node is the sign of "After the last rollback" below, not a line of t
 <a id="s4-after-start"></a>Then, once DSE runs on this node (with internode TLS, after T3), run the reads of
 `/tmp/paxos-reads-after-start.cql` through this node: `cqlsh <this node> -f /tmp/paxos-reads-after-start.cql`, as a role
 with `SELECT` on the tables, with every other replica up, again until every read has succeeded. Do this before the next
-node holding a replica of those keyspaces is rolled back: each read finds the later commit of the other replica and
-sends it to this node; if that replica is rolled back before these reads, both have lost it and an older proposal can
-replay over the committed value. A file with `-- No read is needed after DSE starts.` needs nothing.
+node holding a replica of those keyspaces is rolled back: each read finds the later commit another replica holds and
+sends it to this node; if those replicas are rolled back before these reads, the commit is lost and an older proposal
+can replay over the committed value. A file with `-- No read is needed after DSE starts.` needs nothing.
 
 Then, where "After the last rollback" below calls for them, the early restarts of the DSE nodes, before the checks
 below, which run after them (and again after them if the sign shows only during the checks). Then (SAI: nothing to do if

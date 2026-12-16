@@ -842,18 +842,20 @@ count, whatever its exit):
      writes their serial reads to `/tmp/paxos-reads.cql`, `/tmp/paxos-reads-local-serial.cql` and
      `/tmp/paxos-reads-after-start.cql`, as [RUNBOOK-DSE6.md section 4 steps 5 and 6](RUNBOOK-DSE6.md#s4-step5) say, its
      options, its replication rules and its exits the same, but for `EverywhereStrategy` at `LOCAL_SERIAL`: the
-     `LOCAL_QUORUM` of DSE 5.1 counts every replica of the keyspace, and a partition whose quorum is above the replicas
-     up in this data center is to handle by hand (`… LOCAL_QUORUM counts all <n> replicas and needs <q> in data center
-     <dc>, and <m> are up without this node`, `…, and 2 exist` with 2 replicas, [PREFLIGHT.md](PREFLIGHT.md) section 5).
-     On this node it reads the data centers, and the nodes that cap the replication factor, from the system tables of
-     the `pre-hcd-<timestamp>` snapshot. It runs after the drain and before the restore: a run after a complete restore
-     of `system` exits 2 with `no system sstable of the data directories [<dirs>] lies outside the snapshot <tag>`; undo
-     the restore, then run it again. A partial (interrupted) restore is not detected: undo it before the run. Run the
-     reads of the first two files through another node (step 5), and those of the after-start file through this node
-     once DSE 5.1 runs on it (step 6). On a single-node cluster, or for a keyspace with one replica, the open rounds
-     cannot be protected (the report says so, and keeps exit 1): the Paxos state of the upgrade of those partitions is
-     lost at the rollback, and an open proposal of the snapshot can replay over newer data; accept that, or do not roll
-     back. The remedy of each problem it reports is in [PREFLIGHT.md](PREFLIGHT.md) section 7.
+     `LOCAL_QUORUM` of DSE 5.1, like HCD 2.0's, counts every replica of the keyspace, so where that quorum is not up in
+     this data center without this node the read runs through this node once DSE 5.1 runs on it where this data center
+     has an even number of replicas, and at least that quorum; otherwise the round cannot be protected (`…: the round
+     cannot be protected`, `…, and <r> exist: no serial read can succeed`, [PREFLIGHT.md](PREFLIGHT.md) section 5):
+     accept that its Paxos state is lost at the rollback, or do not roll back. On this node it reads the data centers,
+     and the nodes that cap the replication factor, from the system tables of the `pre-hcd-<timestamp>` snapshot. It
+     runs after the drain and before the restore: a run after a complete restore of `system` exits 2 with `no system
+     sstable of the data directories [<dirs>] lies outside the snapshot <tag>`; undo the restore, then run it again. A
+     partial (interrupted) restore is not detected: undo it before the run. Run the reads of the first two files through
+     another node (step 5), and those of the after-start file through this node once DSE 5.1 runs on it (step 6). On a
+     single-node cluster, or for a keyspace with one replica, the open rounds cannot be protected (the report says so,
+     and keeps exit 1): the Paxos state of the upgrade of those partitions is lost at the rollback, and an open proposal
+     of the snapshot can replay over newer data; accept that, or do not roll back. The remedy of each problem it reports
+     is in [PREFLIGHT.md](PREFLIGHT.md) section 7.
    * `--rollback-check` exits 0 when DSE 5.1.51 can start on the files left without losing what they hold (warnings
      allowed), 1 on a blocking finding, 2 on a usage or inspection error. It reads DSE's `cassandra.yaml`; pass
      `--commitlog-dir`, `--hints-dir`, `--metadata-dir` or `--saved-caches-dir` when HCD 2.0's `cassandra.yaml` sets

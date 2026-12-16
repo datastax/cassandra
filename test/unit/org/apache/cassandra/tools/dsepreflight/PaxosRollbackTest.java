@@ -1369,18 +1369,91 @@ public class PaxosRollbackTest
                                                                        .doesNotContain("\"rf2\".\"t\"").doesNotContain("\"rf1\".\"t\"").doesNotContain("local_ks");
         assertThat(PaxosRollback.cqlAfterStart(run.report)).endsWith("CONSISTENCY SERIAL;\nSELECT \"id\" FROM \"rf2\".\"t\" WHERE \"id\" = 1 LIMIT 1;\n");
 
-        // three nodes in dc1 and two in dc2: DSE 6's LOCAL_QUORUM of EverywhereStrategy is 2 of the 3 dc1 replicas,
-        // up without this node
+        Run serial = assertExit(run(node, "--serial-consistency", "everywhere=SERIAL"), DsePreflight.EXIT_BLOCKED);
+        assertThat(serial.reads(EVERYWHERE, intKey(1))).containsExactly("SERIAL READ");
+    }
+
+    /**
+     * LOCAL_SERIAL of EverywhereStrategy. Before DSE starts the read runs through another node of this data center, an
+     * upgraded one when no DSE node is left there, which counts every replica of the keyspace for LOCAL_QUORUM: it is
+     * listed where a quorum of them is up in this data center without this node, whether that node runs DSE or this
+     * software. Otherwise it runs through this node once DSE 6 runs on it, which is safe only with an even number of
+     * replicas in the data center; with an odd number it is to run by hand through a DSE 6 node of the data center.
+     */
+    @Test
+    public void readsLocalSerialOfEverywhereStrategyAtTheQuorumOfEveryReplicaBeforeDseStarts() throws IOException
+    {
+        DseNodeFixture node = nodeWithEmptyPaxosSnapshot();
+        writeSSTable(paxosDirectory(node), paxosMetadata(true), BtiFormat.getInstance(),
+                     List.of(emptyProposal(paxosMetadata(true), EVERYWHERE, intKey(1))));
+        String prefix = "keyspace everywhere: EverywhereStrategy (";
+        String option = "; --serial-consistency everywhere=LOCAL_SERIAL: an upgraded node's LOCAL_QUORUM counts all ";
+        String select = "SELECT \"id\" FROM \"everywhere\".\"t\" WHERE \"id\" = 1 LIMIT 1;";
+        String afterStart = ", so the read runs through this node once DSE runs, before another replica is rolled back";
+
+        // one data center of three nodes
+        Run oneDataCenter = assertExit(localSerialRun(node), DsePreflight.EXIT_READY);
+        PaxosRollbackReport.Read read = only(oneDataCenter.partition(EVERYWHERE, hex(intKey(1))));
+        assertThat(read.action).isEqualTo(Action.READ);
+        assertThat(read.reason).isEqualTo(prefix + "3 nodes in the nodes files, 3 in data center dc1)" + option +
+                                          "3 replicas and needs 2 in data center dc1, and 2 are up without this node");
+        assertThat(PaxosRollback.cql(oneDataCenter.report, PaxosRollback.LOCAL_SERIAL)).contains(select);
+
+        // three nodes in dc1 and two in dc2: an upgraded node needs 3 of the 5 in dc1, where 2 are up without this
+        // node; through this node once DSE runs, a quorum of 2 of the 3 can miss the other replica of a round
         for (int lastOctet : new int[]{ 198, 199 })
             addPeer(node, lastOctet);
         node.editPeers(peers -> peers.subList(2, 4).forEach(peer -> peer.put("data_center", "dc2")));
-        Run localSerial = assertExit(run(node, "--serial-consistency", "everywhere=LOCAL_SERIAL"), DsePreflight.EXIT_BLOCKED);
-        PaxosRollbackReport.Read twoDataCenters = only(localSerial.partition(EVERYWHERE, hex(intKey(1))));
-        assertThat(twoDataCenters.action).isEqualTo(Action.READ);
-        assertThat(twoDataCenters.reason).isEqualTo("keyspace everywhere: EverywhereStrategy (5 nodes in the nodes files, 3 in data center dc1); " +
-                                                    "--serial-consistency everywhere=LOCAL_SERIAL: replication factor in data center dc1 3");
-        Run serial = assertExit(run(node, "--serial-consistency", "everywhere=SERIAL"), DsePreflight.EXIT_BLOCKED);
-        assertThat(serial.reads(EVERYWHERE, intKey(1))).containsExactly("SERIAL READ");
+        Run odd = assertExit(localSerialRun(node), DsePreflight.EXIT_BLOCKED);
+        PaxosRollbackReport.Read manual = only(odd.partition(EVERYWHERE, hex(intKey(1))));
+        assertThat(manual.action).isEqualTo(Action.MANUAL);
+        assertThat(manual.reason).isEqualTo(prefix + "5 nodes in the nodes files, 3 in data center dc1)" + option +
+                                            "5 replicas and needs 3 in data center dc1, and 2 are up without this " +
+                                            "node; once DSE runs, a quorum of the 3 replicas with this node can miss " +
+                                            "those of a round it took part in: run the read before DSE starts " +
+                                            "through a DSE 6 node of data center dc1 (DSE 6 needs 2 of the 3); " +
+                                            "without one, the round cannot be protected");
+        assertThat(PaxosRollback.cql(odd.report, PaxosRollback.LOCAL_SERIAL)).doesNotContain(select);
+        assertThat(PaxosRollback.cqlAfterStart(odd.report)).doesNotContain(select);
+
+        // four nodes in dc1 and two in dc2: an upgraded node needs 4 of the 6 in dc1, where 3 are up without this
+        // node; through this node once DSE runs, a quorum of 3 of the 4 meets the others of any round
+        addPeer(node, 200);
+        Run even = assertExit(localSerialRun(node), DsePreflight.EXIT_READY);
+        PaxosRollbackReport.Read four = only(even.partition(EVERYWHERE, hex(intKey(1))));
+        assertThat(four.action).isEqualTo(Action.AFTER_START);
+        assertThat(four.reason).isEqualTo(prefix + "6 nodes in the nodes files, 4 in data center dc1)" + option +
+                                          "6 replicas and needs 4 in data center dc1, and 3 are up without this " +
+                                          "node; DSE 6 needs 3 of the 4" + afterStart);
+        assertThat(PaxosRollback.cqlAfterStart(even.report)).endsWith("CONSISTENCY LOCAL_SERIAL;\n" + select + '\n');
+        assertThat(PaxosRollback.cql(even.report, PaxosRollback.LOCAL_SERIAL)).doesNotContain(select);
+
+        // five nodes in dc1 and two in dc2: 4 of the 7 replicas are up in dc1 without this node
+        addPeer(node, 201);
+        Run five = assertExit(localSerialRun(node), DsePreflight.EXIT_READY);
+        PaxosRollbackReport.Read reachable = only(five.partition(EVERYWHERE, hex(intKey(1))));
+        assertThat(PaxosRollback.cql(five.report, PaxosRollback.LOCAL_SERIAL)).contains(select);
+        assertThat(PaxosRollback.cqlAfterStart(five.report)).doesNotContain(select);
+        assertThat(reachable.action).isEqualTo(Action.READ);
+        assertThat(reachable.reason).isEqualTo(prefix + "7 nodes in the nodes files, 5 in data center dc1)" + option +
+                                               "7 replicas and needs 4 in data center dc1, and 4 are up without this " +
+                                               "node");
+
+        // two nodes in dc1 and five in dc2: DSE 6 needs both replicas of dc1
+        node.editPeers(peers -> List.of(1, 4, 5).forEach(i -> peers.get(i).put("data_center", "dc2")));
+        Run twoInDc1 = assertExit(localSerialRun(node), DsePreflight.EXIT_READY);
+        PaxosRollbackReport.Read two = only(twoInDc1.partition(EVERYWHERE, hex(intKey(1))));
+        assertThat(PaxosRollback.cqlAfterStart(twoInDc1.report)).endsWith("CONSISTENCY LOCAL_SERIAL;\n" + select + '\n');
+        assertThat(PaxosRollback.cql(twoInDc1.report, PaxosRollback.LOCAL_SERIAL)).doesNotContain(select);
+        assertThat(two.action).isEqualTo(Action.AFTER_START);
+        assertThat(two.reason).isEqualTo(prefix + "7 nodes in the nodes files, 2 in data center dc1)" + option +
+                                         "7 replicas and needs 4 in data center dc1, and 1 is up without this node; " +
+                                         "DSE 6 needs 2 of the 2" + afterStart);
+    }
+
+    private Run localSerialRun(DseNodeFixture node) throws IOException
+    {
+        return run(node, "--serial-consistency", "everywhere=LOCAL_SERIAL");
     }
 
     @Test
@@ -1408,7 +1481,7 @@ public class PaxosRollbackTest
         assertThat(five.action).isEqualTo(Action.MANUAL);
         assertThat(five.reason).isEqualTo("keyspace rf5: SimpleStrategy, replication factor 5 (3 nodes in the nodes files); every replica is in this node's " +
                                           "data center, so SERIAL and LOCAL_SERIAL are the same quorum: total replication factor 5 on 3 replicas: QUORUM needs 3, " +
-                                          "and 2 are up without this node");
+                                          "and 2 are up without this node; with an odd number of replicas, a read once DSE runs cannot protect a round");
         assertThat(PaxosRollback.cql(three.report, PaxosRollback.SERIAL)).doesNotContain("\"rf4\".\"t\"").doesNotContain("\"rf5\".\"t\"");
 
         // a data center without nodes still has replicas in the schema: QUORUM counts them, LOCAL_QUORUM does not

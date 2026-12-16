@@ -235,8 +235,12 @@ final class PaxosRollback
         /** the factor LOCAL_QUORUM counts from: the schema's in this node's data center; null when {@link #local} is */
         @Nullable
         final Integer localFactor;
-        /** whether LOCAL_QUORUM counts the replicas of every data center: DSE 5.1's {@code EverywhereStrategy} */
-        final boolean localQuorumOfAll;
+        /**
+         * whether the keyspace uses DSE's {@code EverywhereStrategy}, whose LOCAL_QUORUM counts every replica of the
+         * keyspace on this software and on DSE 5.1, which treat it as any strategy but
+         * {@code NetworkTopologyStrategy}, and those of the data center on DSE 6
+         */
+        final boolean everywhere;
         /** why {@link #total} or {@link #local} is unknown */
         @Nullable
         final String unknown;
@@ -253,7 +257,7 @@ final class PaxosRollback
         }
 
         Replication(String description, @Nullable Integer total, @Nullable Integer local,
-                    @Nullable Integer totalFactor, @Nullable Integer localFactor, boolean localQuorumOfAll,
+                    @Nullable Integer totalFactor, @Nullable Integer localFactor, boolean everywhere,
                     @Nullable String unknown, boolean localOnly, boolean nodeLocal)
         {
             this.description = description;
@@ -261,7 +265,7 @@ final class PaxosRollback
             this.local = local;
             this.totalFactor = totalFactor;
             this.localFactor = localFactor;
-            this.localQuorumOfAll = localQuorumOfAll;
+            this.everywhere = everywhere;
             this.unknown = unknown;
             this.localOnly = localOnly;
             this.nodeLocal = nodeLocal;
@@ -1100,7 +1104,7 @@ final class PaxosRollback
      * The read at one serial consistency: no protection at 1 replica (this node is the whole quorum), and none needed
      * there for commits only; none where QUORUM (LOCAL_QUORUM) of the schema's factor is above the replicas a read can
      * reach; a read after DSE starts at 2 (no quorum without this node); else the read, also when the replicas cannot
-     * be counted.
+     * be counted. {@code EverywhereStrategy} at LOCAL_SERIAL: {@link #readEverywhere}.
      *
      * @param commitsOnly whether the partition is listed only for commits the snapshot does not hold
      */
@@ -1119,25 +1123,75 @@ final class PaxosRollback
             return new PaxosRollbackReport.Read(consistency, commitsOnly ? Action.SKIPPED : Action.CANNOT_PROTECT,
                                                 prefix + what + " 1: this node is the whole quorum" +
                                                 (commitsOnly ? ", so no other replica holds a proposal" : ""));
+        if (!serial && replication.everywhere)
+            return readEverywhere(consistency, replication, prefix);
         // a replayed proposal is committed, and the data read, at QUORUM (LOCAL_QUORUM) of the schema's factor
         int factor = serial ? replication.totalFactor : replication.localFactor;
         int reachable = replicas == 2 ? replicas : replicas - 1;
         if (factor / 2 + 1 > reachable)
             return new PaxosRollbackReport.Read(consistency, Action.MANUAL,
-                                                prefix + (!serial && replication.localQuorumOfAll
-                                                          ? "LOCAL_QUORUM counts all " + factor + " replicas and " +
-                                                            "needs " + (factor / 2 + 1) + " in data center " +
-                                                            report.dataCenter
-                                                          : what + ' ' + factor + " on " + replicas + " replicas: " +
-                                                            (serial ? "QUORUM" : "LOCAL_QUORUM") + " needs " +
-                                                            (factor / 2 + 1)) +
+                                                prefix + what + ' ' + factor + " on " + replicas + " replicas: " +
+                                                (serial ? "QUORUM" : "LOCAL_QUORUM") + " needs " + (factor / 2 + 1) +
                                                 (replicas == 2 ? ", and 2 exist" : ", and " + reachable +
-                                                                                   " are up without this node"));
+                                                                                   " are up without this node") +
+                                                // a round prepares on a majority of the replicas that exist
+                                                (replicas % 2 == 1 && factor / 2 + 1 <= replicas
+                                                 ? "; with an odd number of replicas, a read once DSE runs cannot " +
+                                                   "protect a round"
+                                                 : ""));
         if (replicas == 2)
             return new PaxosRollbackReport.Read(consistency, Action.AFTER_START,
                                                 prefix + what + " 2: no quorum without this node, so the read runs " +
                                                 "through it once DSE runs, before another replica is rolled back");
         return new PaxosRollbackReport.Read(consistency, Action.READ, prefix + what + ' ' + replicas);
+    }
+
+    /**
+     * The read at LOCAL_SERIAL of {@code EverywhereStrategy}, of 2 replicas or more in this data center. A round
+     * prepares on a quorum of this data center's replicas; an upgraded node and DSE 5.1 also count every replica of
+     * the keyspace for LOCAL_QUORUM, DSE 6 those of the data center.
+     * <ul>
+     * <li>{@code READ} where an upgraded node finds its quorum up in this data center without this node: before DSE
+     * starts, any node of this data center can run the read, and every quorum it prepares on meets the replicas of
+     * a round this node took part in.</li>
+     * <li>{@code AFTER_START}, through this node once DSE runs on it, where this data center has an even number of
+     * replicas, so that every quorum with this node meets the others of such a round, and the release it goes back
+     * to finds its LOCAL_QUORUM there.</li>
+     * <li>{@code MANUAL} otherwise: before DSE starts through a DSE 6 node of this data center, which needs less
+     * than an upgraded node, else not protected; on DSE 5.1, or where the quorum is above this data center's
+     * replicas, not protected.</li>
+     * </ul>
+     */
+    private PaxosRollbackReport.Read readEverywhere(String consistency, Replication replication, String prefix)
+    {
+        int all = replication.total;
+        int local = replication.local;
+        int quorum = all / 2 + 1;
+        int prepare = local / 2 + 1;
+        String dataCenter = report.dataCenter;
+        String release = options.dse51 ? "DSE 5.1" : "DSE 6";
+        String counted = prefix + "an upgraded node's LOCAL_QUORUM counts all " + all + " replicas and needs " +
+                         quorum + " in data center " + dataCenter;
+        String up = ", and " + (local - 1) + (local == 2 ? " is" : " are") + " up without this node";
+        if (quorum <= local - 1)
+            return new PaxosRollbackReport.Read(consistency, Action.READ, counted + up);
+        int afterStart = options.dse51 ? quorum : prepare;
+        if (afterStart > local)
+            return new PaxosRollbackReport.Read(consistency, Action.MANUAL,
+                                                counted + ", and " + local + " exist: no serial read can succeed");
+        if (local % 2 == 0)
+            return new PaxosRollbackReport.Read(consistency, Action.AFTER_START,
+                                                counted + up + "; " + release + " needs " + afterStart + " of the " +
+                                                local + ", so the read runs through this node once DSE runs, " +
+                                                "before another replica is rolled back");
+        String odd = counted + up + "; once DSE runs, a quorum of the " + local + " replicas with this node can " +
+                     "miss those of a round it took part in";
+        if (options.dse51)
+            return new PaxosRollbackReport.Read(consistency, Action.MANUAL, odd + ": the round cannot be protected");
+        return new PaxosRollbackReport.Read(consistency, Action.MANUAL,
+                                            odd + ": run the read before DSE starts through a DSE 6 node of data " +
+                                            "center " + dataCenter + " (DSE 6 needs " + prepare + " of the " +
+                                            local + "); without one, the round cannot be protected");
     }
 
     private static String simpleName(String className)
@@ -1233,8 +1287,7 @@ final class PaxosRollback
                 }
                 case EVERYWHERE_STRATEGY:
                 {
-                    // DSE's strategy of a replica on every node; LOCAL_QUORUM counts them all in DSE 5.1, those of
-                    // the data center in DSE 6
+                    // DSE's strategy of a replica on every node: LOCAL_SERIAL in readEverywhere()
                     String description = prefix + "EverywhereStrategy";
                     if (nodesByDataCenter == null || dataCenter == null)
                         return new Replication(description, null, null, null, null,
@@ -1244,11 +1297,9 @@ final class PaxosRollback
                     for (int nodes : nodesByDataCenter.values())
                         total += nodes;
                     int local = nodesByDataCenter.getOrDefault(dataCenter, 0);
-                    boolean localQuorumOfAll = this.options.dse51;
                     return new Replication(description + " (" + total + " nodes in " + nodesSource + ", " + local +
                                            " in data center " + dataCenter + ')',
-                                           total, local, total, localQuorumOfAll ? total : local, localQuorumOfAll,
-                                           null, local == total, false);
+                                           total, local, total, local, true, null, local == total, false);
                 }
                 case LOCAL_STRATEGY:
                     return new Replication(prefix + "LocalStrategy", null, null, null, null, null, true, true);

@@ -1187,9 +1187,9 @@ public class BatchlogManagerTest
     }
 
     /**
-     * In the DSE 5.1 storage mode a batch kept for a refused hint whose replica is up again, but does not answer
-     * before the end of the batch's gc grace, is kept again, and the next replay removes it with the WARN, without
-     * counting it as replayed.
+     * In the DSE 5.1 storage mode a batch with a refused hint whose replica is up, but does not answer before the end
+     * of the batch's gc grace, is kept, and the next replay removes it with the WARN, without counting it as replayed.
+     * The gc grace ends a few seconds after the batch is stored, and the replica stays silent until then.
      */
     @Test
     public void testKeptBatchWhoseReplicaStaysSilentUntilItsGcGraceEndsInTheDse51Mode() throws Exception
@@ -1215,13 +1215,11 @@ public class BatchlogManagerTest
 
             BatchlogManager.store(Batch.createLocal(atUnixMillis(timestamp, 0), timestamp * 1000,
                                                     Collections.singletonList(mutation)));
-            BatchlogManager.instance.startBatchlogReplay().get();
-            assertEquals("kept while the peer is down", 1, executeInternal(ALL_BATCHES).size());
             TimeUUID id = executeInternal(ALL_BATCHES).one().getTimeUUID("id");
 
-            // the gc grace of the batch ends 30 s from now, time for the replay to send; the replica is up again, and
+            // the gc grace of the batch ends 4 to 5 s from now, time for the replay to send; the replica is up, and
             // silent until then
-            int gcGrace = (int) (FBUtilities.nowInSeconds() - MILLISECONDS.toSeconds(timestamp)) + 30;
+            int gcGrace = (int) (FBUtilities.nowInSeconds() - MILLISECONDS.toSeconds(timestamp)) + 5;
             long expiresAt = MILLISECONDS.toSeconds(timestamp) + gcGrace;
             SchemaTestUtil.announceTableUpdate(table.unbuild().gcGraceSeconds(gcGrace).build());
             MessagingService.instance().outboundSink.add((message, to) -> {

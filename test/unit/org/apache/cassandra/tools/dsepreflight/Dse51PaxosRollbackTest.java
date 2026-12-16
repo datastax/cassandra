@@ -607,22 +607,60 @@ public class Dse51PaxosRollbackTest
                                             "of the snapshot, 3 in data center Cassandra)");
         });
 
-        // two more nodes in dc2: DSE 5.1's LOCAL_QUORUM of EverywhereStrategy is 3 of all 5 replicas, and two of this
-        // data center are up without this node
+        // at LOCAL_SERIAL: an upgraded node, as DSE 5.1, needs 2 of the 3 replicas, and 2 are up without this node
+        String prefix = "keyspace everywhere: EverywhereStrategy (";
+        String option = "; --serial-consistency everywhere=LOCAL_SERIAL: an upgraded node's LOCAL_QUORUM counts all ";
+        PaxosRollbackReport.Read read = localSerialOfEverywhere(node);
+        assertThat(read.action).isEqualTo(PaxosRollbackReport.Action.READ);
+        assertThat(read.reason).isEqualTo(prefix + "3 nodes in the system tables of the snapshot, 3 in data center " +
+                                          "Cassandra)" + option + "3 replicas and needs 2 in data center Cassandra, " +
+                                          "and 2 are up without this node");
+
+        // two more nodes in dc2: an upgraded node and DSE 5.1 need 3 of the 5 replicas in this data center, where 2
+        // are up without this node; once DSE 5.1 runs, a quorum of 2 of the 3 can miss the other replica of a round
         node.writeRows("system", "peers", List.of("peer"), List.of(),
                        DseNodeFixture.row(InetAddress.getByName("127.0.0.10")).with("data_center", "dc2"),
                        DseNodeFixture.row(InetAddress.getByName("127.0.0.11")).with("data_center", "dc2"));
+        PaxosRollbackReport.Read odd = localSerialOfEverywhere(node);
+        assertThat(odd.action).isEqualTo(PaxosRollbackReport.Action.MANUAL);
+        assertThat(odd.reason).isEqualTo(prefix + "5 nodes in the system tables of the snapshot, 3 in data center " +
+                                         "Cassandra)" + option + "5 replicas and needs 3 in data center Cassandra, " +
+                                         "and 2 are up without this node; once DSE runs, a quorum of the 3 replicas " +
+                                         "with this node can miss those of a round it took part in: the round cannot " +
+                                         "be protected");
+
+        // one more in this data center: 4 of the 6 replicas, which the 4 of this data center make once DSE 5.1 runs
+        node.writeRows("system", "peers", List.of("peer"), List.of(),
+                       DseNodeFixture.row(InetAddress.getByName("127.0.0.12")).with("data_center", "Cassandra"));
+        PaxosRollbackReport.Read even = localSerialOfEverywhere(node);
+        assertThat(even.action).isEqualTo(PaxosRollbackReport.Action.AFTER_START);
+        assertThat(even.reason).isEqualTo(prefix + "6 nodes in the system tables of the snapshot, 4 in data center " +
+                                          "Cassandra)" + option + "6 replicas and needs 4 in data center Cassandra, " +
+                                          "and 3 are up without this node; DSE 5.1 needs 4 of the 4, so the read " +
+                                          "runs through this node once DSE runs, before another replica is rolled " +
+                                          "back");
+
+        // two more in dc2: 5 of the 8 replicas, and this data center has 4
+        node.writeRows("system", "peers", List.of("peer"), List.of(),
+                       DseNodeFixture.row(InetAddress.getByName("127.0.0.13")).with("data_center", "dc2"),
+                       DseNodeFixture.row(InetAddress.getByName("127.0.0.14")).with("data_center", "dc2"));
+        PaxosRollbackReport.Read manual = localSerialOfEverywhere(node);
+        assertThat(manual.action).isEqualTo(PaxosRollbackReport.Action.MANUAL);
+        assertThat(manual.reason).isEqualTo(prefix + "8 nodes in the system tables of the snapshot, 4 in data center " +
+                                            "Cassandra)" + option + "8 replicas and needs 5 in data center " +
+                                            "Cassandra, and 4 exist: no serial read can succeed");
+    }
+
+    /** Snapshots the system tables written, then runs at LOCAL_SERIAL for the keyspace everywhere. */
+    private PaxosRollbackReport.Read localSerialOfEverywhere(Dse51NodeFixture node) throws IOException
+    {
         snapshotKeyspace(node.data.resolve("system"), TAG);
         node.writeRows("system", "local", List.of("key"), List.of(),
                        DseNodeFixture.row("local").with("data_center", "Cassandra"));
-        Run localSerial = run(node, "--serial-consistency", "everywhere=LOCAL_SERIAL");
-        assertThat(localSerial.report.partitions.get(0).reads).singleElement().satisfies(r -> {
-            assertThat(r.action).isEqualTo(PaxosRollbackReport.Action.MANUAL);
-            assertThat(r.reason).isEqualTo("keyspace everywhere: EverywhereStrategy (5 nodes in the system tables of " +
-                                           "the snapshot, 3 in data center Cassandra); --serial-consistency " +
-                                           "everywhere=LOCAL_SERIAL: LOCAL_QUORUM counts all 5 replicas and needs 3 " +
-                                           "in data center Cassandra, and 2 are up without this node");
-        });
+        Run run = run(node, "--serial-consistency", "everywhere=LOCAL_SERIAL");
+        assertThat(run.report.partitions).singleElement();
+        assertThat(run.report.partitions.get(0).reads).singleElement();
+        return run.report.partitions.get(0).reads.get(0);
     }
 
     /**
@@ -676,7 +714,8 @@ public class Dse51PaxosRollbackTest
         assertThat(rf5.reason)
         .startsWith("keyspace five: SimpleStrategy, replication factor 5 (3 nodes in the system tables of the " +
                     "snapshot); ")
-        .endsWith("5 on 3 replicas: QUORUM needs 3, and 2 are up without this node");
+        .endsWith("5 on 3 replicas: QUORUM needs 3, and 2 are up without this node; with an odd number of replicas, a " +
+                  "read once DSE runs cannot protect a round");
         assertThat(new String(Files.readAllBytes(PaxosRollback.afterStartFile(cql)), StandardCharsets.UTF_8))
         .contains("CONSISTENCY SERIAL;\nSELECT \"id\" FROM \"two\".\"t\" WHERE \"id\" = 30 LIMIT 1;\n");
         assertThat(new String(Files.readAllBytes(cql), StandardCharsets.UTF_8))
