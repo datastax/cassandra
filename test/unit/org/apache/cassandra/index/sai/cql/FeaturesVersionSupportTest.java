@@ -21,6 +21,7 @@ import java.util.Collection;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
+import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -34,6 +35,7 @@ import org.apache.cassandra.index.sai.SSTableIndex;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.memory.MemtableIndex;
+import org.apache.cassandra.index.sai.memory.TrieMemoryIndex;
 import org.apache.cassandra.index.sai.memory.TrieMemtableIndex;
 import org.apache.cassandra.index.sai.plan.QueryController;
 import org.assertj.core.api.Assertions;
@@ -319,6 +321,27 @@ public class FeaturesVersionSupportTest extends VectorTester
         assertNumRowsSSTable(mapIndexName, DATASET.length - 2);
     }
 
+    @Test
+    public void testFlushWithMoreThanIntegerMaxValueTerms()
+    {
+        Assume.assumeTrue(version.onOrAfter(Version.ED));
+
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
+        String indexName = createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex' " +
+                                       "WITH OPTIONS = {'index_analyzer': 'standard'}");
+        for (int k = 0; k < 4; k++)
+            execute("INSERT INTO %s (k, v) VALUES (?, 'apple')", k);
+
+        // Use synthetic document lengths to flush 2^32 terms without indexing that much text.
+        var memtable = getCurrentColumnFamilyStore().getCurrentMemtable();
+        var index = (TrieMemtableIndex) getIndexContext(indexName).getLiveMemtables().get(memtable);
+        for (var rangeIndex : index.getRangeIndexes())
+            ((TrieMemoryIndex) rangeIndex).getDocLengths().replaceAll((key, length) -> 1 << 30);
+
+        flush();
+        assertNumRowsAndTotalTermsSSTable(indexName, 4, 1L << 32);
+    }
+
     private int calculateTotalTermsForRow(int row)
     {
         String body = (String) DATASET[row][DATASET_BODY_COLUMN];
@@ -352,8 +375,7 @@ public class FeaturesVersionSupportTest extends VectorTester
         assertNumRowsAndTotalTermsSSTable(indexName, expectedNumRows, -1);
     }
 
-    private void assertNumRowsAndTotalTermsSSTable(String indexName, int expectedNumRows, int expectedTotalTermsCount
-    )
+    private void assertNumRowsAndTotalTermsSSTable(String indexName, int expectedNumRows, long expectedTotalTermsCount)
     {
         long rowCount = 0;
         long termCount = 0;
