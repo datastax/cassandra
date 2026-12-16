@@ -132,8 +132,10 @@ public class BatchlogTest
      * {@link Mutation#serializer} writes the same bytes at 12 and at the current version, whatever the mutation holds.
      * The batchlog relies on it: in the storage compatibility modes HCD_1 and CASSANDRA_4 it stores a batch received at
      * the current version as it arrived, under the version 12 (see {@link BatchlogManager#store}), which is right only
-     * because both versions serialize a mutation to the same bytes. If this test fails, the two versions have diverged
-     * and such a batch has to be decoded and encoded again before it is stored.
+     * because both versions serialize a mutation to the same bytes. In DSE_5_1 it does the same, and only a LIVE
+     * complex deletion differs: at 12 it takes the form a 32-bit reader takes for LIVE, which both read as LIVE (see
+     * {@code SerializationHeader.writeDeletionTime}). If this test fails, the two versions have diverged and such a
+     * batch has to be decoded and encoded again before it is stored.
      */
     @Test
     public void testMutationBytesDoNotDependOnTheVersion() throws IOException
