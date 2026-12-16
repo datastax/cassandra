@@ -112,7 +112,8 @@ public class DseCompatibilityConfigToolTest
             .isEqualTo(DSE_6_TRIE_INDEX_FORMAT_VERSION);
             assertThat(DatabaseDescriptor.isUUIDSSTableIdentifiersEnabled()).isFalse();
             assertThat(DatabaseDescriptor.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v2);
-            // a tool runs with the storage mode NONE, but writes SAI indexes in the version of its configured mode
+            // a tool runs with the storage mode NONE: in a DSE 6 mode it writes DSE's SAI version, from its configured
+            // mode; otherwise it writes the default version, whatever its configured mode
             assertThat(DatabaseDescriptor.getStorageCompatibilityMode()).isEqualTo(StorageCompatibilityMode.NONE);
             assertThat(Version.current("ks")).isEqualTo(Version.AA);
             Config toolConfig = DatabaseDescriptor.getRawConfig();

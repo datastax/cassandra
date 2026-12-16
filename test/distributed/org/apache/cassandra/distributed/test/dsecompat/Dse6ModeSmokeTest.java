@@ -143,8 +143,9 @@ public class Dse6ModeSmokeTest extends TestBaseImpl
             assertThat(data).isNotEmpty();
             assertThat(data).allMatch(f -> f.matches("cc-[0-9a-z]{4}_[0-9a-z]{4}_[0-9a-z]{18}-bti-Data\\.db"),
                                       "trie version cc, uuid identifier: " + data);
-            // SAI components of the default version
-            String saiVersion = "-SAI+" + SAI_CURRENT_VERSION.getString() + "+";
+            // SAI components at ec in HCD_1, which HCD 1.2 reads, unless cassandra.sai.latest.version is set
+            String written = SAI_CURRENT_VERSION.isPresent() ? SAI_CURRENT_VERSION.getString() : "ec";
+            String saiVersion = "-SAI+" + written + "+";
             List<String> sai = dataFiles.stream().filter(f -> f.contains("-SAI")).collect(Collectors.toList());
             assertThat(sai).isNotEmpty();
             assertThat(sai).allMatch(f -> f.contains(saiVersion), "SAI version " + saiVersion + ": " + sai);

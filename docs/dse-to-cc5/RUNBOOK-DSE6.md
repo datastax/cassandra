@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.26)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.27)
 
-> **Version 2.26, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
+> **Version 2.27, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
 > to check it, and when to stop.
 >
 > **Upgrading from DSE 5.1?** This runbook covers the upgrade from DSE 6.8 and 6.9 only. The upgrade from DSE 5.1.51
@@ -641,7 +641,7 @@ end of the mode, or is rolled back (section 4).
 Do not add `-Dcassandra.sai.latest.version` or `-Dcassandra.sai.version.selector.class` to HCD 2.0's JVM options: the
 first is ignored in the DSE 6 mode and applies again after the switch to `UPGRADING`, the second would replace the
 version the mode selects. Check on each node, after the first flush of an SAI-indexed table (`nodetool flush <keyspace>
-<table>`): the new sstable's index files have DSE's name pattern above, not `SAI+ec+`.
+<table>`): the new sstable's index files have DSE's name pattern above, not `SAI+ec+` or `SAI+ga+`.
 
 ## <a id="s3"></a>3. Per node
 
