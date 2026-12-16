@@ -46,7 +46,12 @@ import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.ByteBufferAccessor;
 import org.apache.cassandra.db.marshal.CompositeType;
+import org.apache.cassandra.db.marshal.ListType;
+import org.apache.cassandra.db.marshal.MapType;
+import org.apache.cassandra.db.marshal.SetType;
+import org.apache.cassandra.db.marshal.TupleType;
 import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.db.marshal.UserType;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.DeserializationHelper;
@@ -61,6 +66,7 @@ import org.apache.cassandra.schema.CQLTypeParser;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.SchemaKeyspaceTables;
 import org.apache.cassandra.schema.Types;
+import org.apache.cassandra.serializers.CollectionSerializer;
 import org.apache.cassandra.tools.dsepreflight.PaxosRollbackReport.Action;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
@@ -229,8 +235,12 @@ final class PaxosRollback
         /** the factor LOCAL_QUORUM counts from: the schema's in this node's data center; null when {@link #local} is */
         @Nullable
         final Integer localFactor;
-        /** whether LOCAL_QUORUM counts the replicas of every data center, as for {@code EverywhereStrategy} */
-        final boolean localQuorumOfAll;
+        /**
+         * whether the keyspace uses DSE's {@code EverywhereStrategy}, whose LOCAL_QUORUM counts every replica of the
+         * keyspace on this software and on DSE 5.1, which treat it as any strategy but
+         * {@code NetworkTopologyStrategy}, and those of the data center on DSE 6
+         */
+        final boolean everywhere;
         /** why {@link #total} or {@link #local} is unknown */
         @Nullable
         final String unknown;
@@ -247,7 +257,7 @@ final class PaxosRollback
         }
 
         Replication(String description, @Nullable Integer total, @Nullable Integer local,
-                    @Nullable Integer totalFactor, @Nullable Integer localFactor, boolean localQuorumOfAll,
+                    @Nullable Integer totalFactor, @Nullable Integer localFactor, boolean everywhere,
                     @Nullable String unknown, boolean localOnly, boolean nodeLocal)
         {
             this.description = description;
@@ -255,7 +265,7 @@ final class PaxosRollback
             this.local = local;
             this.totalFactor = totalFactor;
             this.localFactor = localFactor;
-            this.localQuorumOfAll = localQuorumOfAll;
+            this.everywhere = everywhere;
             this.unknown = unknown;
             this.localOnly = localOnly;
             this.nodeLocal = nodeLocal;
@@ -1032,7 +1042,7 @@ final class PaxosRollback
         partition.table = table.name;
         if (table.problem != null)
         {
-            manual(partition, "the partition key of " + qualified(table) + " cannot be decoded: " + table.problem);
+            manual(partition, "the partition key of " + named(table) + " cannot be decoded: " + table.problem);
             return;
         }
         String where = where(table, partition);
@@ -1041,7 +1051,7 @@ final class PaxosRollback
         partition.where = where;
         List<String> keyColumns = new ArrayList<>();
         for (KeyColumn column : table.partitionKey)
-            keyColumns.add(ColumnIdentifier.maybeQuote(column.name));
+            keyColumns.add(ColumnIdentifier.quote(column.name));
         partition.select = "SELECT " + String.join(", ", keyColumns) + " FROM " + qualified(table) + " WHERE " +
                            where + " LIMIT 1;";
 
@@ -1094,7 +1104,7 @@ final class PaxosRollback
      * The read at one serial consistency: no protection at 1 replica (this node is the whole quorum), and none needed
      * there for commits only; none where QUORUM (LOCAL_QUORUM) of the schema's factor is above the replicas a read can
      * reach; a read after DSE starts at 2 (no quorum without this node); else the read, also when the replicas cannot
-     * be counted.
+     * be counted. {@code EverywhereStrategy} at LOCAL_SERIAL: {@link #readEverywhere}.
      *
      * @param commitsOnly whether the partition is listed only for commits the snapshot does not hold
      */
@@ -1113,25 +1123,71 @@ final class PaxosRollback
             return new PaxosRollbackReport.Read(consistency, commitsOnly ? Action.SKIPPED : Action.CANNOT_PROTECT,
                                                 prefix + what + " 1: this node is the whole quorum" +
                                                 (commitsOnly ? ", so no other replica holds a proposal" : ""));
+        if (!serial && replication.everywhere)
+            return readEverywhere(consistency, replication, prefix);
         // a replayed proposal is committed, and the data read, at QUORUM (LOCAL_QUORUM) of the schema's factor
         int factor = serial ? replication.totalFactor : replication.localFactor;
         int reachable = replicas == 2 ? replicas : replicas - 1;
         if (factor / 2 + 1 > reachable)
             return new PaxosRollbackReport.Read(consistency, Action.MANUAL,
-                                                prefix + (!serial && replication.localQuorumOfAll
-                                                          ? "LOCAL_QUORUM counts all " + factor + " replicas and " +
-                                                            "needs " + (factor / 2 + 1) + " in data center " +
-                                                            report.dataCenter
-                                                          : what + ' ' + factor + " on " + replicas + " replicas: " +
-                                                            (serial ? "QUORUM" : "LOCAL_QUORUM") + " needs " +
-                                                            (factor / 2 + 1)) +
+                                                prefix + what + ' ' + factor + " on " + replicas + " replicas: " +
+                                                (serial ? "QUORUM" : "LOCAL_QUORUM") + " needs " + (factor / 2 + 1) +
                                                 (replicas == 2 ? ", and 2 exist" : ", and " + reachable +
-                                                                                   " are up without this node"));
+                                                                                   " are up without this node") +
+                                                // a round prepares on a majority of the replicas that exist
+                                                (replicas % 2 == 1 && factor / 2 + 1 <= replicas
+                                                 ? "; with an odd number of replicas, a read once DSE runs cannot " +
+                                                   "protect a round"
+                                                 : ""));
         if (replicas == 2)
             return new PaxosRollbackReport.Read(consistency, Action.AFTER_START,
                                                 prefix + what + " 2: no quorum without this node, so the read runs " +
                                                 "through it once DSE runs, before another replica is rolled back");
         return new PaxosRollbackReport.Read(consistency, Action.READ, prefix + what + ' ' + replicas);
+    }
+
+    /**
+     * The read at LOCAL_SERIAL of {@code EverywhereStrategy}, of 2 replicas or more in this data center. A round
+     * prepares on a quorum of this data center's replicas; an upgraded node and DSE 5.1 also count every replica of
+     * the keyspace for LOCAL_QUORUM, DSE 6 those of the data center. {@code READ} where an upgraded node finds its
+     * quorum up in this data center without this node: before DSE starts, any node of this data center can run the
+     * read, and every quorum it prepares on meets the replicas of a round this node took part in. Else
+     * {@code AFTER_START}, through this node once DSE runs on it, where this data center has an even number of
+     * replicas, so that every quorum with this node meets the others of such a round, and the release it goes back to
+     * finds its LOCAL_QUORUM there. Else {@code MANUAL}: before DSE starts through a DSE 6 node of this data center,
+     * which needs less than an upgraded node, else not protected; on DSE 5.1, or where the quorum is above this data
+     * center's replicas, not protected.
+     */
+    private PaxosRollbackReport.Read readEverywhere(String consistency, Replication replication, String prefix)
+    {
+        int all = replication.total;
+        int local = replication.local;
+        int quorum = all / 2 + 1;
+        int prepare = local / 2 + 1;
+        String dataCenter = report.dataCenter;
+        String release = options.dse51 ? "DSE 5.1" : "DSE 6";
+        String counted = prefix + "an upgraded node's LOCAL_QUORUM counts all " + all + " replicas and needs " +
+                         quorum + " in data center " + dataCenter;
+        String up = ", and " + (local - 1) + (local == 2 ? " is" : " are") + " up without this node";
+        if (quorum <= local - 1)
+            return new PaxosRollbackReport.Read(consistency, Action.READ, counted + up);
+        int afterStart = options.dse51 ? quorum : prepare;
+        if (afterStart > local)
+            return new PaxosRollbackReport.Read(consistency, Action.MANUAL,
+                                                counted + ", and " + local + " exist: no serial read can succeed");
+        if (local % 2 == 0)
+            return new PaxosRollbackReport.Read(consistency, Action.AFTER_START,
+                                                counted + up + "; " + release + " needs " + afterStart + " of the " +
+                                                local + ", so the read runs through this node once DSE runs, " +
+                                                "before another replica is rolled back");
+        String odd = counted + up + "; once DSE runs, a quorum of the " + local + " replicas with this node can " +
+                     "miss those of a round it took part in";
+        if (options.dse51)
+            return new PaxosRollbackReport.Read(consistency, Action.MANUAL, odd + ": the round cannot be protected");
+        return new PaxosRollbackReport.Read(consistency, Action.MANUAL,
+                                            odd + ": run the read before DSE starts through a DSE 6 node of data " +
+                                            "center " + dataCenter + " (DSE 6 needs " + prepare + " of the " +
+                                            local + "); without one, the round cannot be protected");
     }
 
     private static String simpleName(String className)
@@ -1227,7 +1283,7 @@ final class PaxosRollback
                 }
                 case EVERYWHERE_STRATEGY:
                 {
-                    // DSE's strategy of a replica on every node; LOCAL_QUORUM counts them all
+                    // DSE's strategy of a replica on every node: LOCAL_SERIAL in readEverywhere()
                     String description = prefix + "EverywhereStrategy";
                     if (nodesByDataCenter == null || dataCenter == null)
                         return new Replication(description, null, null, null, null,
@@ -1239,7 +1295,7 @@ final class PaxosRollback
                     int local = nodesByDataCenter.getOrDefault(dataCenter, 0);
                     return new Replication(description + " (" + total + " nodes in " + nodesSource + ", " + local +
                                            " in data center " + dataCenter + ')',
-                                           total, local, total, total, true, null, local == total, false);
+                                           total, local, total, local, true, null, local == total, false);
                 }
                 case LOCAL_STRATEGY:
                     return new Replication(prefix + "LocalStrategy", null, null, null, null, null, true, true);
@@ -1285,7 +1341,7 @@ final class PaxosRollback
             if (components == null)
             {
                 manual(partition, "row_key 0x" + partition.rowKey + " is not a composite of the " + columns.size() +
-                                  " partition key columns of " + qualified(table));
+                                  " partition key columns of " + named(table));
                 return null;
             }
         }
@@ -1297,11 +1353,11 @@ final class PaxosRollback
             if (literal == null)
             {
                 manual(partition, "the value 0x" + ByteBufferUtil.bytesToHex(components[i]) + " of " + column.name +
-                                  " (" + column.type.asCQL3Type() + ") of " + qualified(table) + " has no CQL " +
+                                  " (" + column.type.asCQL3Type() + ") of " + named(table) + " has no CQL " +
                                   "literal");
                 return null;
             }
-            conditions.add(ColumnIdentifier.maybeQuote(column.name) + " = " + literal);
+            conditions.add(ColumnIdentifier.quote(column.name) + " = " + literal);
         }
         return String.join(" AND ", conditions);
     }
@@ -1325,7 +1381,7 @@ final class PaxosRollback
         }
         try
         {
-            String literal = cqlType.toCQLLiteral(value);
+            String literal = quotedLiteral(type, value);
             if (Terms.asBytes(keyspace, literal, type).equals(value))
                 return literal;
         }
@@ -1343,9 +1399,71 @@ final class PaxosRollback
         return null;
     }
 
+    /**
+     * The CQL literal of {@code value} with the field names of user types quoted, as {@link #qualified} quotes names:
+     * CQL3Type writes them unquoted unless this software reserves them.
+     */
+    private static String quotedLiteral(AbstractType<?> type, @Nullable ByteBuffer value)
+    {
+        if (value == null)
+            return "null";
+        if (!type.referencesUserTypes())
+            return type.asCQL3Type().toCQLLiteral(value);
+        if (type instanceof TupleType)
+        {
+            TupleType tuple = (TupleType) type;
+            UserType udt = type instanceof UserType ? (UserType) type : null;
+            ByteBuffer[] components = tuple.split(ByteBufferAccessor.instance, value);
+            StringBuilder literal = new StringBuilder(udt != null ? "{" : "(");
+            for (int i = 0; i < components.length; i++)
+            {
+                if (i > 0)
+                    literal.append(", ");
+                if (udt != null)
+                    literal.append(ColumnIdentifier.quote(udt.fieldNameAsString(i))).append(": ");
+                literal.append(quotedLiteral(tuple.type(i), components[i]));
+            }
+            return literal.append(udt != null ? '}' : ')').toString();
+        }
+        if (type instanceof ListType || type instanceof SetType || type instanceof MapType)
+        {
+            MapType<?, ?> map = type instanceof MapType ? (MapType<?, ?>) type : null;
+            AbstractType<?> elements = type instanceof ListType ? ((ListType<?>) type).getElementsType()
+                                     : type instanceof SetType ? ((SetType<?>) type).getElementsType()
+                                     : map.getKeysType();
+            int size = CollectionSerializer.readCollectionSize(value, ByteBufferAccessor.instance);
+            int offset = CollectionSerializer.sizeOfCollectionSize();
+            StringBuilder literal = new StringBuilder(type instanceof ListType ? "[" : "{");
+            for (int i = 0; i < size; i++)
+            {
+                if (i > 0)
+                    literal.append(", ");
+                ByteBuffer element = CollectionSerializer.readValue(value, ByteBufferAccessor.instance, offset);
+                offset += CollectionSerializer.sizeOfValue(element, ByteBufferAccessor.instance);
+                literal.append(quotedLiteral(elements, element));
+                if (map != null)
+                {
+                    ByteBuffer mapped = CollectionSerializer.readValue(value, ByteBufferAccessor.instance, offset);
+                    offset += CollectionSerializer.sizeOfValue(mapped, ByteBufferAccessor.instance);
+                    literal.append(": ").append(quotedLiteral(map.getValuesType(), mapped));
+                }
+            }
+            return literal.append(type instanceof ListType ? ']' : '}').toString();
+        }
+        // any other type, such as a vector (DSE has none): field names as CQL3Type writes them
+        return type.asCQL3Type().toCQLLiteral(value);
+    }
+
+    /** The table's name in the CQL run on DSE, quoted: DSE reserves words this software does not, such as default. */
     private static String qualified(Table table)
     {
-        return ColumnIdentifier.maybeQuote(table.keyspace) + '.' + ColumnIdentifier.maybeQuote(table.name);
+        return ColumnIdentifier.quote(table.keyspace) + '.' + ColumnIdentifier.quote(table.name);
+    }
+
+    /** The table's name in the messages of the report, as the names of its columns there: unquoted. */
+    private static String named(Table table)
+    {
+        return table.keyspace + '.' + table.name;
     }
 
     // ---- output ----

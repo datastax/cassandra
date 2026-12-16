@@ -32,6 +32,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
@@ -55,6 +56,8 @@ import org.apache.cassandra.db.marshal.CompositeType;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.ListType;
 import org.apache.cassandra.db.marshal.LongType;
+import org.apache.cassandra.db.marshal.MapType;
+import org.apache.cassandra.db.marshal.SetType;
 import org.apache.cassandra.db.marshal.TimeUUIDType;
 import org.apache.cassandra.db.marshal.TupleType;
 import org.apache.cassandra.db.marshal.UTF8Type;
@@ -619,8 +622,8 @@ public class PaxosRollbackTest
         PaxosRollbackReport.Partition two = run.partition(RF3, hex(intKey(2)));
         assertThat(two.keyspace).isEqualTo("rf3");
         assertThat(two.table).isEqualTo("px");
-        assertThat(two.where).isEqualTo("id = 2");
-        assertThat(two.select).isEqualTo("SELECT id FROM rf3.px WHERE id = 2 LIMIT 1;");
+        assertThat(two.where).isEqualTo("\"id\" = 2");
+        assertThat(two.select).isEqualTo("SELECT \"id\" FROM \"rf3\".\"px\" WHERE \"id\" = 2 LIMIT 1;");
         assertThat(only(two).consistency).isEqualTo("SERIAL");
         assertThat(only(two).action).isEqualTo(Action.READ);
         assertThat(only(two).reason).isEqualTo("keyspace rf3: SimpleStrategy, replication factor 3; every replica is in this node's data center, so SERIAL and " +
@@ -644,13 +647,13 @@ public class PaxosRollbackTest
         String serial = PaxosRollback.cql(run.report, PaxosRollback.SERIAL);
         assertThat(new String(Files.readAllBytes(cql), StandardCharsets.UTF_8)).isEqualTo(serial);
         assertThat(serial).endsWith("CONSISTENCY SERIAL;\n" +
-                                    "SELECT id FROM rf3.px WHERE id = 1 LIMIT 1;\n" +
-                                    "SELECT id FROM rf3.px WHERE id = 2 LIMIT 1;\n" +
-                                    "SELECT id FROM rf3.px WHERE id = 3 LIMIT 1;\n" +
-                                    "SELECT id FROM rf3.px WHERE id = 4 LIMIT 1;\n" +
-                                    "SELECT id FROM rf3.px WHERE id = 5 LIMIT 1;\n" +
-                                    "SELECT id FROM rf3.px WHERE id = 6 LIMIT 1;\n" +
-                                    "SELECT id FROM rf3.px WHERE id = 7 LIMIT 1;\n")
+                                    "SELECT \"id\" FROM \"rf3\".\"px\" WHERE \"id\" = 1 LIMIT 1;\n" +
+                                    "SELECT \"id\" FROM \"rf3\".\"px\" WHERE \"id\" = 2 LIMIT 1;\n" +
+                                    "SELECT \"id\" FROM \"rf3\".\"px\" WHERE \"id\" = 3 LIMIT 1;\n" +
+                                    "SELECT \"id\" FROM \"rf3\".\"px\" WHERE \"id\" = 4 LIMIT 1;\n" +
+                                    "SELECT \"id\" FROM \"rf3\".\"px\" WHERE \"id\" = 5 LIMIT 1;\n" +
+                                    "SELECT \"id\" FROM \"rf3\".\"px\" WHERE \"id\" = 6 LIMIT 1;\n" +
+                                    "SELECT \"id\" FROM \"rf3\".\"px\" WHERE \"id\" = 7 LIMIT 1;\n")
                           .contains("Run it through another node, with every other replica of these partitions up")
                           .contains("Do not start DSE before every read has succeeded.")
                           .doesNotContain("nodes files");
@@ -666,7 +669,7 @@ public class PaxosRollbackTest
                            .contains("Result: READS_LISTED (7 partitions listed; reads listed: 7 at SERIAL, 0 at LOCAL_SERIAL, 0 after DSE starts; 0 need no read, " +
                                      "0 cannot be protected, 0 need their serial consistency, 0 to handle by hand)")
                            .contains("  rf3.px\n    READ at SERIAL: keyspace rf3: SimpleStrategy, replication factor 3; ")
-                           .contains("    id = 3: READ at SERIAL\n")
+                           .contains("    \"id\" = 3: READ at SERIAL\n")
                            .contains("open in data directory, " + new File(run.report.sstables.get(0).path).name() +
                                      ", written by HCD 2.0 (version " + version + "): empty proposal " + p2 + ", no commit")
                            .contains("commit in data directory, " + new File(run.report.sstables.get(0).path).name() + ", written by HCD 2.0 (version " +
@@ -752,7 +755,7 @@ public class PaxosRollbackTest
         List<Integer> ids = new ArrayList<>(List.of(10, 11, 20, 21, 22));
         for (int id = 100; id < 110; id++)
             ids.add(id);
-        assertThat(run.partitions(RF3)).extracting(p -> p.where).containsExactlyElementsOf(ids.stream().map(id -> "id = " + id).collect(Collectors.toList()));
+        assertThat(run.partitions(RF3)).extracting(p -> p.where).containsExactlyElementsOf(ids.stream().map(id -> "\"id\" = " + id).collect(Collectors.toList()));
         for (int id : ids)
         {
             PaxosRollbackReport.Partition partition = run.partition(RF3, hex(intKey(id)));
@@ -778,7 +781,7 @@ public class PaxosRollbackTest
                                              .filter(r -> r.source.startsWith("snapshot")).findFirst().get();
         assertThat(ten.proposalBallot).isEqualTo("d7191240-bf41-11f1-b58b-b5a15fd1fbe1");
         assertThat(ten.mostRecentCommitAt).isEqualTo("d1c368e0-bf41-11f1-9af8-aaf816ecb511");
-        assertThat(PaxosRollback.cql(run.report, PaxosRollback.SERIAL)).contains("SELECT id FROM rf3.px WHERE id = 22 LIMIT 1;\n")
+        assertThat(PaxosRollback.cql(run.report, PaxosRollback.SERIAL)).contains("SELECT \"id\" FROM \"rf3\".\"px\" WHERE \"id\" = 22 LIMIT 1;\n")
                                                                        .doesNotContain("id = 12 ");
     }
 
@@ -832,7 +835,7 @@ public class PaxosRollbackTest
         for (PaxosRollbackReport.Partition partition : dseOpen)
         {
             assertThat(partition.keyspace).isEqualTo("bbtest");
-            assertThat(partition.where).isEqualTo("id = " + ByteBufferUtil.hexToBytes(partition.rowKey).getInt());
+            assertThat(partition.where).isEqualTo("\"id\" = " + ByteBufferUtil.hexToBytes(partition.rowKey).getInt());
             assertThat(only(partition).action).isEqualTo(Action.READ);
             assertThat(partition.rowsListed).hasSize(1);
             PaxosRollbackReport.ListedRow open = partition.rowsListed.get(0);
@@ -927,7 +930,7 @@ public class PaxosRollbackTest
         {
             PaxosRollbackReport.Partition open = run.partition(cfId, hex(intKey(id)));
             assertThat(open.keyspace).isEqualTo(DSE_6_9_26_KEYSPACE);
-            assertThat(open.where).isEqualTo("id = " + id);
+            assertThat(open.where).isEqualTo("\"id\" = " + id);
             assertThat(open.notes).isEmpty();
             assertThat(only(open).consistency).isEqualTo(PaxosRollback.SERIAL);
             assertThat(only(open).action).isEqualTo(Action.READ);
@@ -1033,7 +1036,7 @@ public class PaxosRollbackTest
                              commit(paxos, intKey(7), RF1, c2, update(7, 1, HCD_VERSION), HCD_VERSION)));
 
         Run run = assertExit(run(node), DsePreflight.EXIT_READY);
-        assertThat(run.report.partitions).extracting(p -> p.keyspace + ' ' + p.where).containsExactly("rf1 id = 7", "rf3 id = 2", "rf3 id = 4", "rf5 id = 6");
+        assertThat(run.report.partitions).extracting(p -> p.keyspace + ' ' + p.where).containsExactly("rf1 \"id\" = 7", "rf3 \"id\" = 2", "rf3 \"id\" = 4", "rf5 \"id\" = 6");
         PaxosRollbackReport.Read single = only(run.partition(RF1, hex(intKey(7))));
         assertThat(single.action).isEqualTo(Action.SKIPPED);
         assertThat(single.reason).endsWith("total replication factor 1: this node is the whole quorum, so no other replica holds a proposal");
@@ -1058,12 +1061,12 @@ public class PaxosRollbackTest
                                        .containsExactly("data directory 6 4", "snapshot " + TAG + " 4 0");
         assertThat(run.out).startsWith("DSE 6 rollback: open Paxos rounds of this node and the commits the restore drops (")
                            .contains(run.report.sstables.get(0).path + " (" + run.report.sstables.get(0).format + ", 6 rows, 4 listed)\n");
-        assertThat(run.out).contains("    id = 2: READ at SERIAL\n      commit in data directory, " + new File(run.report.sstables.get(0).path).name() +
+        assertThat(run.out).contains("    \"id\" = 2: READ at SERIAL\n      commit in data directory, " + new File(run.report.sstables.get(0).path).name() +
                                      ", written by HCD 2.0 (version " + HCD_VERSION + "): " + c2 + ", which the snapshot does not hold\n");
         assertThat(PaxosRollback.cql(run.report, PaxosRollback.SERIAL)).endsWith("CONSISTENCY SERIAL;\n" +
-                                                                                 "SELECT id FROM rf3.px WHERE id = 2 LIMIT 1;\n" +
-                                                                                 "SELECT id FROM rf3.px WHERE id = 4 LIMIT 1;\n" +
-                                                                                 "SELECT id FROM rf5.t WHERE id = 6 LIMIT 1;\n");
+                                                                                 "SELECT \"id\" FROM \"rf3\".\"px\" WHERE \"id\" = 2 LIMIT 1;\n" +
+                                                                                 "SELECT \"id\" FROM \"rf3\".\"px\" WHERE \"id\" = 4 LIMIT 1;\n" +
+                                                                                 "SELECT \"id\" FROM \"rf5\".\"t\" WHERE \"id\" = 6 LIMIT 1;\n");
 
         // one node: no read is needed for any of the commits
         node.editPeers(List::clear);
@@ -1103,7 +1106,7 @@ public class PaxosRollbackTest
         Path json = temporaryFolder.getRoot().toPath().resolve("ballots.json");
         Run run = assertExit(run(node, json), DsePreflight.EXIT_BLOCKED);
         assertThat(run.report.partitions).extracting(p -> p.keyspace + ' ' + p.where)
-                                         .containsExactly("rf1 id = 3", "rf3 id = 1", "rf3 id = 2");
+                                         .containsExactly("rf1 \"id\" = 3", "rf3 \"id\" = 1", "rf3 \"id\" = 2");
         // the rows listed are not all open rounds: the key says so, and the format version tells the change
         assertThat(new String(Files.readAllBytes(json), StandardCharsets.UTF_8)).contains("\"rows_listed\"")
                                                                                 .doesNotContain("open_rows");
@@ -1124,7 +1127,7 @@ public class PaxosRollbackTest
         assertThat(unreadableRun.report.problems).anyMatch(p -> p.startsWith("cannot read " +
                                                                               snapshot.baseFile()));
         assertThat(unreadableRun.report.partitions).extracting(p -> p.keyspace + ' ' + p.where)
-                                                   .containsExactly("rf3 id = 1");
+                                                   .containsExactly("rf3 \"id\" = 1");
     }
 
     /**
@@ -1253,12 +1256,12 @@ public class PaxosRollbackTest
 
         Run run = assertExit(run(node), DsePreflight.EXIT_BLOCKED);
         assertThat(run.report.result).isEqualTo(PaxosRollbackReport.NEEDS_ATTENTION);
-        assertThat(run.partition(COMPOSITE, hex(composite)).select).isEqualTo("SELECT a, b FROM rf3.composite WHERE a = 'it''s' AND b = 7 LIMIT 1;");
-        assertThat(run.partition(TUPLE, hex(tuple)).where).isEqualTo("k = (1, 'one')");
-        assertThat(run.partition(LIST, hex(list)).where).isEqualTo("k = [1, 2]");
-        assertThat(run.partition(UDT, hex(udt)).where).isEqualTo("u = {street: 'Main St', zip: 5} AND n = 9");
+        assertThat(run.partition(COMPOSITE, hex(composite)).select).isEqualTo("SELECT \"a\", \"b\" FROM \"rf3\".\"composite\" WHERE \"a\" = 'it''s' AND \"b\" = 7 LIMIT 1;");
+        assertThat(run.partition(TUPLE, hex(tuple)).where).isEqualTo("\"k\" = (1, 'one')");
+        assertThat(run.partition(LIST, hex(list)).where).isEqualTo("\"k\" = [1, 2]");
+        assertThat(run.partition(UDT, hex(udt)).where).isEqualTo("\"u\" = {\"street\": 'Main St', \"zip\": 5} AND \"n\" = 9");
         PaxosRollbackReport.Partition blob = run.partition(VARINT, hex(varint));
-        assertThat(blob.where).isEqualTo("k = blobAsVarint(0x0001)");
+        assertThat(blob.where).isEqualTo("\"k\" = blobAsVarint(0x0001)");
         assertThat(blob.notes).containsExactly("the value of k (varint) is written as a blob");
         assertThat(only(blob).action).isEqualTo(Action.READ);
 
@@ -1278,10 +1281,53 @@ public class PaxosRollbackTest
         assertThat(only(unknown).action).isEqualTo(Action.MANUAL);
         assertThat(only(unknown).reason).startsWith("table " + unknownTable + " is in no schema read (data directories, snapshot " + TAG + ")");
 
-        assertThat(PaxosRollback.cql(run.report, PaxosRollback.SERIAL)).contains("SELECT k FROM rf3.varint_key WHERE k = blobAsVarint(0x0001) LIMIT 1;")
-                                                                       .contains("SELECT u, n FROM rf3.udt_key WHERE u = {street: 'Main St', zip: 5} AND n = 9 LIMIT 1;")
+        assertThat(PaxosRollback.cql(run.report, PaxosRollback.SERIAL)).contains("SELECT \"k\" FROM \"rf3\".\"varint_key\" WHERE \"k\" = blobAsVarint(0x0001) LIMIT 1;")
+                                                                       .contains("SELECT \"u\", \"n\" FROM \"rf3\".\"udt_key\" WHERE \"u\" = {\"street\": 'Main St', \"zip\": 5} AND \"n\" = 9 LIMIT 1;")
                                                                        .doesNotContain("0x00000009")
                                                                        .doesNotContain("text_key");
+    }
+
+    /**
+     * Words DSE 5.1, 6.8 and 6.9 reserve and this software does not (default, replace, mbean, for, restrict) are
+     * quoted in the CQL run on DSE, field names of user types included: every name is quoted, in the user types of
+     * maps, tuples, sets and lists, with a null field, and a mixed-case name with a double quote.
+     */
+    @Test
+    public void quotesTheNamesDseReserves() throws IOException
+    {
+        DseNodeFixture node = nodeWithEmptyPaxosSnapshot();
+        UUID reserved = UUID.fromString("13131313-bf41-11f1-9b7d-b57cc343566d");
+        addKeyspace(node, "replace", simple(3));
+        node.writeRows("system_schema", "types", KEYSPACES_KEY, TYPES_KEY,
+                       row("replace", "place").with("field_names", List.of("for", "zip"))
+                                               .with("field_types", List.of("text", "int")));
+        addTable(node, "replace", "mbean", reserved,
+                 List.of(column("default", "int"), column("restrict", "frozen<map<int, frozen<place>>>"),
+                         column("Mixed\"Name", "frozen<tuple<int, frozen<place>>>"),
+                         column("s", "frozen<set<frozen<place>>>"), column("l", "frozen<list<frozen<place>>>")));
+        snapshotSchema(node);
+        ByteBuffer place = TupleType.buildValue(UTF8Type.instance.decompose("a"), Int32Type.instance.decompose(5));
+        ByteBuffer noZip = TupleType.buildValue(UTF8Type.instance.decompose("b"), (ByteBuffer) null);
+        ByteBuffer map = MapType.getInstance(Int32Type.instance, BytesType.instance, false).decompose(Map.of(1, place));
+        ByteBuffer tuple = TupleType.buildValue(Int32Type.instance.decompose(3), noZip);
+        ByteBuffer set = SetType.getInstance(BytesType.instance, false).decompose(Set.of(place));
+        ByteBuffer list = ListType.getInstance(BytesType.instance, false).decompose(List.of(noZip, place));
+        ByteBuffer key = CompositeType.build(ByteBufferAccessor.instance, Int32Type.instance.decompose(7), map, tuple,
+                                             set, list);
+        writeSSTable(paxosDirectory(node), paxosMetadata(true), BtiFormat.getInstance(),
+                     List.of(emptyProposal(paxosMetadata(true), reserved, key)));
+
+        Run run = run(node);
+        PaxosRollbackReport.Partition partition = run.partition(reserved, hex(key));
+        assertThat(partition.select).as(run.out)
+                                    .isEqualTo("SELECT \"default\", \"restrict\", \"Mixed\"\"Name\", \"s\", \"l\" " +
+                                               "FROM \"replace\".\"mbean\" WHERE \"default\" = 7 " +
+                                               "AND \"restrict\" = {1: {\"for\": 'a', \"zip\": 5}} " +
+                                               "AND \"Mixed\"\"Name\" = (3, {\"for\": 'b', \"zip\": null}) " +
+                                               "AND \"s\" = {{\"for\": 'a', \"zip\": 5}} " +
+                                               "AND \"l\" = [{\"for\": 'b', \"zip\": null}, {\"for\": 'a', \"zip\": 5}] " +
+                                               "LIMIT 1;");
+        assertThat(only(partition).action).isEqualTo(Action.READ);
     }
 
     // ---- the replication rules ----
@@ -1318,23 +1364,96 @@ public class PaxosRollbackTest
                            .contains("WARNING: some open rounds cannot be protected")
                            .contains("reads listed: 3 at SERIAL, 0 at LOCAL_SERIAL, 1 after DSE starts; 1 need no read, 1 cannot be protected, 0 need " +
                                      "their serial consistency, 0 to handle by hand");
-        assertThat(PaxosRollback.cql(run.report, PaxosRollback.SERIAL)).contains("SELECT id FROM rf3.px WHERE id = 1 LIMIT 1;")
-                                                                       .contains("SELECT id FROM everywhere.t WHERE id = 1 LIMIT 1;")
-                                                                       .doesNotContain("rf2.t").doesNotContain("rf1.t").doesNotContain("local_ks");
-        assertThat(PaxosRollback.cqlAfterStart(run.report)).endsWith("CONSISTENCY SERIAL;\nSELECT id FROM rf2.t WHERE id = 1 LIMIT 1;\n");
+        assertThat(PaxosRollback.cql(run.report, PaxosRollback.SERIAL)).contains("SELECT \"id\" FROM \"rf3\".\"px\" WHERE \"id\" = 1 LIMIT 1;")
+                                                                       .contains("SELECT \"id\" FROM \"everywhere\".\"t\" WHERE \"id\" = 1 LIMIT 1;")
+                                                                       .doesNotContain("\"rf2\".\"t\"").doesNotContain("\"rf1\".\"t\"").doesNotContain("local_ks");
+        assertThat(PaxosRollback.cqlAfterStart(run.report)).endsWith("CONSISTENCY SERIAL;\nSELECT \"id\" FROM \"rf2\".\"t\" WHERE \"id\" = 1 LIMIT 1;\n");
 
-        // three nodes in dc1 and two in dc2: LOCAL_QUORUM of EverywhereStrategy is 3 of all 5 replicas, and two dc1 replicas are up without this node
+        Run serial = assertExit(run(node, "--serial-consistency", "everywhere=SERIAL"), DsePreflight.EXIT_BLOCKED);
+        assertThat(serial.reads(EVERYWHERE, intKey(1))).containsExactly("SERIAL READ");
+    }
+
+    /**
+     * LOCAL_SERIAL of EverywhereStrategy. Before DSE starts the read runs through another node of this data center, an
+     * upgraded one when no DSE node is left there, which counts every replica of the keyspace for LOCAL_QUORUM: it is
+     * listed where a quorum of them is up in this data center without this node, whether that node runs DSE or this
+     * software. Otherwise it runs through this node once DSE 6 runs on it, which is safe only with an even number of
+     * replicas in the data center; with an odd number it is to run by hand through a DSE 6 node of the data center.
+     */
+    @Test
+    public void readsLocalSerialOfEverywhereStrategyAtTheQuorumOfEveryReplicaBeforeDseStarts() throws IOException
+    {
+        DseNodeFixture node = nodeWithEmptyPaxosSnapshot();
+        writeSSTable(paxosDirectory(node), paxosMetadata(true), BtiFormat.getInstance(),
+                     List.of(emptyProposal(paxosMetadata(true), EVERYWHERE, intKey(1))));
+        String prefix = "keyspace everywhere: EverywhereStrategy (";
+        String option = "; --serial-consistency everywhere=LOCAL_SERIAL: an upgraded node's LOCAL_QUORUM counts all ";
+        String select = "SELECT \"id\" FROM \"everywhere\".\"t\" WHERE \"id\" = 1 LIMIT 1;";
+        String afterStart = ", so the read runs through this node once DSE runs, before another replica is rolled back";
+
+        // one data center of three nodes
+        Run oneDataCenter = assertExit(localSerialRun(node), DsePreflight.EXIT_READY);
+        PaxosRollbackReport.Read read = only(oneDataCenter.partition(EVERYWHERE, hex(intKey(1))));
+        assertThat(read.action).isEqualTo(Action.READ);
+        assertThat(read.reason).isEqualTo(prefix + "3 nodes in the nodes files, 3 in data center dc1)" + option +
+                                          "3 replicas and needs 2 in data center dc1, and 2 are up without this node");
+        assertThat(PaxosRollback.cql(oneDataCenter.report, PaxosRollback.LOCAL_SERIAL)).contains(select);
+
+        // three nodes in dc1 and two in dc2: an upgraded node needs 3 of the 5 in dc1, where 2 are up without this
+        // node; through this node once DSE runs, a quorum of 2 of the 3 can miss the other replica of a round
         for (int lastOctet : new int[]{ 198, 199 })
             addPeer(node, lastOctet);
         node.editPeers(peers -> peers.subList(2, 4).forEach(peer -> peer.put("data_center", "dc2")));
-        Run localSerial = assertExit(run(node, "--serial-consistency", "everywhere=LOCAL_SERIAL"), DsePreflight.EXIT_BLOCKED);
-        PaxosRollbackReport.Read twoDataCenters = only(localSerial.partition(EVERYWHERE, hex(intKey(1))));
-        assertThat(twoDataCenters.action).isEqualTo(Action.MANUAL);
-        assertThat(twoDataCenters.reason).isEqualTo("keyspace everywhere: EverywhereStrategy (5 nodes in the nodes files, 3 in data center dc1); " +
-                                                    "--serial-consistency everywhere=LOCAL_SERIAL: LOCAL_QUORUM counts all 5 replicas and needs 3 in data " +
-                                                    "center dc1, and 2 are up without this node");
-        Run serial = assertExit(run(node, "--serial-consistency", "everywhere=SERIAL"), DsePreflight.EXIT_BLOCKED);
-        assertThat(serial.reads(EVERYWHERE, intKey(1))).containsExactly("SERIAL READ");
+        Run odd = assertExit(localSerialRun(node), DsePreflight.EXIT_BLOCKED);
+        PaxosRollbackReport.Read manual = only(odd.partition(EVERYWHERE, hex(intKey(1))));
+        assertThat(manual.action).isEqualTo(Action.MANUAL);
+        assertThat(manual.reason).isEqualTo(prefix + "5 nodes in the nodes files, 3 in data center dc1)" + option +
+                                            "5 replicas and needs 3 in data center dc1, and 2 are up without this " +
+                                            "node; once DSE runs, a quorum of the 3 replicas with this node can miss " +
+                                            "those of a round it took part in: run the read before DSE starts " +
+                                            "through a DSE 6 node of data center dc1 (DSE 6 needs 2 of the 3); " +
+                                            "without one, the round cannot be protected");
+        assertThat(PaxosRollback.cql(odd.report, PaxosRollback.LOCAL_SERIAL)).doesNotContain(select);
+        assertThat(PaxosRollback.cqlAfterStart(odd.report)).doesNotContain(select);
+
+        // four nodes in dc1 and two in dc2: an upgraded node needs 4 of the 6 in dc1, where 3 are up without this
+        // node; through this node once DSE runs, a quorum of 3 of the 4 meets the others of any round
+        addPeer(node, 200);
+        Run even = assertExit(localSerialRun(node), DsePreflight.EXIT_READY);
+        PaxosRollbackReport.Read four = only(even.partition(EVERYWHERE, hex(intKey(1))));
+        assertThat(four.action).isEqualTo(Action.AFTER_START);
+        assertThat(four.reason).isEqualTo(prefix + "6 nodes in the nodes files, 4 in data center dc1)" + option +
+                                          "6 replicas and needs 4 in data center dc1, and 3 are up without this " +
+                                          "node; DSE 6 needs 3 of the 4" + afterStart);
+        assertThat(PaxosRollback.cqlAfterStart(even.report)).endsWith("CONSISTENCY LOCAL_SERIAL;\n" + select + '\n');
+        assertThat(PaxosRollback.cql(even.report, PaxosRollback.LOCAL_SERIAL)).doesNotContain(select);
+
+        // five nodes in dc1 and two in dc2: 4 of the 7 replicas are up in dc1 without this node
+        addPeer(node, 201);
+        Run five = assertExit(localSerialRun(node), DsePreflight.EXIT_READY);
+        PaxosRollbackReport.Read reachable = only(five.partition(EVERYWHERE, hex(intKey(1))));
+        assertThat(PaxosRollback.cql(five.report, PaxosRollback.LOCAL_SERIAL)).contains(select);
+        assertThat(PaxosRollback.cqlAfterStart(five.report)).doesNotContain(select);
+        assertThat(reachable.action).isEqualTo(Action.READ);
+        assertThat(reachable.reason).isEqualTo(prefix + "7 nodes in the nodes files, 5 in data center dc1)" + option +
+                                               "7 replicas and needs 4 in data center dc1, and 4 are up without this " +
+                                               "node");
+
+        // two nodes in dc1 and five in dc2: DSE 6 needs both replicas of dc1
+        node.editPeers(peers -> List.of(1, 4, 5).forEach(i -> peers.get(i).put("data_center", "dc2")));
+        Run twoInDc1 = assertExit(localSerialRun(node), DsePreflight.EXIT_READY);
+        PaxosRollbackReport.Read two = only(twoInDc1.partition(EVERYWHERE, hex(intKey(1))));
+        assertThat(PaxosRollback.cqlAfterStart(twoInDc1.report)).endsWith("CONSISTENCY LOCAL_SERIAL;\n" + select + '\n');
+        assertThat(PaxosRollback.cql(twoInDc1.report, PaxosRollback.LOCAL_SERIAL)).doesNotContain(select);
+        assertThat(two.action).isEqualTo(Action.AFTER_START);
+        assertThat(two.reason).isEqualTo(prefix + "7 nodes in the nodes files, 2 in data center dc1)" + option +
+                                         "7 replicas and needs 4 in data center dc1, and 1 is up without this node; " +
+                                         "DSE 6 needs 2 of the 2" + afterStart);
+    }
+
+    private Run localSerialRun(DseNodeFixture node) throws IOException
+    {
+        return run(node, "--serial-consistency", "everywhere=LOCAL_SERIAL");
     }
 
     @Test
@@ -1362,8 +1481,8 @@ public class PaxosRollbackTest
         assertThat(five.action).isEqualTo(Action.MANUAL);
         assertThat(five.reason).isEqualTo("keyspace rf5: SimpleStrategy, replication factor 5 (3 nodes in the nodes files); every replica is in this node's " +
                                           "data center, so SERIAL and LOCAL_SERIAL are the same quorum: total replication factor 5 on 3 replicas: QUORUM needs 3, " +
-                                          "and 2 are up without this node");
-        assertThat(PaxosRollback.cql(three.report, PaxosRollback.SERIAL)).doesNotContain("rf4.t").doesNotContain("rf5.t");
+                                          "and 2 are up without this node; with an odd number of replicas, a read once DSE runs cannot protect a round");
+        assertThat(PaxosRollback.cql(three.report, PaxosRollback.SERIAL)).doesNotContain("\"rf4\".\"t\"").doesNotContain("\"rf5\".\"t\"");
 
         // a data center without nodes still has replicas in the schema: QUORUM counts them, LOCAL_QUORUM does not
         assertThat(three.reads(MULTI, intKey(1))).containsExactly("null CHOOSE");
@@ -1379,7 +1498,7 @@ public class PaxosRollbackTest
         node.editPeers(peers -> peers.remove(0));
         Run two = assertExit(run(node), DsePreflight.EXIT_BLOCKED);
         assertThat(only(two.partition(rf4, hex(intKey(1)))).reason).endsWith("total replication factor 4 on 2 replicas: QUORUM needs 3, and 2 exist");
-        assertThat(PaxosRollback.cqlAfterStart(two.report)).doesNotContain("rf4.t").doesNotContain("rf5.t");
+        assertThat(PaxosRollback.cqlAfterStart(two.report)).doesNotContain("\"rf4\".\"t\"").doesNotContain("\"rf5\".\"t\"");
         PaxosRollbackReport.Read simple = only(two.partition(RF3, hex(intKey(1))));
         assertThat(simple.action).isEqualTo(Action.AFTER_START);
         assertThat(simple.reason).startsWith("keyspace rf3: SimpleStrategy, replication factor 3 (2 nodes in the nodes files); every replica is in this " +
@@ -1422,7 +1541,7 @@ public class PaxosRollbackTest
         assertThat(only(run.partition(UNKNOWN_CLASS, hex(intKey(1)))).reason).contains("(the replication class com.example.ShardedStrategy is unknown)");
         assertThat(PaxosRollback.cql(run.report, PaxosRollback.SERIAL)).startsWith("-- INCOMPLETE: 4 partitions need a decision. " +
                                                                                     "See the report before running this file.\n")
-                                                                        .endsWith("CONSISTENCY SERIAL;\nSELECT id FROM dc1_only.t WHERE id = 1 LIMIT 1;\n");
+                                                                        .endsWith("CONSISTENCY SERIAL;\nSELECT \"id\" FROM \"dc1_only\".\"t\" WHERE \"id\" = 1 LIMIT 1;\n");
         assertThat(PaxosRollback.cql(run.report, PaxosRollback.LOCAL_SERIAL)).startsWith("-- INCOMPLETE: 4 partitions need a decision. See " +
                                                                                          "the report before running this file.\n")
                                                                              .endsWith("-- No read is needed at LOCAL_SERIAL.\n");
@@ -1442,13 +1561,13 @@ public class PaxosRollbackTest
         assertThat(only(known.partition(UNKNOWN_CLASS, hex(intKey(1)))).reason).endsWith(": the replication class com.example.ShardedStrategy is unknown");
         assertThat(new String(Files.readAllBytes(cql), StandardCharsets.UTF_8)).doesNotContain("INCOMPLETE")
                                                                                .endsWith("CONSISTENCY SERIAL;\n" +
-                                                                                         "SELECT id FROM dc1_only.t WHERE id = 1 LIMIT 1;\n" +
-                                                                                         "SELECT id FROM multi_local1.t WHERE id = 1 LIMIT 1;\n" +
-                                                                                         "SELECT id FROM simple_multi.t WHERE id = 1 LIMIT 1;\n" +
-                                                                                         "SELECT id FROM unknown_class.t WHERE id = 1 LIMIT 1;\n");
+                                                                                         "SELECT \"id\" FROM \"dc1_only\".\"t\" WHERE \"id\" = 1 LIMIT 1;\n" +
+                                                                                         "SELECT \"id\" FROM \"multi_local1\".\"t\" WHERE \"id\" = 1 LIMIT 1;\n" +
+                                                                                         "SELECT \"id\" FROM \"simple_multi\".\"t\" WHERE \"id\" = 1 LIMIT 1;\n" +
+                                                                                         "SELECT \"id\" FROM \"unknown_class\".\"t\" WHERE \"id\" = 1 LIMIT 1;\n");
         assertThat(new String(Files.readAllBytes(cql.resolveSibling("multi-local-serial.cql")), StandardCharsets.UTF_8))
             .contains("Run it through another node of data center dc1, with every other replica of these partitions in that data center up")
-            .endsWith("CONSISTENCY LOCAL_SERIAL;\nSELECT id FROM multi.t WHERE id = 1 LIMIT 1;\n");
+            .endsWith("CONSISTENCY LOCAL_SERIAL;\nSELECT \"id\" FROM \"multi\".\"t\" WHERE \"id\" = 1 LIMIT 1;\n");
 
         // at LOCAL_SERIAL, a local replication factor of 1 cannot be protected
         Run local = assertExit(run(node, "--serial-consistency", "*=LOCAL_SERIAL"), DsePreflight.EXIT_BLOCKED);
@@ -1620,7 +1739,7 @@ public class PaxosRollbackTest
         assertThat(run.report.problems).isEmpty();
         assertThat(run.report.sstables).hasSize(1);
         assertThat(run.report.sstables.get(0).source).isEqualTo("data directory");
-        assertThat(run.partition(RF3, hex(intKey(4))).where).isEqualTo("id = 4");
+        assertThat(run.partition(RF3, hex(intKey(4))).where).isEqualTo("\"id\" = 4");
     }
 
     /**
@@ -1856,7 +1975,7 @@ public class PaxosRollbackTest
         writeSSTable(paxosSnapshot(node), paxos, BtiFormat.getInstance(), updates);
 
         Run run = assertExit(run(node), DsePreflight.EXIT_READY);
-        assertThat(run.report.partitions).extracting(p -> p.where).containsExactly("id = 1", "id = 5");
+        assertThat(run.report.partitions).extracting(p -> p.where).containsExactly("\"id\" = 1", "\"id\" = 5");
         PaxosRollbackReport.ListedRow expiring = run.partition(RF3, hex(intKey(1))).rowsListed.get(0);
         assertThat(expiring.note).startsWith("the later commit expires at ").endsWith(", before the proposal");
         assertThat(expiring.writtenBy).isEqualTo("HCD 2.0");
@@ -1939,15 +2058,15 @@ public class PaxosRollbackTest
                         .contains("-- Run it through this node once DSE runs on it")
                         .contains("another replica of these keyspaces is rolled back")
                         .endsWith("CONSISTENCY SERIAL;\n" +
-                                  "SELECT id FROM rf2.t WHERE id = 1 LIMIT 1;\n" +
-                                  "SELECT id FROM rf2.t WHERE id = 2 LIMIT 1;\n" +
+                                  "SELECT \"id\" FROM \"rf2\".\"t\" WHERE \"id\" = 1 LIMIT 1;\n" +
+                                  "SELECT \"id\" FROM \"rf2\".\"t\" WHERE \"id\" = 2 LIMIT 1;\n" +
                                   "CONSISTENCY LOCAL_SERIAL;\n" +
-                                  "SELECT id FROM local2.t WHERE id = 3 LIMIT 1;\n");
+                                  "SELECT \"id\" FROM \"local2\".\"t\" WHERE \"id\" = 3 LIMIT 1;\n");
         assertThat(run.report.cqlAfterStartFile).isEqualTo(afterStart.toAbsolutePath().toString());
         // the reads before DSE starts leave them out
         assertThat(new String(Files.readAllBytes(cql), StandardCharsets.UTF_8)).endsWith("-- No read is needed at SERIAL.\n");
         assertThat(new String(Files.readAllBytes(cql.resolveSibling("reads-local-serial.cql")), StandardCharsets.UTF_8))
-            .endsWith("CONSISTENCY LOCAL_SERIAL;\nSELECT id FROM multi.t WHERE id = 4 LIMIT 1;\n");
+            .endsWith("CONSISTENCY LOCAL_SERIAL;\nSELECT \"id\" FROM \"multi\".\"t\" WHERE \"id\" = 4 LIMIT 1;\n");
         assertThat(run.out).contains("reads listed: 0 at SERIAL, 1 at LOCAL_SERIAL, 3 after DSE starts; 0 need no read")
                            .contains("cqlsh input written to " + afterStart.toAbsolutePath() + " (3 reads, through " +
                                      "this node): run it once DSE runs on this node, before another replica of its " +

@@ -21,8 +21,10 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.*;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import com.google.common.collect.Lists;
+import com.google.common.util.concurrent.Uninterruptibles;
 
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -1177,6 +1179,80 @@ public class BatchlogManagerTest
         }
         finally
         {
+            DatabaseDescriptor.setStorageCompatibilityMode(storageBefore);
+            MessagingService.instance().outboundSink.clear();
+            Gossiper.runInGossipStageBlocking(() -> Gossiper.instance.unsafeAnnulEndpoint(peer));
+            metadata.removeEndpoint(peer);
+        }
+    }
+
+    /**
+     * In the DSE 5.1 storage mode a batch with a refused hint whose replica is up, but does not answer before the end
+     * of the batch's gc grace, is kept, and the next replay removes it with the WARN, without counting it as replayed.
+     * The gc grace ends a few seconds after the batch is stored, and the replica stays silent until then.
+     */
+    @Test
+    public void testKeptBatchWhoseReplicaStaysSilentUntilItsGcGraceEndsInTheDse51Mode() throws Exception
+    {
+        TokenMetadata metadata = StorageService.instance.getTokenMetadata();
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.9");
+        UUID peerHostId = UUID.randomUUID();
+        TableMetadata table = Schema.instance.getTableMetadata(KEYSPACE1, CF_STANDARD3);
+        Mutation mutation = deletionPast2038(table, "silent until expiry");
+        long timestamp = currentTimeMillis() - BatchlogManager.getBatchlogTimeout();
+        AtomicInteger sent = new AtomicInteger();
+        StorageCompatibilityMode storageBefore = DatabaseDescriptor.getStorageCompatibilityMode();
+        long initialReplayedBatches = BatchlogManager.instance.getTotalBatchesReplayed();
+        Logger logger = (Logger) LoggerFactory.getLogger(BatchlogManager.class);
+        ListAppender<ILoggingEvent> logged = new ListAppender<>();
+        logged.start();
+        logger.addAppender(logged);
+        try
+        {
+            metadata.updateNormalToken(mutation.key().getToken(), peer);
+            metadata.updateHostId(peerHostId, peer);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+
+            BatchlogManager.store(Batch.createLocal(atUnixMillis(timestamp, 0), timestamp * 1000,
+                                                    Collections.singletonList(mutation)));
+            TimeUUID id = executeInternal(ALL_BATCHES).one().getTimeUUID("id");
+
+            // the gc grace of the batch ends 4 to 5 s from now, time for the replay to send; the replica is up, and
+            // silent until then
+            int gcGrace = (int) (FBUtilities.nowInSeconds() - MILLISECONDS.toSeconds(timestamp)) + 5;
+            long expiresAt = MILLISECONDS.toSeconds(timestamp) + gcGrace;
+            SchemaTestUtil.announceTableUpdate(table.unbuild().gcGraceSeconds(gcGrace).build());
+            MessagingService.instance().outboundSink.add((message, to) -> {
+                if (!to.equals(peer))
+                    return true;
+                sent.incrementAndGet();
+                while (FBUtilities.nowInSeconds() < expiresAt)
+                    Uninterruptibles.sleepUninterruptibly(100, MILLISECONDS);
+                RequestCallbacks.CallbackInfo info = MessagingService.instance().callbacks.remove(message.id(), to);
+                if (info != null)
+                    info.callback.onFailure(to, RequestFailureReason.TIMEOUT);
+                return false;
+            });
+            Gossiper.instance.initializeNodeUnsafe(peer, peerHostId, 1);
+            assertTrue(IFailureDetector.instance.isAlive(peer));
+            BatchlogManager.instance.startBatchlogReplay().get();
+            assertTrue("sent to the silent replica", sent.get() > 0);
+            assertEquals("kept", 1, executeInternal(ALL_BATCHES).size());
+            assertEquals(initialReplayedBatches, BatchlogManager.instance.getTotalBatchesReplayed());
+
+            BatchlogManager.instance.startBatchlogReplay().get();
+            assertTrue(executeInternal(ALL_BATCHES).isEmpty());
+            assertEquals(initialReplayedBatches, BatchlogManager.instance.getTotalBatchesReplayed());
+            String expected = "DSE 5.1 compatibility mode: batch " + id + " kept in the batchlog is removed at the " +
+                              "end of its gc grace before its mutations reached [" + peer + "]; repair the tables [" +
+                              table + "]";
+            assertTrue(logged.list.toString(),
+                       logged.list.stream().anyMatch(e -> e.getFormattedMessage().equals(expected)));
+        }
+        finally
+        {
+            logger.detachAppender(logged);
+            SchemaTestUtil.announceTableUpdate(table);
             DatabaseDescriptor.setStorageCompatibilityMode(storageBefore);
             MessagingService.instance().outboundSink.clear();
             Gossiper.runInGossipStageBlocking(() -> Gossiper.instance.unsafeAnnulEndpoint(peer));

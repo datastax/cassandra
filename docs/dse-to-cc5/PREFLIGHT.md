@@ -666,7 +666,9 @@ this node is a replica of that took an LWT since the upgrade. The reads protect 
 and in the header of each cqlsh file (`The reads protect the commits this node holds alone only if they were made at
 QUORUM or LOCAL_QUORUM: a commit at ONE or ANY may exist on this node only.`). A commit of another ballot at the
 snapshot's timestamp counts as missing and is listed. It finds each table by `cf_id` in the schema of the data
-directories and of the snapshot, and writes one `SELECT ... LIMIT 1` serial read per partition.
+directories and of the snapshot, and writes one `SELECT ... LIMIT 1` serial read per partition. Every keyspace, table,
+column and user type field name of a read is in double quotes, since DSE reserves words HCD 2.0 does not (`default`,
+for example), and so is each partition's key condition in the output and in the JSON (`where`, `select`).
 
 **Its heap.** The tool runs with the heap of `MAX_HEAP_SIZE` (default 512M). On a node with millions of LWT partitions
 since the upgrade, if it exits 2 with `the tool ran out of memory (<n> MiB of heap): run it again with a larger
@@ -684,16 +686,16 @@ every keyspace listed has no more replicas than nodes.
 | Action | Meaning | What to do |
 |---|---|---|
 | `READ` | The read is listed (also when the replicas cannot be counted) | Run it |
-| `AFTER_START` | Replication factor 2 at that consistency: no quorum without this node | After DSE starts (below) |
+| `AFTER_START` | No quorum without this node; each with it holds another replica of every round | After DSE starts (below) |
 | `SKIPPED` | No read needed: a local keyspace, or factor 1 for a partition listed for commits only | Nothing |
 | `CANNOT_PROTECT` | An open proposal at factor 1: this node is the whole quorum | Decide before DSE starts (below) |
 | `CHOOSE` | `SERIAL` and `LOCAL_SERIAL` may be different quorums | Pass `--serial-consistency` (below) |
-| `MANUAL` | The partition cannot be located, the replication contradicts this node, or no quorum | By hand (below) |
+| `MANUAL` | Not located, the replication contradicts this node, no quorum, or no safe read after start | By hand (below) |
 
 - `AFTER_START`: the read goes to the third cqlsh file (below), to run through this node once DSE runs on it and
-  before another replica of the keyspace is rolled back. Until then a round on the partition reaches the other
-  replica, finds its later commit and sends it to this node; if that replica is rolled back first, both have lost the
-  commit, and an older proposal can replay over the committed value.
+  before another replica of the keyspace is rolled back. Until then a round on the partition reaches another replica
+  that holds its later commit and sends it to this node; if those replicas are rolled back first, the commit is lost,
+  and an older proposal can replay over the committed value.
 - `SKIPPED` at factor 1: no other replica holds a proposal the commit kept from replaying.
 - `CANNOT_PROTECT`: the Paxos state of the upgrade of those partitions is lost at the rollback, and an open proposal
   of the snapshot can replay over newer data; accept it or keep the node on HCD 2.0.
@@ -705,12 +707,26 @@ every keyspace listed has no more replicas than nodes.
 - `MANUAL`, no quorum: a serial read commits a proposal it replays, and reads the data, at `QUORUM` (`LOCAL_QUORUM` at
   `LOCAL_SERIAL`) of the schema's factor, not of the replicas that exist, so a factor above the nodes can need more
   replicas than a read reaches: `<factor> <f> on <n> replicas: QUORUM needs <q>, and <m> are up without this node`
-  (`..., and 2 exist` with 2 replicas; for `EverywhereStrategy` at `LOCAL_SERIAL`, whose `LOCAL_QUORUM` counts every
-  replica of the keyspace, `LOCAL_QUORUM counts all <n> replicas and needs <q> in data center <dc>, ...`). Where the
-  quorum is no more than the replicas that exist (at `LOCAL_SERIAL`, those of this data center), run the partition's
-  read (`select` in the JSON) at its serial consistency through this node once DSE runs on it, with every other replica
-  up and before another replica of the keyspace is rolled back, as for the after-start file; where it is above them, no
-  serial read can succeed. Or do not roll back.
+  (`..., and 2 exist` with 2 replicas; `...; with an odd number of replicas, a read once DSE runs cannot protect a
+  round` with an odd number of them, 3 or more). Where the quorum is no more than the replicas that exist (at
+  `LOCAL_SERIAL`, those of this data center) and they are of an even number, run the partition's read (`select` in the
+  JSON) at its serial consistency through this node once DSE runs on it, with every other replica up and before another
+  replica of the keyspace is rolled back, as for the after-start file. With an odd number, a round prepares on a
+  majority of the replicas that exist, and one with this node can miss the others of a round it took part in; where the
+  quorum is above them, no serial read can succeed: the round cannot be protected. Accept it, or do not roll back.
+- `EverywhereStrategy` at `LOCAL_SERIAL`: a round prepares on a majority of this data center's replicas; HCD 2.0,
+  like DSE 5.1, also counts every replica of the keyspace for `LOCAL_QUORUM`, while DSE 6 counts those of the data
+  center. A read before DSE starts can run through an upgraded node, so it is `READ` only where a quorum of every
+  replica is up in this data center without this node (`an upgraded node's LOCAL_QUORUM counts all <n> replicas and
+  needs <q> in data center <dc>, and <m> are up without this node`; `1 is up` with 2 replicas there). Otherwise it is
+  `AFTER_START`, through this node once DSE runs on it, where this data center has an even number of replicas and the
+  release it goes back to finds its `LOCAL_QUORUM` among them (`...; DSE 6 needs <q'> of the <r>, so the read runs
+  through this node once DSE runs, ...`). With an odd number, a quorum with this node can miss the others of a round
+  it took part in: on the way back to DSE 6 the read is `MANUAL`, to run before DSE starts through a DSE 6 node of
+  this data center (`...: run the read before DSE starts through a DSE 6 node of data center <dc> (DSE 6 needs <q'> of
+  the <r>); without one, the round cannot be protected`); on the way back to DSE 5.1, and where the quorum is above
+  the replicas of this data center (`..., and <r> exist: no serial read can succeed`), the round cannot be protected:
+  accept it, or do not roll back.
 
 **Results.**
 
