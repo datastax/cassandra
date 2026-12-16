@@ -131,8 +131,11 @@ public class TrieMemoryIndex extends MemoryIndex
         this(indexContext, null, AbstractBounds.unbounded(indexContext.getPartitioner()), indexContext.version(), indexContext.keyFactory());
     }
 
-    public TrieMemoryIndex(IndexContext indexContext, Memtable memtable, AbstractBounds<PartitionPosition> keyBounds,
-                           Version version, PrimaryKey.Factory keyFactory)
+    /**
+     * @param keyFactory the primary key factory of {@code version}, which the caller shares
+     */
+    TrieMemoryIndex(IndexContext indexContext, Memtable memtable, AbstractBounds<PartitionPosition> keyBounds,
+                    Version version, PrimaryKey.Factory keyFactory)
     {
         super(indexContext);
         this.version = version;

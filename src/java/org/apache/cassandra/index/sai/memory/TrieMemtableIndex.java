@@ -86,12 +86,6 @@ public class TrieMemtableIndex extends AbstractMemtableIndex
     private final Context sensorContext;
     private final RequestTracker requestTracker;
 
-    @VisibleForTesting
-    public TrieMemtableIndex(IndexContext indexContext, Memtable memtable)
-    {
-        this(indexContext, memtable, indexContext.version());
-    }
-
     public TrieMemtableIndex(IndexContext indexContext, Memtable memtable, Version version)
     {
         this(indexContext, memtable, AbstractShardedMemtable.getDefaultShardCount(), version);

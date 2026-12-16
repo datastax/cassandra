@@ -96,12 +96,6 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
 
     private final NavigableSet<PrimaryKey> primaryKeys = new ConcurrentSkipListSet<>();
 
-    @VisibleForTesting
-    public VectorMemtableIndex(IndexContext indexContext, Memtable mt)
-    {
-        this(indexContext, mt, indexContext.version());
-    }
-
     public VectorMemtableIndex(IndexContext indexContext, Memtable mt, Version version)
     {
         super(indexContext, mt, version);
