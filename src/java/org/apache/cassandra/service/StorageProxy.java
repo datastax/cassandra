@@ -2390,6 +2390,16 @@ public class StorageProxy implements StorageProxyMBean
 
     public static RequestSensors beginSharedReadSensors(TableMetadata metadata, ConsistencyLevel consistencyLevel)
     {
+        // Sharing is not re-entrant: a nested begin would let the inner query complete and clear the outer one's sensors.
+        // Always log; additionally fail when assertions are enabled (tests), since sensors must never fail a client
+        // request in production.
+        boolean alreadyActive = sharedReadSensors.get() != null;
+        if (alreadyActive)
+            NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 1, TimeUnit.MINUTES,
+                             "beginSharedReadSensors called while shared read sensors are already active on this thread (table {}.{}); " +
+                             "sensors reported for the outer query may be inaccurate",
+                             metadata.keyspace, metadata.name);
+        assert !alreadyActive : "beginSharedReadSensors called while shared read sensors are already active on this thread";
         RequestSensors requestSensors = createReadSensors(metadata, consistencyLevel);
         RequestTracker.instance.set(requestSensors);
         sharedReadSensors.set(requestSensors);

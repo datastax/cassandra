@@ -24,6 +24,7 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import org.junit.After;
+import org.junit.Assume;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -44,6 +45,7 @@ import org.apache.cassandra.db.RowUpdateBuilder;
 import org.apache.cassandra.db.marshal.AsciiType;
 import org.apache.cassandra.schema.KeyspaceParams;
 import org.apache.cassandra.service.QueryState;
+import org.apache.cassandra.service.StorageProxy;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.service.paxos.Paxos;
 import org.apache.cassandra.transport.Dispatcher;
@@ -53,6 +55,7 @@ import org.jboss.byteman.contrib.bmunit.BMRules;
 import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Verifies that the coordinator correctly populates {@link Type#READ_EXECUTION_TIME} and
@@ -164,6 +167,43 @@ public class CoordinatorReadSensorsTest
         clusteredStore.truncateBlocking();
         RequestTracker.instance.set(null);
         SensorsRegistry.instance.clear();
+    }
+
+    /**
+     * Shared read sensors are not re-entrant: a nested {@code beginSharedReadSensors} on the same thread must be
+     * rejected, and must leave the outer instance in place so the outer query can still complete and clean up.
+     */
+    @Test
+    public void testNestedBeginSharedReadSensorsIsRejected()
+    {
+        boolean assertionsEnabled = false;
+        assert assertionsEnabled = true;
+        Assume.assumeTrue("requires -ea", assertionsEnabled);
+
+        RequestSensors outer = StorageProxy.beginSharedReadSensors(store.metadata(), ConsistencyLevel.ONE);
+        try
+        {
+            assertThatThrownBy(() -> StorageProxy.beginSharedReadSensors(store.metadata(), ConsistencyLevel.ONE))
+                    .isInstanceOf(AssertionError.class)
+                    .hasMessageContaining("already active");
+
+            assertThat(RequestTracker.instance.get()).as("the rejected nested begin must not replace the outer sensors")
+                                                     .isSameAs(outer);
+        }
+        finally
+        {
+            StorageProxy.endSharedReadSensors();
+        }
+
+        // once ended, a new begin is accepted again
+        try
+        {
+            assertThat(StorageProxy.beginSharedReadSensors(store.metadata(), ConsistencyLevel.ONE)).isNotNull();
+        }
+        finally
+        {
+            StorageProxy.endSharedReadSensors();
+        }
     }
 
     // -------------------------------------------------------------------------
