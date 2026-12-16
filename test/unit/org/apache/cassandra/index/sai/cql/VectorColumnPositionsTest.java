@@ -36,7 +36,7 @@ public class VectorColumnPositionsTest extends VectorTester.Versioned
     public void testPartitionKey()
     {
         createTable("CREATE TABLE %s (k vector<float, 2> PRIMARY KEY)");
-        assertInvalidMessage("Cannot create secondary index on the only partition key column k",
+        assertInvalidMessage("SAI indexes with an analyzer or on vectors cannot be created on the only partition key column k",
                              "CREATE CUSTOM INDEX ON %s(k) USING 'StorageAttachedIndex'");
     }
 

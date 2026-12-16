@@ -261,6 +261,19 @@ public class StorageAttachedIndex implements Index
     }
 
     /**
+     * Used via reflection in {@code CreateIndexStatement}: an index on the only partition key column serves the
+     * relations that don't read a partition by its key, such as those under OR. Vector and analyzed indexes don't
+     * serve them, so they are refused.
+     */
+    @SuppressWarnings({ "unused" })
+    public static void validateIndexOnOnlyPartitionKeyColumn(ColumnMetadata column, Map<String, String> options)
+    {
+        if (column.type.isVector() || AbstractAnalyzer.isAnalyzed(options))
+            throw new InvalidRequestException(String.format("SAI indexes with an analyzer or on vectors cannot be created " +
+                                                            "on the only partition key column %s", column.name));
+    }
+
+    /**
      * Used via reflection in {@link IndexMetadata}
      */
     @SuppressWarnings({ "unused" })

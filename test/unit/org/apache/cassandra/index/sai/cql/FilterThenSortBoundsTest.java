@@ -210,6 +210,33 @@ public class FilterThenSortBoundsTest extends SAITester
                      row(0, 4), row(0, 2));
     }
 
+    /**
+     * A key without a clustering stands for the rows of its partition, which count against the cap once they replace it.
+     */
+    @Test
+    public void testSwitchWhenPartitionLevelKeysExpandAboveTheCap()
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, s int static, a int, b int, PRIMARY KEY (pk, ck))");
+        createIndex("CREATE CUSTOM INDEX ON %s(pk) USING 'StorageAttachedIndex'");
+        createIndex("CREATE CUSTOM INDEX ON %s(s) USING 'StorageAttachedIndex'");
+        createIndex("CREATE CUSTOM INDEX ON %s(a) USING 'StorageAttachedIndex'");
+        createIndex("CREATE CUSTOM INDEX ON %s(b) USING 'StorageAttachedIndex'");
+        execute("INSERT INTO %s (pk, s) VALUES (1, 1)");
+        for (int ck = 0; ck < 6; ck++)
+            execute("INSERT INTO %s (pk, ck, b) VALUES (1, ?, ?)", ck, 20 - ck);
+        execute("INSERT INTO %s (pk, ck, a, b) VALUES (2, 0, 2, 7)");
+
+        // 7 rows to sort: the 6 rows of partition 1 and the row of partition 2
+        for (String restriction : new String[]{ "s = 1", "pk = 1" })
+        {
+            String query = "SELECT pk, ck FROM %s WHERE " + restriction + " OR a = 2 ORDER BY b LIMIT 3" + FILTER_THEN_SORT;
+            CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(7);
+            assertSwitch(false, query, row(2, 0), row(1, 5), row(1, 4));
+            CassandraRelevantProperties.SAI_MAX_FILTER_THEN_SORT_KEYS.setInt(6);
+            assertSwitch(true, query, row(2, 0), row(1, 5), row(1, 4));
+        }
+    }
+
     @Test
     public void testSwitchKeepsRestrictionOnOrderingColumn()
     {
