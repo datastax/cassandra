@@ -18,6 +18,7 @@ package org.apache.cassandra.tools.dsepreflight;
 
 import java.io.BufferedInputStream;
 import java.io.DataInputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.InetAddress;
@@ -1517,6 +1518,7 @@ final class NodeInspector
         List<String> compressed = new ArrayList<>();
         List<String> unreadableHeaders = new ArrayList<>();
         List<String> damaged = new ArrayList<>();
+        List<String> unverified = new ArrayList<>();
         List<String> truncated = new ArrayList<>();
         try
         {
@@ -1538,7 +1540,7 @@ final class NodeInspector
                 // a file of HCD 2.0 in the mode has a compression DSE 6 builds (its start refuses any other), but a
                 // crash may have cut it: it is read to its end
                 if (dse6ModeFile)
-                    checkHintsFile(file, damaged, truncated);
+                    checkHintsFile(file, damaged, unverified, truncated);
                 if (dseFile)
                 {
                     try
@@ -1598,6 +1600,10 @@ final class NodeInspector
         if (!damaged.isEmpty())
             findings.add(warning("HINTS_DAMAGED", "hints files of HCD 2.0 that cannot be read to their end, which " +
                                                   "DSE does not deliver whole: " + list(damaged)));
+        // not known to be damaged: blocking, so that they are not moved out of the hints directory as damaged ones
+        if (!unverified.isEmpty())
+            findings.add(blocking("HINTS_UNVERIFIED", "hints files of HCD 2.0 this check cannot read to their end: " +
+                                                      list(unverified)));
         if (!truncated.isEmpty())
             findings.add(warning("HINTS_TRUNCATED", "hints files of HCD 2.0 of which DSE drops some hints: " +
                                                     list(truncated)));
@@ -1611,9 +1617,10 @@ final class NodeInspector
     /**
      * Reads a version-1 hints file of HCD 2.0 to its end, its descriptor first (both checksums, the length of its
      * parameters bounded, version 1: DSE 6 fails on a descriptor it cannot read when it loads its hints); adds it to
-     * {@code damaged} or {@code truncated}.
+     * {@code damaged}, {@code unverified} (a file this check cannot read here) or {@code truncated}.
      */
-    private static void checkHintsFile(File file, List<String> damaged, List<String> truncated)
+    private static void checkHintsFile(File file, List<String> damaged, List<String> unverified,
+                                       List<String> truncated)
     {
         try
         {
@@ -1629,9 +1636,15 @@ final class NodeInspector
                 return;
             }
         }
-        catch (IOException | RuntimeException e)
+        catch (DamagedHeader | EOFException e)
         {
             damaged.add(file.name() + " (" + rootCause(e) + ')');
+            return;
+        }
+        catch (IOException | RuntimeException e)
+        {
+            // a file that cannot be opened or read here is not known to be damaged
+            unverified.add(file.name() + " (" + rootCause(e) + ')');
             return;
         }
         Dse51HintsFileCheck.Outcome outcome;
@@ -1641,13 +1654,13 @@ final class NodeInspector
         }
         catch (IOException | RuntimeException | LinkageError e)
         {
-            damaged.add(file.name() + " (" + rootCause(e) + ')');
+            unverified.add(file.name() + " (" + rootCause(e) + ')');
             return;
         }
         if (outcome.damaged != null)
             damaged.add(file.name() + " (" + outcome.damaged + ')');
         else if (outcome.unverified != null)
-            damaged.add(file.name() + " (" + outcome.unverified + ')');
+            unverified.add(file.name() + " (" + outcome.unverified + ')');
         else if (outcome.truncated != null)
             truncated.add(file.name() + " (" + outcome.truncated + ')');
     }
@@ -1667,10 +1680,20 @@ final class NodeInspector
         }
     }
 
+    /** A descriptor whose content is damaged, as opposed to a file that cannot be opened or read. */
+    static final class DamagedHeader extends IOException
+    {
+        DamagedHeader(String message)
+        {
+            super(message);
+        }
+    }
+
     /**
      * The descriptor of a DSE hints file, read as {@code HintsDescriptor} lays it out, whose reader is not public; null
      * for an empty file.
-     * @throws IOException when the descriptor is cut short, fails a checksum or holds no valid JSON
+     * @throws DamagedHeader when the descriptor fails a checksum, gives an impossible parameters length or holds no
+     * valid JSON; {@link EOFException} when it is cut short; another {@code IOException} when the file cannot be read
      */
     @Nullable
     static HintsFileHeader hintsFileHeader(Path file) throws IOException
@@ -1694,14 +1717,14 @@ final class NodeInspector
             int length = in.readInt();
             FBUtilities.updateChecksumInt(crc, length);
             if (in.readInt() != (int) crc.getValue())
-                throw new IOException("the checksum of its header does not match");
+                throw new DamagedHeader("the checksum of its header does not match");
             if (length < 0 || length > MAX_HINTS_PARAMETERS_BYTES)
-                throw new IOException("its header gives parameters of " + length + " bytes");
+                throw new DamagedHeader("its header gives parameters of " + length + " bytes");
             byte[] parameters = new byte[length];
             in.readFully(parameters);
             crc.update(parameters, 0, length);
             if (in.readInt() != (int) crc.getValue())
-                throw new IOException("the checksum of its parameters does not match");
+                throw new DamagedHeader("the checksum of its parameters does not match");
             try
             {
                 return new HintsFileHeader(version, new UUID(values[1], values[2]),
@@ -1710,7 +1733,7 @@ final class NodeInspector
             catch (RuntimeException e)
             {
                 // not the parser's message, which can quote the parameters
-                throw new IOException("its parameters are not valid JSON");
+                throw new DamagedHeader("its parameters are not valid JSON");
             }
         }
     }
@@ -1884,7 +1907,9 @@ final class NodeInspector
     static String rootCause(Throwable e)
     {
         Throwable root = Throwables.getRootCause(e);
-        return root.getClass().getSimpleName() + (root.getMessage() == null ? "" : ": " + root.getMessage());
+        // a damaged descriptor reads as the IOException it is
+        String type = root instanceof DamagedHeader ? "IOException" : root.getClass().getSimpleName();
+        return type + (root.getMessage() == null ? "" : ": " + root.getMessage());
     }
 
     @Nullable

@@ -994,6 +994,35 @@ public class HintsServiceTest
     }
 
     /**
+     * The hint of a write at ANY whose replica left the ring before the hint task ran is stored for no one, and the
+     * hint task acknowledges the write, though {@link HintsService#tryWrite} reports a hint for no target as not
+     * stored.
+     */
+    @Test
+    public void testWriteAtAnyToAReplicaNoLongerInTheRingIsAcknowledged() throws Exception
+    {
+        TokenMetadata tokens = StorageService.instance.getTokenMetadata();
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.7");
+        Mutation mutation = new RowUpdateBuilder(metadata, FBUtilities.timestampMicros(), "not in the ring")
+                            .clustering("column").add("val", "value").build();
+        long hints = StorageMetrics.totalHints.getCount();
+        HintsService.instance.pauseDispatch();
+        try
+        {
+            Token token = mutation.key().getToken();
+            // a token but no host id: the peer is no longer part of the ring for the hint task
+            tokens.updateNormalToken(token, peer);
+            AbstractWriteResponseHandler<IMutation> handler = submitHintAtAny(mutation, peer, token);
+            assertEquals(1, handler.ackCount());
+            assertEquals(hints, StorageMetrics.totalHints.getCount());
+        }
+        finally
+        {
+            tokens.removeEndpoint(peer);
+        }
+    }
+
+    /**
      * In the DSE storage modes a write at ANY to a replica that is down, whose hint the mode's hints files cannot hold,
      * times out: the coordinator's fallback for a write at ANY that timed out does not take the refused hint as the
      * write either; outside the modes the same write succeeds with its hint stored.
