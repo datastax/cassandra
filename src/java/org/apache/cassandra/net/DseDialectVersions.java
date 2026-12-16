@@ -30,6 +30,7 @@ import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.nodes.IPeerInfo;
 import org.apache.cassandra.nodes.Nodes;
 import org.apache.cassandra.utils.NoSpamLogger;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.net.MessagingService.VERSION_40;
 
@@ -152,15 +153,22 @@ public final class DseDialectVersions
 
     /**
      * Outside the DSE 6 mode, whether {@code version} is the 12 that {@code peer} gossips as a node still in DSE_6_8
-     * or DSE_6_9, which gossips {@code DSE_GOSSIP_STATE} (at {@code X_11_PADDING}) while the nodes leave the mode: a
-     * higher version a handshake negotiated with it is then kept ({@link EndpointMessagingVersions#setUnlessHigher}).
+     * or DSE_6_9 while the nodes leave the mode: it gossips {@code DSE_GOSSIP_STATE} (at {@code X_11_PADDING}), or,
+     * with no DSE version to gossip ({@link DseCompat#NO_DSE_VERSION}), this software's release, seen in UPGRADING.
+     * A higher version a handshake negotiated with it is then kept ({@link EndpointMessagingVersions#setUnlessHigher}).
      */
     public static boolean isPublishedVersionOfDseModePeer(InetAddressAndPort peer, int version)
     {
         if (version != DseCompat.NET_VERSION_PUBLISHED)
             return false;
         EndpointState state = Gossiper.instance.getEndpointStateForEndpoint(peer);
-        return state != null && state.getApplicationState(ApplicationState.X_11_PADDING) != null;
+        if (state == null)
+            return false;
+        // a node of this software gossips 12 in a DSE 6 mode, or when its messaging version is set to 12: a handshake
+        // with that one negotiates 12 at most, so a higher version kept is one the next handshake replaces
+        return state.getApplicationState(ApplicationState.X_11_PADDING) != null
+               || (StorageCompatibilityMode.current() == StorageCompatibilityMode.UPGRADING
+                   && DsePeers.gossipsRelease50OrLater(state));
     }
 
     /**

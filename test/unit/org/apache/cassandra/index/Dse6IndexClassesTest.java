@@ -29,6 +29,7 @@ import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.SchemaCQLHelper;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.schema.ColumnMetadata;
@@ -71,19 +72,8 @@ public class Dse6IndexClassesTest extends CQLTester
         assertThat(IndexMetadata.expandAliases("com.datastax.bdp.index.StorageAttachedIndex")).isEqualTo(StorageAttachedIndex.class.getCanonicalName());
         assertThat(IndexMetadata.expandAliases("COM.datastax.BDP.index.StorageAttachedIndex")).isEqualTo(StorageAttachedIndex.class.getCanonicalName());
 
-        // an index of the schema loaded from DSE 6.8
         createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
-        TableMetadata current = currentTableMetadata();
-        IndexMetadata dseSai = IndexMetadata.fromSchemaMetadata("dse_sai_index",
-                                                                IndexMetadata.Kind.CUSTOM,
-                                                                Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, IndexMetadata.DSE_STORAGE_ATTACHED_INDEX,
-                                                                       IndexTarget.TARGET_OPTION_NAME, "v"));
-        TableMetadata withDseSai = current.unbuild().indexes(current.indexes.with(dseSai)).build();
-        Schema.instance.transform(schema -> {
-            KeyspaceMetadata ksm = schema.getNullable(KEYSPACE);
-            return schema.withAddedOrUpdated(ksm.withSwapped(ksm.tables.withSwapped(withDseSai)));
-        });
-        waitForIndexQueryable("dse_sai_index");
+        IndexMetadata dseSai = addDseSaiIndex();
         execute("INSERT INTO %s (k, v) VALUES (1, 'one')");
         execute("INSERT INTO %s (k, v) VALUES (2, 'two')");
         assertRows(execute("SELECT k FROM %s WHERE v = 'two'"), row(2));
@@ -95,6 +85,66 @@ public class Dse6IndexClassesTest extends CQLTester
         execute("CREATE CUSTOM INDEX IF NOT EXISTS dse_sai_index ON %s (v) USING '" + IndexMetadata.DSE_STORAGE_ATTACHED_INDEX + "'");
         execute("CREATE CUSTOM INDEX IF NOT EXISTS ON %s (v) USING '" + IndexMetadata.DSE_STORAGE_ATTACHED_INDEX + "'");
         assertThat(currentTableMetadata().indexes).containsExactly(dseSai);
+    }
+
+    /**
+     * DESCRIBE and the schema of a snapshot write the index of DSE 6.8's class as 'StorageAttachedIndex', which this
+     * software and DSE 6.8 and 6.9 resolve to their storage-attached index, so that the statement runs on a new table.
+     */
+    @Test
+    public void dse68ClassNameIsDescribedAsTheStorageAttachedIndexAlias() throws Throwable
+    {
+        requireNetwork();
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v text, w text)");
+        addDseSaiIndex();
+        addDseSaiIndex("mixed_case_index", "w", "COM.datastax.BDP.index.StorageAttachedIndex");
+        String statement = "CREATE CUSTOM INDEX dse_sai_index ON " + KEYSPACE + '.' + currentTable() +
+                           " (v) USING 'StorageAttachedIndex';";
+        String mixedCase = "CREATE CUSTOM INDEX mixed_case_index ON " + KEYSPACE + '.' + currentTable() +
+                           " (w) USING 'StorageAttachedIndex';";
+        for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ modeBefore, StorageCompatibilityMode.DSE_6_8 })
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            assertThat(SchemaCQLHelper.getIndexesAsCQL(currentTableMetadata(), false)).as(mode.name())
+                                                                                      .containsExactlyInAnyOrder(statement,
+                                                                                                                 mixedCase);
+            assertRowsNet(executeNet("DESCRIBE INDEX " + KEYSPACE + ".dse_sai_index"),
+                          row(KEYSPACE, "index", "dse_sai_index", statement));
+            assertRowsNet(executeNet("DESCRIBE INDEX " + KEYSPACE + ".mixed_case_index"),
+                          row(KEYSPACE, "index", "mixed_case_index", mixedCase));
+        }
+
+        // the statement creates the index of this software on a new table
+        DatabaseDescriptor.setStorageCompatibilityMode(modeBefore);
+        String described = currentTable();
+        String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
+        execute(statement.replace(described, table).replace("dse_sai_index", "copy_index"));
+        waitForIndexQueryable("copy_index");
+        assertThat(getCurrentColumnFamilyStore().indexManager.getIndexByName("copy_index"))
+        .isInstanceOf(StorageAttachedIndex.class);
+    }
+
+    /** Adds to the current table the index on v of the schema loaded from DSE 6.8, with DSE's class name. */
+    private IndexMetadata addDseSaiIndex()
+    {
+        return addDseSaiIndex("dse_sai_index", "v", IndexMetadata.DSE_STORAGE_ATTACHED_INDEX);
+    }
+
+    /** Adds to the current table an index of the schema loaded from DSE 6.8, with the class name given. */
+    private IndexMetadata addDseSaiIndex(String name, String column, String className)
+    {
+        TableMetadata current = currentTableMetadata();
+        IndexMetadata dseSai = IndexMetadata.fromSchemaMetadata(name,
+                                                                IndexMetadata.Kind.CUSTOM,
+                                                                Map.of(IndexTarget.CUSTOM_INDEX_OPTION_NAME, className,
+                                                                       IndexTarget.TARGET_OPTION_NAME, column));
+        TableMetadata withDseSai = current.unbuild().indexes(current.indexes.with(dseSai)).build();
+        Schema.instance.transform(schema -> {
+            KeyspaceMetadata ksm = schema.getNullable(KEYSPACE);
+            return schema.withAddedOrUpdated(ksm.withSwapped(ksm.tables.withSwapped(withDseSai)));
+        });
+        waitForIndexQueryable(name);
+        return dseSai;
     }
 
     @Test
