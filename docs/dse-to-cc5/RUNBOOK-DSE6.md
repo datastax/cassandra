@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.28)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.29)
 
-> **Version 2.28, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
+> **Version 2.29, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
 > to check it, and when to stop.
 >
 > **Upgrading from DSE 5.1?** This runbook covers the upgrade from DSE 6.8 and 6.9 only. The upgrade from DSE 5.1.51
@@ -1174,17 +1174,20 @@ step 5 below stops on it (appendix A.2).
    the one that runs); if it cannot be fixed, stop and report (DSE would apply writes from before a `TRUNCATE`,
    appendix A.7). Then `dsepreflight` as in way back 3, with
    `--json /tmp/preflight-files-$(hostname).json`, reports no `SSTABLE_FORMAT`, no `COMMITLOG_VERSION`, no
-   `NON_DSE_HINTS`, no `TRUNCATION_RECORDS` and no `HINTS_DAMAGED`; ignore its other findings (`NODE_RAN_HCD`,
-   `PENDING_HINTS` for the hints files that stay, `HINTS_TRUNCATED`: a file a crash cut, of which DSE delivers the hints
-   before the cut, logging WARN `Unexpected EOF replaying hints (<file>), likely due to unflushed hint file on shutdown;
-   continuing`, then deletes it; the writes of the others come back with the repair, and the others) and the exit 1
-   they can cause; the run counts only as way back 3 says. If it reports one of the first three, HCD 2.0 or an offline
-   tool ran outside the mode: stop and report (appendix A.2); `TRUNCATION_RECORDS`: run `--truncation-records` again;
-   `HINTS_DAMAGED`: report it; with the upgrade owner's go-ahead, move each file it names, with its `.crc32` and
-   `-Statistics.hints` companions, out of the hints directory, then run the check again: its writes that reached
-   another replica come back with the repair of "Time limit" (or F3), those acknowledged at consistency `ANY` only by
-   the hint are lost; without the go-ahead, stop and report: DSE fails at its start on such a file, which the rollback
-   from the snapshot keeps too.
+   `NON_DSE_HINTS`, no `TRUNCATION_RECORDS`, no `HINTS_DAMAGED` and no `HINTS_UNVERIFIED`; ignore its other findings
+   (`NODE_RAN_HCD`, `PENDING_HINTS` for the hints files that stay, `HINTS_TRUNCATED`: a file a crash cut, of which DSE
+   delivers the hints before the cut, logging WARN `Unexpected EOF replaying hints (<file>), likely due to unflushed
+   hint file on shutdown; continuing`, then deletes it; the writes of the others come back with the repair, and the
+   others) and the exit 1 they can cause; the run counts only as way back 3 says. If it reports one of the first three,
+   HCD 2.0 or an offline tool ran outside the mode: stop and report (appendix A.2); `TRUNCATION_RECORDS`: run
+   `--truncation-records` again; `HINTS_DAMAGED`: report it; with the upgrade owner's go-ahead, move each file it names,
+   with its `.crc32` and `-Statistics.hints` companions, out of the hints directory, then run the check again: its
+   writes that reached another replica come back with the repair of "Time limit" (or F3), those acknowledged at
+   consistency `ANY` only by the hint are lost; without the go-ahead, stop and report: DSE fails at its start on such a
+   file, which the rollback from the snapshot keeps too. `HINTS_UNVERIFIED`: the check could not read the file here,
+   which does not make it damaged; run the check again as the user HCD 2.0 runs as (or root), on a host where the
+   compressor of the files loads and with a heap that holds their blocks; if it stays, stop and report, and move the
+   file out as for `HINTS_DAMAGED` only with the upgrade owner's go-ahead.
 5. <a id="s4-ip5"></a>Remove what DSE must not load (paths relative to DSE's base data directory, `/var/lib/cassandra`
    for a package install): `saved_caches/*` (HCD 2.0's caches), `metadata/nodes/.imported-by-hcd`,
    `metadata/nodes/.hcd-import-marker.tmp` and `metadata/nodes/local.txn` (a write of HCD 2.0 that a crash cut). Delete
@@ -1322,13 +1325,14 @@ saved in `system.local`, those of a run outside the mode included, and refuses `
 the file put back. Then check that HCD 2.0 left no file DSE cannot read, which this section does not remove:
 `dsepreflight` as in way back 3 (section 3b), run from `<hcd>` with `--json /tmp/preflight-files-$(hostname).json`, must
 report no `SSTABLE_FORMAT` and no `COMMITLOG_VERSION` but one that counts only version 7 (the segments of the drain of a
-run outside the mode, removed below); ignore its other findings but `HINTS_DAMAGED`, and the exit 1 they can cause; the
-run counts only as way back 3 says. If it reports one of the first two, stop and report: such a rollback also needs
-those files dealt with, which this section does not do (appendix A.2 names the choices for the sstables; for a commit
-log segment, stop and report). `HINTS_DAMAGED`: the restore keeps the hints files, and DSE fails at its start on such a
-file; handle it as step 4 of the rollback in place says: move it with the upgrade owner's go-ahead, then run the check
-again, else stop and report. Then, before the restore below, run the preflight tool of the required build in its
-rollback mode, with the Java of the staging:
+run outside the mode, removed below); ignore its other findings but `HINTS_DAMAGED` and `HINTS_UNVERIFIED`, and the exit
+1 they can cause; the run counts only as way back 3 says. If it reports one of the first two, stop and report: such a
+rollback also needs those files dealt with, which this section does not do (appendix A.2 names the choices for the
+sstables; for a commit log segment, stop and report). `HINTS_DAMAGED`: the restore keeps the hints files, and DSE fails
+at its start on such a file; handle it as step 4 of the rollback in place says: move it with the upgrade owner's
+go-ahead, then run the check again, else stop and report. `HINTS_UNVERIFIED`: handle it as step 4 of the rollback in
+place says. Then, before the restore below, run the preflight tool of the required build in its rollback mode, with the
+Java of the staging:
    ```
    <hcd>/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos-reads.cql \
        --json /tmp/paxos-$(hostname).json
@@ -2205,11 +2209,14 @@ for an index hint `Index hints are not supported in clusters below DS 12.` (not 
   bringing back its writes that reached at least one replica (a write acknowledged at consistency `ANY` only by the hint
   is lost with the file).
 * WARN `Marked DSE 6 hints file <file> as corrupt, left in place: <cause>` (a damaged record, a hint that does not
-  decode) — never the disk failure policy; tried again at the next start. If it stays, report it; with the upgrade
-  owner's go-ahead, stop the node and move the file out of the hints directory with its `.crc32` and `-Statistics.hints`
-  companions (the files whose names start with the same `<host id>-<timestamp>-v1`), and F3 brings back its writes that
-  reached at least one replica (a write acknowledged at consistency `ANY` only by the hint is lost with the file;
-  `nodetool truncatehints` without an address deletes every hint of the node).
+  decode, or `the hint at byte <n> failed its checksum and was skipped, the rest of the file was dispatched`, after the
+  WARN `Failed to read a hint for … - digest mismatch for hint at position <n + 8> …`, which names where the hint's body
+  starts) — never the disk failure policy; not sent again until the next start, which tries it again (the hints
+  delivered before are sent again; the `CorruptedHintsOnDisk` metric counts every hint of the file). If it stays, report
+  it; with the upgrade owner's go-ahead, stop the node and move the file out of the hints directory with its `.crc32`
+  and `-Statistics.hints` companions (the files whose names start with the same `<host id>-<timestamp>-v1`), and F3
+  brings back its writes that reached at least one replica (a write acknowledged at consistency `ANY` only by the hint
+  is lost with the file; `nodetool truncatehints` without an address deletes every hint of the node).
 * WARN `Skipped <t> hints of unknown tables and <c> of unknown columns in DSE 6 hints file <file>; last: <…>` (at most
   once a minute per file) — hints of DSE-only tables (such as `system_distributed.nodesync_status`, expected) or of
   tables or columns dropped on DSE while it held them; the hints of unknown columns are lost writes: F3 brings back
@@ -2238,7 +2245,9 @@ for an index hint `Index hints are not supported in clusters below DS 12.` (not 
 * ERROR `Failed to write the truncation records into DSE's node metadata file (<reason>); the drain and the next start
   write them again` — a copy at a `TRUNCATE` failed; the record stays in `system.local`. The drain and the next start
   copy every record again, and fail while the copy fails: the drain ends without `DRAINED`, the start stops with the
-  cause in its ERROR. Fix the cause it names (the permissions of `<metadata_directory>/nodes`, a full disk, a
+  cause in its ERROR. A failed write or sync is a disk error: the copy at the `TRUNCATE` also applies
+  `disk_failure_policy` (`stop` stops the node's transports, `die` stops the node). Fix the cause it names (the
+  permissions of `<metadata_directory>/nodes`, a full disk, a failed sync of `<metadata_directory>/nodes`, a
   `local.old`, an unexpected layout of the file: report the last two). A node rolled back without a drain gets the
   records from `dsepreflight --truncation-records` (section 4), which completes a write DSE left (`local.old`) first.
 * WARN `Wrote the truncation records into <file> but could not rewrite the import marker: the next start imports DSE's

@@ -3508,8 +3508,9 @@ public class StorageProxy implements StorageProxyMBean
                     creationTime -= TimeUnit.MILLISECONDS.convert(Math.max(0, approxTime.now() - mutationCreationTimeNanos), NANOSECONDS);
                 }
                 logger.trace("Adding hints for {} with creation time {} ms", validTargets, creationTime);
-                // refused in the DSE modes only: not counted, and a write at ANY times out
-                if (!HintsService.instance.tryWrite(hostIds, Hint.create(mutation,  creationTime)))
+                // refused in the DSE modes only: not counted, and a write at ANY times out; no target in the ring
+                // stores nothing, and a write at ANY is still acknowledged, as before
+                if (!HintsService.instance.tryWrite(hostIds, Hint.create(mutation, creationTime)) && !hostIds.isEmpty())
                     return;
                 validTargets.forEach(HintsService.instance.metrics::incrCreatedHints);
                 // Notify the handler only for CL == ANY

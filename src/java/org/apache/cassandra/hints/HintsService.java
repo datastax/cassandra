@@ -164,8 +164,8 @@ public final class HintsService implements HintsServiceMBean
     }
 
     /**
-     * As {@link #write(Collection, Hint)}; false when a DSE mode refused the hint ({@link Dse51Hints}), which is not
-     * stored.
+     * As {@link #write(Collection, Hint)}; false when the hint is not stored: no target, or a DSE mode refused it
+     * ({@link Dse51Hints}).
      */
     public boolean tryWrite(Collection<UUID> hostIds, Hint hint)
     {
@@ -173,7 +173,7 @@ public final class HintsService implements HintsServiceMBean
             throw new IllegalStateException("HintsService is shut down and can't accept new hints");
 
         if (hostIds.isEmpty())
-            return true;
+            return false;
 
         if (Dse51Hints.refuse(hostIds, hint, bufferPool.maxHintSize()))
             return false;
@@ -211,9 +211,16 @@ public final class HintsService implements HintsServiceMBean
     /**
      * Write a hint for all replicas. Used to re-dispatch hints whose destination is either missing or no longer correct.
      *
-     * @return false when a DSE mode refused the hint, as {@link #tryWrite(Collection, Hint)}
+     * @return false when the hint is not stored, as {@link #tryWrite(Collection, Hint)}: no replica takes a hint
+     * ({@link #replicasToHint}), or a DSE mode refused it
      */
     boolean writeForAllReplicas(Hint hint)
+    {
+        return tryWrite(replicasToHint(hint), hint);
+    }
+
+    /** The host ids of the replicas of the hint's token, live or down, that take a hint now. */
+    List<UUID> replicasToHint(Hint hint)
     {
         String keyspaceName = hint.mutation().getKeyspaceName();
         Token token = hint.mutation().key().getToken();
@@ -227,7 +234,7 @@ public final class HintsService implements HintsServiceMBean
                 .map(replica -> HintsEndpointProvider.instance.hostForEndpoint(replica.endpoint()))
                 .collect(Collectors.toList());
 
-        return tryWrite(hostIds, hint);
+        return hostIds;
     }
 
     /**

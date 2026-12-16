@@ -17,16 +17,21 @@
 package org.apache.cassandra.hints;
 
 import java.io.DataOutputStream;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
@@ -44,6 +49,8 @@ import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.DurationSpec;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.db.Mutation;
+import org.apache.cassandra.db.RowUpdateBuilder;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
@@ -59,8 +66,10 @@ import org.apache.cassandra.net.NoPayload;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaTestUtil;
 import org.apache.cassandra.schema.TableId;
+import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.Clock;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
@@ -324,6 +333,163 @@ public class DseHintsInPlaceTest extends CQLTester
         assertMarkedCorruptAndKept(store, dseFile, bytes, "java.io.IOException: Digest mismatch");
     }
 
+    /**
+     * A hint whose trailing checksum fails, between two hints that are delivered: the DSE file still holds a hint not
+     * delivered, so it stays with its companions.
+     */
+    @Test
+    public void aHintFailingItsChecksumKeepsTheDseFile() throws Throwable
+    {
+        assertAHintFailingItsChecksumKeepsTheDseFile(MessagingService.VERSION_40);
+    }
+
+    /** As {@link #aHintFailingItsChecksumKeepsTheDseFile()}, the hints dispatched to a DSE 6 peer (at version 11). */
+    @Test
+    public void aHintFailingItsChecksumKeepsTheDseFileOfADse6Peer() throws Throwable
+    {
+        assertAHintFailingItsChecksumKeepsTheDseFile(MessagingService.VERSION_3014);
+    }
+
+    private void assertAHintFailingItsChecksumKeepsTheDseFile(int peerVersion) throws Throwable
+    {
+        createFixtureSchema(DseVersion.DSE_6_8_65);
+        Path dseFile = writeDseFile(DseVersion.DSE_6_8_65);
+        List<byte[]> records = DseFixtures.hintsRecords(dseFile);
+        List<Integer> known = knownRecords(records);
+        assertThat(known).hasSizeGreaterThanOrEqualTo(3);
+        int damaged = known.get(known.size() / 2);
+        byte[] bytes = failTrailingChecksum(dseFile, records, damaged);
+        MessagingService.instance().versions.set(peer, peerVersion);
+        HintsStore store = startService();
+        MockMessagingSpy spy = MockMessagingService.when(verb(HINT_REQ))
+                                                   .respond(Message.internalResponse(HINT_RSP, NoPayload.noPayload));
+
+        HintsService.instance.dispatcherExecutor().dispatch(store).get(60, TimeUnit.SECONDS);
+
+        assertThat(spy.messagesIntercepted()).isEqualTo(known.size() - 1);
+        assertThat(dseFile).exists();
+        assertKeptForAHintFailingItsChecksum(store, dseFile, bytes, recordOffset(records, damaged));
+    }
+
+    /**
+     * A hints file of this software (version 1, as it writes in the DSE modes) with a hint failing its trailing
+     * checksum keeps today's behaviour: the hint is dropped, the others delivered, and the file deleted.
+     */
+    @Test
+    public void aHintFailingItsChecksumInAFileOfThisSoftwareIsDropped() throws Throwable
+    {
+        createTable(KEYSPACE, "CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        TableMetadata table = currentTableMetadata();
+        HintsService.instance = new HintsService(id -> true);
+        for (int k = 0; k < 3; k++)
+        {
+            Mutation mutation = new RowUpdateBuilder(table, FBUtilities.timestampMicros(), k).add("v", k).build();
+            HintsService.instance.write(hostId, Hint.create(mutation, currentTimeMillis()));
+        }
+        HintsService.instance.shutdownBlocking();
+        List<Path> written;
+        try (Stream<Path> files = Files.list(DatabaseDescriptor.getHintsDirectory().toPath()))
+        {
+            written = files.filter(f -> f.getFileName().toString().startsWith(hostId.toString()) &&
+                                        f.getFileName().toString().matches(".*-\\d+-\\d+\\.hints"))
+                           .collect(Collectors.toList());
+        }
+        assertThat(written).hasSize(1);
+        Path file = written.get(0);
+        List<byte[]> hints = DseFixtures.hintsRecords(file);
+        assertThat(hints).hasSize(3);
+        failTrailingChecksum(file, hints, 1);
+        MessagingService.instance().versions.set(peer, MessagingService.VERSION_40);
+        HintsStore store = startService();
+        MockMessagingSpy spy = MockMessagingService.when(verb(HINT_REQ))
+                                                   .respond(Message.internalResponse(HINT_RSP, NoPayload.noPayload));
+
+        HintsService.instance.dispatcherExecutor().dispatch(store).get(60, TimeUnit.SECONDS);
+
+        assertThat(spy.messagesIntercepted()).isEqualTo(2);
+        assertThat(store.getCorruptedFilesNum()).isZero();
+        assertThat(store.hasFiles()).isFalse();
+        assertThat(file).doesNotExist();
+        assertThat(warnings()).noneMatch(w -> w.startsWith("Marked "));
+    }
+
+    /**
+     * The DSE file kept for a hint failing its checksum is set aside as corrupt: the next dispatch sends nothing, and
+     * only the next start reads it again, sends the other hints once more and sets it aside again.
+     */
+    @Test
+    public void theDseFileKeptForAHintFailingItsChecksumIsReadAgainOnlyAtTheNextStart() throws Throwable
+    {
+        createFixtureSchema(DseVersion.DSE_6_8_65);
+        Path dseFile = writeDseFile(DseVersion.DSE_6_8_65);
+        List<byte[]> records = DseFixtures.hintsRecords(dseFile);
+        List<Integer> known = knownRecords(records);
+        int damaged = known.get(known.size() / 2);
+        byte[] bytes = failTrailingChecksum(dseFile, records, damaged);
+        MessagingService.instance().versions.set(peer, MessagingService.VERSION_40);
+        HintsStore store = startService();
+        MockMessagingSpy spy = MockMessagingService.when(verb(HINT_REQ))
+                                                   .respond(Message.internalResponse(HINT_RSP, NoPayload.noPayload));
+
+        HintsService.instance.dispatcherExecutor().dispatch(store).get(60, TimeUnit.SECONDS);
+        HintsService.instance.dispatcherExecutor().dispatch(store).get(60, TimeUnit.SECONDS);
+
+        assertThat(spy.messagesIntercepted()).isEqualTo(known.size() - 1);
+        assertThat(store.hasFiles()).isFalse();
+        assertKeptForAHintFailingItsChecksum(store, dseFile, bytes, recordOffset(records, damaged));
+
+        HintsService.instance.shutdownBlocking();
+        appender.list.clear();
+        HintsStore restarted = startService();
+        HintsService.instance.dispatcherExecutor().dispatch(restarted).get(60, TimeUnit.SECONDS);
+
+        assertThat(spy.messagesIntercepted()).isEqualTo(2 * (known.size() - 1));
+        assertKeptForAHintFailingItsChecksum(restarted, dseFile, bytes, recordOffset(records, damaged));
+    }
+
+    /**
+     * A hint failing its checksum in a page delivered by a dispatch that stops at a later page: the dispatch that
+     * resumes from that page and delivers the rest still keeps the DSE file.
+     */
+    @Test
+    public void aHintFailingItsChecksumBeforeAStoppedDispatchKeepsTheDseFile() throws Throwable
+    {
+        createFixtureSchema(DseVersion.DSE_6_8_65);
+        Path dseFile = writeDseFile(DseVersion.DSE_6_8_65);
+        // the records written four more times, for a file of more than one page (512 KiB)
+        byte[] written = Files.readAllBytes(dseFile);
+        int recordsLength = written.length - FIRST_RECORD_SIZE_OFFSET;
+        byte[] copies = Arrays.copyOf(written, FIRST_RECORD_SIZE_OFFSET + 5 * recordsLength);
+        for (int i = 1; i < 5; i++)
+            System.arraycopy(written, FIRST_RECORD_SIZE_OFFSET, copies, FIRST_RECORD_SIZE_OFFSET + i * recordsLength,
+                             recordsLength);
+        Files.write(dseFile, copies);
+        assertThat(copies.length).isGreaterThan(512 << 10);
+        List<byte[]> records = DseFixtures.hintsRecords(dseFile);
+        List<Integer> known = knownRecords(records);
+        byte[] bytes = failTrailingChecksum(dseFile, records, known.get(0));
+        int damagedRecord = recordOffset(records, known.get(0));
+        MessagingService.instance().versions.set(peer, MessagingService.VERSION_40);
+        DatabaseDescriptor.getRawConfig().hints_request_timeout = new DurationSpec.LongMillisecondsBound("200ms");
+        HintsStore store = startService();
+        // the last hint of the file is not acknowledged the first time it is sent
+        int last = known.size() - 1;
+        AtomicInteger sent = new AtomicInteger();
+        Message<NoPayload> response = Message.internalResponse(HINT_RSP, NoPayload.noPayload);
+        MockMessagingSpy spy = MockMessagingService.when(verb(HINT_REQ))
+                                                   .respond((request, to) -> sent.incrementAndGet() == last ? null
+                                                                                                           : response);
+
+        HintsService.instance.dispatcherExecutor().dispatch(store).get(60, TimeUnit.SECONDS);
+        assertThat(sent.get()).isEqualTo(last);
+        assertThat(store.hasFiles()).isTrue();
+        HintsService.instance.dispatcherExecutor().dispatch(store).get(60, TimeUnit.SECONDS);
+
+        assertThat(spy.messagesIntercepted()).isGreaterThan(last).isLessThan(2 * last);
+        assertThat(store.hasFiles()).isFalse();
+        assertKeptForAHintFailingItsChecksum(store, dseFile, bytes, damagedRecord);
+    }
+
     /** For a host not in the ring the DSE file stays as DSE wrote it: not delivered, not rewritten for other hosts. */
     @Test
     public void theDseFileOfAHostNotInTheRingStays() throws Throwable
@@ -361,6 +527,53 @@ public class DseHintsInPlaceTest extends CQLTester
         assertThat(warnings()).hasSize(1);
         assertThat(warnings().get(0)).startsWith("Marked DSE 6 hints file " + dseFile.getFileName() +
                                                  " as corrupt, left in place: " + cause);
+    }
+
+    /**
+     * Set aside as corrupt, with one WARN naming the record failing its checksum; the file and companions unchanged.
+     */
+    private void assertKeptForAHintFailingItsChecksum(HintsStore store, Path dseFile, byte[] bytes, int record)
+    throws Exception
+    {
+        assertThat(store.getCorruptedFilesNum()).isEqualTo(1);
+        assertThat(Files.readAllBytes(dseFile)).isEqualTo(bytes);
+        assertCompanionsKept(dseFile);
+        assertThat(warnings()).filteredOn(w -> w.startsWith("Marked "))
+                              .containsExactly("Marked DSE 6 hints file " + dseFile.getFileName() + " as corrupt, " +
+                                               "left in place: the hint at byte " + record + " failed its checksum " +
+                                               "and was skipped, the rest of the file was dispatched");
+    }
+
+    /** Where the record of a hint, its size first, starts in a file of an unparameterized header. */
+    private static int recordOffset(List<byte[]> records, int index)
+    {
+        int offset = FIRST_RECORD_SIZE_OFFSET;
+        for (int i = 0; i < index; i++)
+            offset += 4 + 4 + records.get(i).length + 4;
+        return offset;
+    }
+
+    /** The indexes of the records of a table known here. */
+    private static List<Integer> knownRecords(List<byte[]> records)
+    {
+        List<Integer> known = new ArrayList<>();
+        for (int i = 0; i < records.size(); i++)
+            if (Schema.instance.getTableMetadata(TableId.fromUUID(DseFixtures.hintTableId(records.get(i)))) != null)
+                known.add(i);
+        return known;
+    }
+
+    /** Flips a bit of the trailing checksum of a record of the hints file: the bytes of the file after the change. */
+    private static byte[] failTrailingChecksum(Path dseFile, List<byte[]> records, int index) throws Exception
+    {
+        byte[] bytes = Files.readAllBytes(dseFile);
+        // past the header, whose parameters' length follows the version, the timestamp and the host id
+        int header = 4 + 8 + 16 + 4 + 4 + ByteBuffer.wrap(bytes).getInt(4 + 8 + 16) + 4;
+        int offset = recordOffset(records, index) - FIRST_RECORD_SIZE_OFFSET + header + 4 + 4 +
+                     records.get(index).length;
+        bytes[offset + 3] ^= 1;
+        Files.write(dseFile, bytes);
+        return bytes;
     }
 
     private static void assertCompanionsKept(Path dseFile)

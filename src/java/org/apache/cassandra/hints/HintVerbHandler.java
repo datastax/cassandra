@@ -19,6 +19,7 @@
 package org.apache.cassandra.hints;
 
 import java.util.Collections;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -30,6 +31,7 @@ import org.apache.cassandra.db.WriteOrigin;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.IVerbHandler;
 import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
@@ -103,7 +105,22 @@ public final class HintVerbHandler implements IVerbHandler<HintMessage>
         {
             // the topology has changed, and we are no longer a replica of the mutation - since we don't know which node(s)
             // it has been handed over to, re-address the hint to all replicas; see CASSANDRA-5902.
-            boolean stored = HintsService.instance.writeForAllReplicas(hint);
+            List<UUID> replicas = HintsService.instance.replicasToHint(hint);
+            // refused by a DSE mode, or, in a DSE mode, stored for no replica: the failure keeps it at the sender;
+            // outside the DSE modes a hint no replica takes is acknowledged and dropped, as before
+            boolean stored = HintsService.instance.tryWrite(replicas, hint) ||
+                             (replicas.isEmpty() && !DseCompat.enabled());
+            if (!stored && replicas.isEmpty())
+                NoSpamLogger.log(logger,
+                                 NoSpamLogger.Level.WARN,
+                                 1,
+                                 TimeUnit.MINUTES,
+                                 "Not storing a hint from {} for token {} in {}, which this node no longer owns: no " +
+                                 "replica takes a hint now (hinted handoff disabled for it, down past the hint " +
+                                 "window, at its hints size limit or not in the ring); the sender keeps it",
+                                 message.from(),
+                                 hint.mutation.key().getToken(),
+                                 hint.mutation.getKeyspaceName());
 
             HintsService.instance.metrics.incrHintsReceivedForUnownedRanges();
             if (DatabaseDescriptor.getLogOutOfTokenRangeRequests())
@@ -141,7 +158,7 @@ public final class HintVerbHandler implements IVerbHandler<HintMessage>
         MessagingService.instance().send(respondTo.emptyResponse(), respondTo.from());
     }
 
-    /** A hint the DSE 5.1 mode refused to store: the failure keeps it at the sender. */
+    /** A hint not stored (refused by the DSE 5.1 mode, or for no target in a DSE mode): the sender keeps it. */
     private static void respondRefused(Message<HintMessage> respondTo)
     {
         MessagingService.instance().send(respondTo.failureResponse(RequestFailureReason.UNKNOWN), respondTo.from());

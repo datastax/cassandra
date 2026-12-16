@@ -51,7 +51,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * A hint received in the DSE 5.1 storage mode that this node stores again: one for another host (from a decommissioning
  * node), or one for this node of a token it no longer owns, re-addressed to the replicas. When the mode's hints files
  * cannot hold it (a deletion time past 2038), it is refused, counted and answered with a failure, so that the sender
- * keeps it; outside the mode it is stored and acknowledged.
+ * keeps it; outside the mode it is stored and acknowledged. A re-addressed hint no replica takes is answered with a
+ * failure in the mode, acknowledged outside it.
  */
 public class Dse51HintVerbHandlerTest
 {
@@ -123,17 +124,40 @@ public class Dse51HintVerbHandlerTest
     @Test
     public void aReaddressedHintThatTheModeRefusesIsAnsweredWithAFailure() throws IOException
     {
-        readdressed(StorageCompatibilityMode.DSE_5_1, "readdressed-refused", Verb.FAILURE_RSP, 0);
+        readdressed(StorageCompatibilityMode.DSE_5_1, "readdressed-refused", Verb.FAILURE_RSP, 0, 1);
     }
 
     @Test
     public void aReaddressedHintIsStoredAndAcknowledgedOutsideTheMode() throws IOException
     {
-        readdressed(StorageCompatibilityMode.NONE, "readdressed-stored", Verb.HINT_RSP, 1);
+        readdressed(StorageCompatibilityMode.NONE, "readdressed-stored", Verb.HINT_RSP, 1, 0);
+    }
+
+    /**
+     * A hint re-addressed to replicas none of which takes a hint (hinted handoff disabled) is stored for no one: in the
+     * DSE modes it is answered with a failure, so that the sender keeps it instead of counting it as delivered; outside
+     * them it is acknowledged and dropped, as before.
+     */
+    @Test
+    public void aReaddressedHintNoReplicaTakesIsAnsweredWithAFailureInTheDseModes() throws IOException
+    {
+        boolean enabledBefore = DatabaseDescriptor.hintedHandoffEnabled();
+        DatabaseDescriptor.setHintedHandoffEnabled(false);
+        try
+        {
+            readdressed(StorageCompatibilityMode.DSE_5_1, "readdressed-to-none-in-the-mode", Verb.FAILURE_RSP, 0, 0);
+            sent.clear();
+            readdressed(StorageCompatibilityMode.NONE, "readdressed-to-none", Verb.HINT_RSP, 0, 0);
+        }
+        finally
+        {
+            DatabaseDescriptor.setHintedHandoffEnabled(enabledBefore);
+        }
     }
 
     /** A hint for this node of a key a down peer owns, re-addressed to the peer. */
-    private void readdressed(StorageCompatibilityMode mode, String key, Verb answer, int stored) throws IOException
+    private void readdressed(StorageCompatibilityMode mode, String key, Verb answer, int stored, int refused)
+    throws IOException
     {
         TokenMetadata metadata = StorageService.instance.getTokenMetadata();
         InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.6");
@@ -149,7 +173,7 @@ public class Dse51HintVerbHandlerTest
 
             HintVerbHandler.instance.doVerb(received);
 
-            assertThat(DseCompatRefusals.count(Dse51Hints.REFUSED_HINT)).isEqualTo(refusedBefore + 1 - stored);
+            assertThat(DseCompatRefusals.count(Dse51Hints.REFUSED_HINT)).isEqualTo(refusedBefore + refused);
             assertThat(StorageMetrics.totalHints.getCount()).isEqualTo(hints + stored);
             assertAnswered(received, answer);
         }

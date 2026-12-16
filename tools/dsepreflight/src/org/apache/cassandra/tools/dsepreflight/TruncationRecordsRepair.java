@@ -162,6 +162,8 @@ final class TruncationRecordsRepair
                     comparison.nodesLocal.size() + " in " + nodes.resolve("local"));
         if (comparison.missing.isEmpty())
         {
+            // a copy whose directory sync failed may have left the records in the file, not yet durable
+            Dse6TruncationRecords.syncDirectory(nodes);
             out.println("Nothing to copy: " + nodes.resolve("local") + " holds every record of system.local");
             return;
         }
