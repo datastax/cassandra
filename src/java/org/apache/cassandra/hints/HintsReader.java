@@ -63,6 +63,10 @@ class HintsReader implements AutoCloseable, Iterable<HintsReader.Page>
     @Nullable
     private final RateLimiter rateLimiter;
 
+    // the position of the record (its size first) of the first hint skipped because it fails its trailing checksum,
+    // -1 if none
+    private long firstHintFailingItsChecksum = -1;
+
     protected HintsReader(HintsDescriptor descriptor, File file, ChecksummedDataInput reader, RateLimiter rateLimiter)
     {
         this.descriptor = descriptor;
@@ -125,6 +129,24 @@ class HintsReader implements AutoCloseable, Iterable<HintsReader.Page>
     public ChecksummedDataInput getInput()
     {
         return input;
+    }
+
+    /**
+     * @return the position of the record of the first hint read so far that failed its trailing checksum and was
+     * skipped, or -1
+     */
+    long firstHintFailingItsChecksum()
+    {
+        return firstHintFailingItsChecksum;
+    }
+
+    /** @return the position of the hint, past its size and the size's checksum, that failed its trailing checksum */
+    private long skippedHintFailingItsChecksum(int size)
+    {
+        long position = input.getPosition() - size - 4;
+        if (firstHintFailingItsChecksum < 0)
+            firstHintFailingItsChecksum = position - 8;
+        return position;
     }
 
     final class Page
@@ -260,7 +282,7 @@ class HintsReader implements AutoCloseable, Iterable<HintsReader.Page>
             logger.warn("Failed to read a hint for {}: {} - digest mismatch for hint at position {} in file {}",
                         HintsEndpointProvider.instance.endpointForHost(descriptor.hostId),
                         descriptor.hostId,
-                        input.getPosition() - size - 4,
+                        skippedHintFailingItsChecksum(size),
                         descriptor.fileName());
             return null;
         }
@@ -348,7 +370,7 @@ class HintsReader implements AutoCloseable, Iterable<HintsReader.Page>
             // log a warning and skip the corrupted entry
             logger.warn("Failed to read a hint for {} - digest mismatch for hint at position {} in file {}",
                         descriptor.hostId,
-                        input.getPosition() - size - 4,
+                        skippedHintFailingItsChecksum(size),
                         descriptor.fileName());
             return null;
         }

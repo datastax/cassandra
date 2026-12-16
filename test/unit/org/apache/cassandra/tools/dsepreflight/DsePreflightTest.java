@@ -20,9 +20,11 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
@@ -1247,6 +1249,64 @@ public class DsePreflightTest
         assertThat(assertReady(run(node)).messages("HINTS_DAMAGED"))
         .isEqualTo("hints files of HCD 2.0 that cannot be read to their end, which DSE does not deliver whole: " +
                    name + " (IOException: its header gives parameters of " + large.length() + " bytes)");
+    }
+
+    /**
+     * A version-1 hints file of HCD 2.0 that the check cannot read here blocks as unverified, not as damaged: an
+     * encrypting compressor, an encryption parameter, a compressed block larger than any array.
+     */
+    @Test
+    public void hintsFilesOfHcdTheCheckCannotReadHereBlock() throws IOException
+    {
+        DseNodeFixture node = node();
+        UUID hostId = UUID.randomUUID();
+        long timestamp = 1790335633208L;
+        Path file = node.hints.resolve(hostId + "-" + timestamp + "-1.hints");
+        String prefix = "hints files of HCD 2.0 this check cannot read to their end: " + file.getFileName() + " (";
+
+        writeHintsHeader(file, 1, timestamp, hostId, "{\"compression\":{\"class_name\":\"EncryptingLZ4Compressor\"}}");
+        Run encrypting = assertBlocked(run(node), "HINTS_UNVERIFIED");
+        assertThat(encrypting.messages("HINTS_UNVERIFIED"))
+        .isEqualTo(prefix + "its compressor EncryptingLZ4Compressor encrypts, and this software does not have it)");
+        assertThat(encrypting.findings("HINTS_DAMAGED")).isEmpty();
+
+        writeHintsHeader(file, 1, timestamp, hostId, "{\"encryption\":{\"cipher\":\"AES/CBC/PKCS5Padding\"}}");
+        assertThat(assertBlocked(run(node), "HINTS_UNVERIFIED").messages("HINTS_UNVERIFIED"))
+        .isEqualTo(prefix + "its descriptor has an encryption parameter, which this check does not read)");
+
+        // a block larger than any array, whatever the heap of the check
+        String lz4 = "{\"compression\":{\"class_name\":\"LZ4Compressor\"}}";
+        writeHintsHeader(file, 1, timestamp, hostId, lz4);
+        Files.write(file, ByteBuffer.allocate(8 + 16).putInt(Integer.MAX_VALUE).putInt(16).array(),
+                    StandardOpenOption.APPEND);
+        Run large = assertBlocked(run(node), "HINTS_UNVERIFIED");
+        assertThat(large.messages("HINTS_UNVERIFIED"))
+        .isEqualTo(prefix + "a compressed block of 16 bytes, " + Integer.MAX_VALUE + " uncompressed, at byte " +
+                   (40 + lz4.length()) + " of the file, above what this JVM holds)");
+        assertThat(large.findings("HINTS_DAMAGED")).isEmpty();
+    }
+
+    /** A version-1 hints file of HCD 2.0 that the tool may not read blocks as unverified, not as damaged. */
+    @Test
+    public void aHintsFileOfHcdTheToolMayNotReadBlocks() throws IOException
+    {
+        DseNodeFixture node = node();
+        UUID hostId = UUID.randomUUID();
+        Path file = node.hints.resolve(hostId + "-1790335633208-1.hints");
+        String prefix = "hints files of HCD 2.0 this check cannot read to their end: " + file.getFileName() + " (";
+        Files.write(file, new byte[]{ 1 });
+        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("---------"));
+        try
+        {
+            Assume.assumeFalse("the file is still readable (the tests run as root)", Files.isReadable(file));
+            Run unreadable = assertBlocked(run(node), "HINTS_UNVERIFIED");
+            assertThat(unreadable.messages("HINTS_UNVERIFIED")).startsWith(prefix + "AccessDeniedException: ");
+            assertThat(unreadable.findings("HINTS_DAMAGED")).isEmpty();
+        }
+        finally
+        {
+            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"));
+        }
     }
 
     /**

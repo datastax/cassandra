@@ -46,6 +46,7 @@ import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+import org.junit.runner.RunWith;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.commitlog.CommitLogPosition;
@@ -53,6 +54,8 @@ import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.nodes.Dse6TruncationRecords;
 import org.apache.cassandra.nodes.NodesPersistence;
 import org.apache.cassandra.nodes.TruncationRecord;
+import org.jboss.byteman.contrib.bmunit.BMRule;
+import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -63,6 +66,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * entry keeps the later time and the later position of the two), the other keys of the file stay; the refusals; and
  * the blocking finding of the inspection of such a node until the copy.
  */
+@RunWith(BMUnitRunner.class)
 public class TruncationRecordsRepairTest
 {
     private static final UUID TABLE = UUID.fromString("f20a4b50-f655-11f1-b426-398594d9b8e2");
@@ -183,6 +187,33 @@ public class TruncationRecordsRepairTest
         assertThat(run.exitCode).isEqualTo(DsePreflight.EXIT_READY);
         assertThat(run.out).contains("Nothing to copy: " + local + " holds every record of system.local");
         assertThat(Files.getLastModifiedTime(local).toMillis()).isEqualTo(modified);
+    }
+
+    /**
+     * The sync of the directory fails after the rename of the new {@code nodes/local}: the copy fails, and so does the
+     * run again, which finds every record in the file but still syncs the directory.
+     */
+    @Test
+    @BMRule(name = "the sync of the nodes directory fails",
+            targetClass = "org.apache.cassandra.nodes.Dse6TruncationRecords",
+            targetMethod = "syncDirectory(java.nio.file.Path)",
+            targetLocation = "AT ENTRY",
+            action = "throw new org.apache.cassandra.io.FSWriteError(new java.io.IOException(\"fsync failed\"))")
+    public void aFailedDirectorySyncFailsTheCopyAndTheRunAgain() throws IOException
+    {
+        DseNodeFixture node = node();
+        Path local = nodes(node).resolve("local");
+        node.writeSystemLocal(hostId(node), blobs(TABLE, RECORD));
+
+        Run run = run(node);
+        assertThat(run.exitCode).isEqualTo(DsePreflight.EXIT_ERROR);
+        assertThat(run.err).startsWith("the truncation records were not copied: ").contains("fsync failed");
+        assertThat(Dse6TruncationRecords.read(local)).containsEntry(TABLE, RECORD);
+
+        run = run(node);
+        assertThat(run.exitCode).isEqualTo(DsePreflight.EXIT_ERROR);
+        assertThat(run.err).startsWith("the truncation records were not copied: ").contains("fsync failed");
+        assertThat(run.out).doesNotContain("Nothing to copy");
     }
 
     @Test
