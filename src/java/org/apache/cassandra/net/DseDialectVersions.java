@@ -114,9 +114,10 @@ public final class DseDialectVersions
 
     /**
      * In the DSE 6 mode, records the {@code NET_VERSION} {@code value} that {@code peer} gossips: a DSE version as the
-     * dialect; 12, which a node of this software gossips for DSE's sake, never lowers a version a handshake negotiated
-     * (schema pulls, read digests and hints rely on it); a value that is not a messaging version (not a number, or
-     * negative) is ignored.
+     * dialect, unless the peer gossips a release that is not DSE 6's ({@link DsePeers#gossipsNonDse6Release}), as a
+     * node of this software does while it drains; 12, which a node of this software gossips for DSE's sake, never
+     * lowers a version a handshake negotiated (schema pulls, read digests and hints rely on it); a value that is not a
+     * messaging version (not a number, or negative) is ignored.
      */
     public static void recordGossipedNetVersion(InetAddressAndPort peer, String value)
     {
@@ -124,6 +125,13 @@ public final class DseDialectVersions
         if (version < 0)
         {
             logger.warn("Ignoring the NET_VERSION '{}' gossiped by {}: not a messaging version", value, peer);
+            return;
+        }
+        // a node of this software gossips DSE's version while it drains, for its DSE peers (this node included)
+        if (version >= DseCompat.DSE_HANDSHAKE_MIN
+            && DsePeers.gossipsNonDse6Release(Gossiper.instance.getEndpointStateForEndpoint(peer)))
+        {
+            logger.debug("Ignoring the NET_VERSION {} gossiped by {}: it does not run a DSE 6 release", version, peer);
             return;
         }
         DsePeers.warnIfNotDse6(peer, version);
@@ -184,10 +192,12 @@ public final class DseDialectVersions
         Integer kept = null;
         synchronized (versions)
         {
-            // a NET_VERSION of 12 or more but not a DSE one (256 or more) shows a node of this software
-            int gossiped = DsePeers.gossipedNetVersion(Gossiper.instance.getEndpointStateForEndpoint(peer));
-            keep = version < VERSION_40 && !peerIsDse
-                   && gossiped >= VERSION_40 && gossiped < DseCompat.DSE_HANDSHAKE_MIN;
+            // a NET_VERSION of 12 or more but not a DSE one (256 or more) shows a node of this software, and so does
+            // a DSE one with this software's release (a node that drains, DsePeers#sendDseVersionBeforeShutdown)
+            EndpointState state = Gossiper.instance.getEndpointStateForEndpoint(peer);
+            int gossiped = DsePeers.gossipedNetVersion(state);
+            keep = version < VERSION_40 && !peerIsDse && gossiped >= VERSION_40
+                   && (gossiped < DseCompat.DSE_HANDSHAKE_MIN || DsePeers.gossipedDseVersion(state) < 0);
             if (keep)
             {
                 kept = versions.getRawIfKnown(peer);

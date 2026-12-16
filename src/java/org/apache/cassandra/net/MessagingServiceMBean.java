@@ -154,9 +154,9 @@ public interface MessagingServiceMBean
     public String getStorageCompatibilityMode();
 
     /**
-     * The peers gossiping a DSE messaging version ({@code DsePeers#isDseVersion}) or, in a DSE mode, recorded at a
-     * pre-4.0 one, unless they gossip 4.0 or later, keyed by address with port, with their versions; the nodes that
-     * left the ring are not listed.
+     * The peers gossiping a DSE messaging version ({@code DsePeers#isDseVersion}; DSE's own not with a release of 5.0
+     * or later) or, in a DSE mode, recorded at a pre-4.0 one, unless they gossip 4.0 or later, keyed by address with
+     * port, with their versions; the nodes that left the ring are not listed.
      */
     public Map<String, String> getDsePeers();
 

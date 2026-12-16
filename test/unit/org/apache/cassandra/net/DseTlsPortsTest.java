@@ -293,7 +293,7 @@ public class DseTlsPortsTest
         {
             int storage = DatabaseDescriptor.getStoragePort();
             InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0." + (220 + i) + ':' + storage);
-            Gossiper.instance.initializeNodeUnsafe(peer, UUID.randomUUID(), versions[i], 1);
+            DseFixtures.gossipDse6Node(peer, releaseOf(versions[i]), versions[i]);
             try
             {
                 assertThat(DseTlsPorts.listensTlsOnStoragePort(peer)).as("version " + versions[i])
@@ -354,7 +354,7 @@ public class DseTlsPortsTest
         InetAddressAndPort dse68StoredAnnounced697 = InetAddressAndPort.getByName("127.0.0.250:" + storage);
         try
         {
-            Gossiper.instance.initializeNodeUnsafe(dse697Gossiped, UUID.randomUUID(), DseCompat.DSE_697_VERSION, 1);
+            DseFixtures.gossipDse6Node(dse697Gossiped, DseVersion.DSE_6_9_26, DseCompat.DSE_697_VERSION);
             // a saved endpoint after a restart: a gossip state with no NET_VERSION yet
             Gossiper.instance.addSavedEndpoint(dse68SavedState);
             // HCD 1.2 gossips its own current version, 101 by default, whatever version it speaks with this node: no
@@ -362,7 +362,7 @@ public class DseTlsPortsTest
             Gossiper.instance.initializeNodeUnsafe(hcd12AtTheDialect, UUID.randomUUID(), VERSION_DS_11, 1);
             Nodes.peers().update(dse68SavedState, p -> p.setReleaseVersion(DSE_68_RELEASE), true);
             Nodes.peers().update(hcd12AtTheDialect, p -> p.setReleaseVersion(DSE_68_RELEASE), true);
-            Gossiper.instance.initializeNodeUnsafe(dse68Gossiped, UUID.randomUUID(), DseCompat.DSE_681_VERSION, 1);
+            DseFixtures.gossipDse6Node(dse68Gossiped, DseVersion.DSE_6_8_65, DseCompat.DSE_681_VERSION);
             Gossiper.instance.initializeNodeUnsafe(upgradedGossiped, UUID.randomUUID(), VERSION_40, 1);
             Nodes.peers().update(dse69Stored, p -> p.setReleaseVersion(DSE_69_RELEASE), true);
             Nodes.peers().update(dse68Stored, p -> p.setReleaseVersion(DSE_68_RELEASE), true);
@@ -372,8 +372,8 @@ public class DseTlsPortsTest
             AnnouncedDsePeers.record(rolledBackTo69.getAddress(), DseCompat.DSE_69_VERSION);
             Gossiper.instance.initializeNodeUnsafe(rolledBackTo697, UUID.randomUUID(), VERSION_40, 1);
             AnnouncedDsePeers.record(rolledBackTo697.getAddress(), DseCompat.DSE_697_VERSION);
-            Gossiper.instance.initializeNodeUnsafe(dse68GossipedAnnounced697, UUID.randomUUID(),
-                                                   DseCompat.DSE_681_VERSION, 1);
+            DseFixtures.gossipDse6Node(dse68GossipedAnnounced697, DseVersion.DSE_6_8_65,
+                                       DseCompat.DSE_681_VERSION);
             AnnouncedDsePeers.record(dse68GossipedAnnounced697.getAddress(), DseCompat.DSE_697_VERSION);
             Nodes.peers().update(dse68StoredAnnounced697, p -> p.setReleaseVersion(DSE_68_RELEASE), true);
             AnnouncedDsePeers.record(dse68StoredAnnounced697.getAddress(), DseCompat.DSE_697_VERSION);
@@ -597,6 +597,12 @@ public class DseTlsPortsTest
         return context.getSocketFactory().createSocket(to.getAddress(), to.getPort(), from.getAddress(), 0);
     }
 
+    /** The DSE release whose node gossips {@code dseVersion}: 6.9.26 from 6.9 on, 6.8.65 before. */
+    private static DseVersion releaseOf(int dseVersion)
+    {
+        return dseVersion >= DseCompat.DSE_69_VERSION ? DseVersion.DSE_6_9_26 : DseVersion.DSE_6_8_65;
+    }
+
     private static void connectsOnPort(InetAddressAndPort peer, int gossipedDseVersion, int port) throws Throwable
     {
         EndpointMessagingVersions versions = MessagingService.instance().versions;
@@ -612,7 +618,7 @@ public class DseTlsPortsTest
         {
             inbound.open().sync();
             assertThat(inbound.sockets()).extracting(s -> s.settings.bindAddress).containsExactly(peer.withPort(port));
-            Gossiper.instance.initializeNodeUnsafe(peer, UUID.randomUUID(), gossipedDseVersion, 1);
+            DseFixtures.gossipDse6Node(peer, releaseOf(gossipedDseVersion), gossipedDseVersion);
             versions.reset(peer);
             versions.assume(peer, DSE_DIALECT);
             connection = DseTlsFallbackTest.initiateOutbound(peer);
@@ -648,7 +654,7 @@ public class DseTlsPortsTest
         try
         {
             Gossiper.instance.initializeNodeUnsafe(gossiped, UUID.randomUUID(), DSE_DIALECT, 1);
-            Gossiper.instance.initializeNodeUnsafe(dse697, UUID.randomUUID(), DseCompat.DSE_697_VERSION, 1);
+            DseFixtures.gossipDse6Node(dse697, DseVersion.DSE_6_9_26, DseCompat.DSE_697_VERSION);
             CassandraVersion release = new CassandraVersion(Dse51Fixtures.RELEASE_VERSION);
             Nodes.peers().update(stored, p -> p.setReleaseVersion(release), true);
             mode(StorageCompatibilityMode.DSE_5_1);

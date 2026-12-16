@@ -2933,6 +2933,20 @@ public class Gossiper implements IFailureDetectionEventListener, GossiperMBean, 
         MessagingService.instance().send(message, to);
     }
 
+    /**
+     * A {@code GOSSIP_DIGEST_ACK2} carrying this node's heartbeat and its own states of version {@code fromVersion} or
+     * later: a peer applies them without a gossip round of its own.
+     */
+    public Message<GossipDigestAck2> ownStatesAck2(int fromVersion)
+    {
+        InetAddressAndPort self = getBroadcastAddressAndPort();
+        // a new EndpointState, which does not change between serializedSize and serialize
+        EndpointState states = getStateForVersionBiggerThan(self, fromVersion - 1);
+        if (states == null)
+            throw new IllegalStateException("No local gossip state of version " + fromVersion + " or later");
+        return Message.out(Verb.GOSSIP_DIGEST_ACK2, new GossipDigestAck2(Collections.singletonMap(self, states)));
+    }
+
     public void unsafeSendLocalEndpointStateTo(InetAddressAndPort ep)
     {
         /* Update the local heartbeat counter. */

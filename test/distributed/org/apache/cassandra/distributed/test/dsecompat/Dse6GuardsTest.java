@@ -44,9 +44,12 @@ import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.api.NodeToolResult;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
+import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.exceptions.StartupException;
+import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.Gossiper;
+import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.io.sstable.SequenceBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.util.File;
@@ -308,12 +311,17 @@ public class Dse6GuardsTest extends TestBaseImpl
     {
         try (Cluster cluster = formerDseNodes(1, Dse6GuardsTest::fourNodeTopology))
         {
-            // node 1 gossips a DSE node, as an upgraded node does while DSE nodes remain (DSE's own NET_VERSION)
+            String dseRelease = DseVersion.DSE_6_9_26.releaseVersion;
+            // node 1 gossips a DSE node, as an upgraded node does while DSE nodes remain (DSE's own NET_VERSION and
+            // release)
             cluster.get(1).runOnInstance(() -> Gossiper.runInGossipStageBlocking(() -> {
                 try
                 {
-                    Gossiper.instance.initializeNodeUnsafe(InetAddressAndPort.getByName(DSE_NODE), UUID.randomUUID(),
-                                                           1536, 1);
+                    InetAddressAndPort dseNode = InetAddressAndPort.getByName(DSE_NODE);
+                    Gossiper.instance.initializeNodeUnsafe(dseNode, UUID.randomUUID(), 1536, 1);
+                    VersionedValue release = StorageService.instance.valueFactory.releaseVersion(dseRelease);
+                    Gossiper.instance.getEndpointStateForEndpoint(dseNode)
+                                     .addApplicationState(ApplicationState.RELEASE_VERSION, release);
                 }
                 catch (UnknownHostException e)
                 {
