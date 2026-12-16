@@ -42,6 +42,7 @@ import static org.apache.cassandra.config.DatabaseDescriptor.getSelectedSSTableF
 import static org.apache.cassandra.config.DatabaseDescriptor.getStorageCompatibilityMode;
 import static org.apache.cassandra.config.DatabaseDescriptor.isClientInitialized;
 import static org.apache.cassandra.config.DatabaseDescriptor.isClientOrToolInitialized;
+import static org.apache.cassandra.config.DatabaseDescriptor.isToolInitialized;
 import static org.apache.cassandra.net.DseCompatRefusals.Reason.ROLLBACK_UNREADABLE;
 
 /**
@@ -91,14 +92,18 @@ public final class DseCompatibilityConfig
      * In the DSE modes, checks (and for the sstable settings forces) what DSE needs to read this node's output after a
      * rollback; for a client in {@code CASSANDRA_4}, selects the big format, the only one the node writes. Must run
      * before {@code BtiFormat} and {@code BigFormat} initialise: they read their version once. Tools and clients
-     * inherit the on-disk half from their configured mode; a client, which reads no {@code cassandra.yaml}, takes it
-     * from {@code cassandra.client.storage_compatibility_mode}, in any mode.
+     * inherit the on-disk half from their configured mode: a tool from its {@code cassandra.yaml}, or the mode of a
+     * node without the key there; a client, which reads no {@code cassandra.yaml}, from
+     * {@code cassandra.client.storage_compatibility_mode}, in any mode.
      */
     static void apply(Config conf)
     {
         // a client reads no cassandra.yaml: the storage mode whose on-disk output it writes comes from a property
         if (isClientInitialized() && conf != null && CLIENT_STORAGE_COMPATIBILITY_MODE.isPresent())
             conf.storage_compatibility_mode = clientStorageCompatibilityMode();
+        // a tool reads the node's cassandra.yaml: without the key it writes as a node with that file runs
+        if (isToolInitialized() && conf != null && conf.storage_compatibility_mode == null)
+            conf.storage_compatibility_mode = DatabaseDescriptor.getDefaultStorageCompatibilityMode();
 
         // as DatabaseDescriptor.getOnDiskStorageCompatibilityMode(), but from the conf being applied
         StorageCompatibilityMode storageMode = isClientOrToolInitialized()
@@ -383,12 +388,16 @@ public final class DseCompatibilityConfig
             else
                 checkDse51ChecksumType(storageMode);
         }
-        if (isStorageModeConfigured())
+        if (checksTheVersion())
             checkLatestVersion(storageMode, getSelectedSSTableFormat());
     }
 
-    /** Without a configured mode a tool or client writes as in {@code NONE} and its version is not checked. */
-    private static boolean isStorageModeConfigured()
+    /**
+     * Whether the version of a tool or client is checked: a tool always has a mode ({@link #apply(Config)}). A client
+     * without {@code cassandra.client.storage_compatibility_mode} writes as in {@code NONE} and keeps writing what it
+     * wrote before the modes applied to clients, unchecked.
+     */
+    private static boolean checksTheVersion()
     {
         Config conf = DatabaseDescriptor.getRawConfig();
         return conf != null && conf.storage_compatibility_mode != null;
@@ -414,7 +423,7 @@ public final class DseCompatibilityConfig
                                            storageMode.isDse6() ? "its own trie format" : "the big format");
             throw new ConfigurationException(message, false);
         }
-        if (isStorageModeConfigured())
+        if (checksTheVersion())
             checkLatestVersion(storageMode, format);
     }
 
