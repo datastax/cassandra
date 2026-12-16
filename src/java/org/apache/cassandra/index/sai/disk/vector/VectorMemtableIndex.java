@@ -33,6 +33,7 @@ import java.util.concurrent.atomic.LongAdder;
 import java.util.function.ToIntFunction;
 import javax.annotation.Nullable;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.util.concurrent.Runnables;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -510,6 +511,13 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
     public boolean isEmpty()
     {
         return graph.isEmpty();
+    }
+
+    /** The JVector graph that searches of this index read, for tests. */
+    @VisibleForTesting
+    public Object searchedGraph()
+    {
+        return graph.builder().getGraph();
     }
 
     @Nullable
