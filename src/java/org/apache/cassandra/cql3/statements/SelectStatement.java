@@ -492,7 +492,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
             boolean sharedSensors = query instanceof SinglePartitionReadQuery.Group
                                     && ((SinglePartitionReadQuery.Group<?>) query).queries.size() > 1;
             if (sharedSensors)
-                StorageProxy.beginSharedReadSensors(table);
+                StorageProxy.beginSharedReadSensors(table, cl);
             try
             {
                 QueryPager pager = getPager(query, options);
