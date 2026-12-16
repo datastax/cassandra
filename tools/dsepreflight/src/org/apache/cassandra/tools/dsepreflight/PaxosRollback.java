@@ -1149,18 +1149,14 @@ final class PaxosRollback
     /**
      * The read at LOCAL_SERIAL of {@code EverywhereStrategy}, of 2 replicas or more in this data center. A round
      * prepares on a quorum of this data center's replicas; an upgraded node and DSE 5.1 also count every replica of
-     * the keyspace for LOCAL_QUORUM, DSE 6 those of the data center.
-     * <ul>
-     * <li>{@code READ} where an upgraded node finds its quorum up in this data center without this node: before DSE
-     * starts, any node of this data center can run the read, and every quorum it prepares on meets the replicas of
-     * a round this node took part in.</li>
-     * <li>{@code AFTER_START}, through this node once DSE runs on it, where this data center has an even number of
-     * replicas, so that every quorum with this node meets the others of such a round, and the release it goes back
-     * to finds its LOCAL_QUORUM there.</li>
-     * <li>{@code MANUAL} otherwise: before DSE starts through a DSE 6 node of this data center, which needs less
-     * than an upgraded node, else not protected; on DSE 5.1, or where the quorum is above this data center's
-     * replicas, not protected.</li>
-     * </ul>
+     * the keyspace for LOCAL_QUORUM, DSE 6 those of the data center. {@code READ} where an upgraded node finds its
+     * quorum up in this data center without this node: before DSE starts, any node of this data center can run the
+     * read, and every quorum it prepares on meets the replicas of a round this node took part in. Else
+     * {@code AFTER_START}, through this node once DSE runs on it, where this data center has an even number of
+     * replicas, so that every quorum with this node meets the others of such a round, and the release it goes back to
+     * finds its LOCAL_QUORUM there. Else {@code MANUAL}: before DSE starts through a DSE 6 node of this data center,
+     * which needs less than an upgraded node, else not protected; on DSE 5.1, or where the quorum is above this data
+     * center's replicas, not protected.
      */
     private PaxosRollbackReport.Read readEverywhere(String consistency, Replication replication, String prefix)
     {
