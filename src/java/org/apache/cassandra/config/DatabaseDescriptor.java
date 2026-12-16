@@ -247,7 +247,10 @@ public class DatabaseDescriptor
 
     private static ImmutableMap<String, SSTableFormat<?, ?>> sstableFormats;
     private static volatile SSTableFormat<?, ?> selectedSSTableFormat;
-    private static StorageCompatibilityMode storageCompatibilityMode = CassandraRelevantProperties.TEST_STORAGE_COMPATIBILITY_MODE.getEnum(true, StorageCompatibilityMode.class);
+    /** The mode of a node whose cassandra.yaml has no {@code storage_compatibility_mode}. */
+    private static final StorageCompatibilityMode defaultStorageCompatibilityMode =
+        CassandraRelevantProperties.TEST_STORAGE_COMPATIBILITY_MODE.getEnum(true, StorageCompatibilityMode.class);
+    private static StorageCompatibilityMode storageCompatibilityMode = defaultStorageCompatibilityMode;
 
     private static Function<CommitLog, AbstractCommitLogSegmentManager> commitLogSegmentMgrProvider = c -> DatabaseDescriptor.isCDCEnabled()
                                                                                                            ? new CommitLogSegmentManagerCDC(c, DatabaseDescriptor.getCommitLogLocation())
@@ -5506,6 +5509,12 @@ public class DatabaseDescriptor
         return storageCompatibilityMode;
     }
 
+    /** The mode a node runs in when its cassandra.yaml has no {@code storage_compatibility_mode}. */
+    public static StorageCompatibilityMode getDefaultStorageCompatibilityMode()
+    {
+        return defaultStorageCompatibilityMode;
+    }
+
     @VisibleForTesting
     public static void setStorageCompatibilityMode(StorageCompatibilityMode mode)
     {
@@ -5515,8 +5524,8 @@ public class DatabaseDescriptor
     /**
      * The storage compatibility mode that governs what this process writes on disk: the node's mode, or the configured
      * one for tools and clients, which run with the storage mode {@code NONE} but must write what the node writes (a
-     * tool takes it from {@code cassandra.yaml}, a client from {@code cassandra.client.storage_compatibility_mode});
-     * {@code NONE} for a tool or client with none configured.
+     * tool takes it from {@code cassandra.yaml}, or the node's default when the key is missing; a client from
+     * {@code cassandra.client.storage_compatibility_mode}); {@code NONE} for a client without the property.
      */
     public static StorageCompatibilityMode getOnDiskStorageCompatibilityMode()
     {

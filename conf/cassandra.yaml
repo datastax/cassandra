@@ -2330,8 +2330,8 @@ drop_compact_storage_enabled: false
 # The chosen storage compatibility mode will determine the versions of the written sstables, commitlogs, hints, etc.
 # Offline tools that read this file (sstableupgrade, sstablescrub, sstablesplit) write sstables as a node in this mode
 # does; a client that reads no cassandra.yaml, such as CQLSSTableWriter, takes the mode from the system property
-# cassandra.client.storage_compatibility_mode. Keep the key set: without it a node runs in HCD_1, but the tools write
-# as in NONE.
+# cassandra.client.storage_compatibility_mode. Without the key a node runs in HCD_1, and the tools reading this file
+# write as a node in HCD_1 does.
 #
 # This will also determine if certain features that depend on newer formats are available. For example, extended TTL
 # (up to 2106) depends on the sstable, commit-log, hints, and messaging versions introduced by Cassandra 5.0, so that
