@@ -704,7 +704,7 @@ public class OnDiskTrieWriterTest
         }
     }
 
-    /// The data trie of a deletion-aware trie has its own writer.
+    /// The live trie of a deletion-aware trie has its own writer.
     @Test
     public void testAlternateBranchStyleIsNotWrittenHere()
     {

@@ -274,7 +274,7 @@ public class OnDiskDeletionAwareTrieTest
         }
     }
 
-    /// The shape of a partition deletion: no live content at all, so the data trie is a single node that carries a
+    /// The shape of a partition deletion: no live content at all, so the live trie is a single node that carries a
     /// deletion branch and has no children. Walking it, the cursor runs out of the data node at once, and the walks that
     /// drive several cursors in parallel read the exhausted position back from [Cursor#encodedPosition] rather than
     /// from the return value -- a cursor still reporting the node there makes them go round forever.
@@ -787,7 +787,7 @@ public class OnDiskDeletionAwareTrieTest
         }
     }
 
-    /// Two cursors are live over one trie at the same time: the parent walking the data trie, and the deletion
+    /// Two cursors are live over one trie at the same time: the parent walking the live trie, and the deletion
     /// branch cursor taken from it. Each holds on to the data it was given while the other reads elsewhere in the
     /// file. The trie built here deliberately spans more than one buffer, which is the condition the tests above
     /// miss -- theirs all fit in a single one, where any two cursors are handed the same bytes anyway.
@@ -1144,7 +1144,7 @@ public class OnDiskDeletionAwareTrieTest
             }
     }
 
-    /// Walks the data trie, and at every position walks to exhaustion the deletion branch it introduces and the tails
+    /// Walks the live trie, and at every position walks to exhaustion the deletion branch it introduces and the tails
     /// of both, while the data cursor stays where it is. The keys here are long enough for the walk to stop in the
     /// middle of a chain node, where the tail's root has no code byte of its own in the file; the shorter keys used
     /// by [#testTailsOfADeletionBranch] never land there.

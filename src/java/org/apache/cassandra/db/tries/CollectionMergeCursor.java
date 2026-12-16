@@ -932,7 +932,7 @@ abstract class CollectionMergeCursor<T, C extends Cursor<T>> implements Cursor<T
                         source = new Plain<>(resolver, dir, inputs, DeletionAwareCursor::tailCursor);
                     }
 
-                    return new RangeApplyCursor.DeletionAwareDataBranch<>(deleter, deletions, source);
+                    return new RangeApplyCursor.DeletionAwareLiveBranch<>(deleter, deletions, source);
                 }
             }
 

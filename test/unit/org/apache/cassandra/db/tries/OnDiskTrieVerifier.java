@@ -33,7 +33,7 @@ import java.util.Map;
 ///
 /// Starting from the root position it decodes every node that can be reached, and checks that:
 /// - every pointer (explicit pointers, the implicit first child of sparse and bitmap nodes, the child of chain and
-///   prefix nodes, the target of a relay, the deletion branch pointer of a deletion-aware data trie) leads backwards to
+///   prefix nodes, the target of a relay, the deletion branch pointer of a deletion-aware live trie) leads backwards to
 ///   a position inside the data, and no node is referenced more than once;
 /// - the extents of the decoded nodes do not overlap, i.e. every pointer leads to the end of a node and not into the
 ///   middle of one;
@@ -105,7 +105,7 @@ final class OnDiskTrieVerifier
         long start;
         /// Bytes per pointer for the types that store pointers.
         int pointerBytes;
-        /// The positions this node refers to, in ascending order of transition (in a deletion-aware data trie the
+        /// The positions this node refers to, in ascending order of transition (in a deletion-aware live trie the
         /// deletion branch of a prefix node comes first). Null if none.
         long[] targets;
         /// The transition of each target for sparse, bitmap and dense nodes; the transitions of a chain node in the
@@ -360,7 +360,7 @@ final class OnDiskTrieVerifier
         return this;
     }
 
-    /// The trie is the data trie of a deletion-aware trie: the ascent-side slot of a prefix node holds the position
+    /// The trie is the live trie of a deletion-aware trie: the ascent-side slot of a prefix node holds the position
     /// of the root of the node's deletion branch, which is a range trie.
     OnDiskTrieVerifier deletionAware()
     {

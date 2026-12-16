@@ -50,7 +50,7 @@ public class RootReturnPathWalkTest
         assertEquals(Arrays.asList("a=a", "="), entries);
     }
 
-    /// The same for the walk of a deletion-aware trie, which takes the path bytes of its data trie itself.
+    /// The same for the walk of a deletion-aware trie, which takes the path bytes of its live trie itself.
     @Test
     public void testDeletionAwareProcess() throws TrieSpaceExhaustedException
     {
