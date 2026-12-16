@@ -454,8 +454,7 @@ public class StorageAttachedIndex implements Index
     private Future<?> startInitialBuild(ColumnFamilyStore baseCfs, boolean validate, boolean skipIndexBuild)
     {
         // The table takes a version that can write the new index, which the memtables created from the flush below use.
-        StorageAttachedIndexGroup tableGroup = StorageAttachedIndexGroup.getIndexGroup(baseCfs);
-        tableGroup.currentVersion(tableGroup.getIndexes());
+        StorageAttachedIndexGroup.getIndexGroup(baseCfs).currentVersion();
 
         if (skipIndexBuild)
         {

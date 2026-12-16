@@ -120,7 +120,7 @@ public class StorageAttachedIndexGroup implements Index.Group, INotificationCons
                             ? Optional.of(new TableStateMetrics(baseCfs.metadata(), this))
                             : Optional.empty();
         this.groupMetrics = new IndexGroupMetrics(baseCfs.metadata(), this);
-        this.contextManager = new SSTableContextManager(baseCfs.getTracker(), () -> currentVersion(getIndexes()));
+        this.contextManager = new SSTableContextManager(baseCfs.getTracker(), this::currentVersion);
         this.version = versionForNewSSTables(baseCfs);
 
         Tracker tracker = baseCfs.getTracker();
@@ -633,6 +633,14 @@ public class StorageAttachedIndexGroup implements Index.Group, INotificationCons
     }
 
     /**
+     * @return the SAI version of the table for its current indexes (see {@link #currentVersion(Collection)})
+     */
+    public Version currentVersion()
+    {
+        return currentVersion(getIndexes());
+    }
+
+    /**
      * Decides the SAI version of the table for the provided indexes from the version selected for its keyspace (see
      * {@link Version#forTable}), and records it as the table's version. Memtables created afterwards take the recorded
      * version, while existing memtables keep theirs.
@@ -668,7 +676,7 @@ public class StorageAttachedIndexGroup implements Index.Group, INotificationCons
      */
     public Version memtableVersion(Memtable memtable)
     {
-        return memtableVersions.computeIfAbsent(memtable, m -> currentVersion(getIndexes()));
+        return memtableVersions.computeIfAbsent(memtable, m -> currentVersion());
     }
 
     /**
