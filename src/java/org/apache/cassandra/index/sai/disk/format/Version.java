@@ -385,9 +385,12 @@ public class Version implements Comparable<Version>
 
         /**
          * Default version selector that uses the same version for all keyspaces: the one the DSE release of a DSE 6
-         * storage compatibility mode writes ({@link DatabaseDescriptor#getConfiguredStorageCompatibilityMode()}).
-         * Otherwise, unless the version is set explicitly, a node in a storage compatibility mode before 5.0 uses
-         * {@link #EC}, which every HCD 1.2 release reads, so the node can still roll back.
+         * storage compatibility mode writes, taken from the configured mode
+         * ({@link DatabaseDescriptor#getConfiguredStorageCompatibilityMode()}), so that a tool or client configured
+         * with that mode writes it too. Otherwise, unless the version is set explicitly, a node in a storage
+         * compatibility mode before 5.0 uses {@link #EC}, which every HCD 1.2 release reads, so the node can still
+         * roll back; a tool or client, which runs with the mode {@code NONE}, uses {@link #DEFAULT_VERSION} whatever
+         * its configured mode.
          */
         Selector DEFAULT = keyspace -> {
             switch (DatabaseDescriptor.getConfiguredStorageCompatibilityMode())
