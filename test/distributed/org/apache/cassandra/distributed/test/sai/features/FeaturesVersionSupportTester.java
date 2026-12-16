@@ -109,8 +109,7 @@ public abstract class FeaturesVersionSupportTester extends TestBaseImpl
             // Filter FeatureNeedsIndexRebuildException for both vector and BM25.
             if (className.contains("FeatureNeedsIndexRebuildException") &&
                 (message.contains("does not support vector indexes") ||
-                 message.contains("does not support BM25 scoring") ||
-                 message.contains("has the partition-aware version aa")))
+                 message.contains("does not support BM25 scoring")))
                 return true;
 
             return false;
