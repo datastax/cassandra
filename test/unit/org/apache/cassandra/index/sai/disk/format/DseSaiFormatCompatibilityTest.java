@@ -109,7 +109,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * <p>
  * Reading: the fixture sstable is placed in the table directory and opened the way a node opens the sstables it
  * finds at start, then the index is registered the way the table registers it at start; the index must serve DSE's
- * files as they are, without building anything, at the version of the DSE release, at the default one and at ec.
+ * files as they are, without building anything, at the version of the DSE release and at the default one.
  * <p>
  * Writing: at the version of the DSE release, this tree writes the rows of the fixture and flushes; its index files
  * must carry the components, file names, headers, footers and decoded metadata of DSE's files of the same version, and
@@ -282,33 +282,20 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
     }
 
     /**
-     * Outside the DSE 6 storage modes the node writes {@link #DEFAULT_SAI_VERSION} or, in the other modes before 5,
-     * ec, but it reads each sstable's index at the version its file names carry: DSE's files are served as they are,
-     * and a flush adds an sstable with an index at the version written. A rebuild of the index of DSE's sstable writes
-     * it at DSE's version again.
+     * From UPGRADING on the node writes {@link #DEFAULT_SAI_VERSION}, but it reads each sstable's index at the version
+     * its file names carry: DSE's files are served as they are, and a flush adds an sstable with an index at the
+     * default version. A rebuild of the index of DSE's sstable writes it at DSE's version again.
      */
     @Test
     public void readsDse68IndexAtTheDefaultVersion() throws Throwable
     {
-        readsDseIndexAtVersion(DseVersion.DSE_6_8_65, DEFAULT_SAI_VERSION);
+        readsDseIndexAtTheDefaultVersion(DseVersion.DSE_6_8_65);
     }
 
     @Test
     public void readsDse69IndexAtTheDefaultVersion() throws Throwable
     {
-        readsDseIndexAtVersion(DseVersion.DSE_6_9_26, DEFAULT_SAI_VERSION);
-    }
-
-    @Test
-    public void readsDse68IndexAtEc() throws Throwable
-    {
-        readsDseIndexAtVersion(DseVersion.DSE_6_8_65, Version.EC);
-    }
-
-    @Test
-    public void readsDse69IndexAtEc() throws Throwable
-    {
-        readsDseIndexAtVersion(DseVersion.DSE_6_9_26, Version.EC);
+        readsDseIndexAtTheDefaultVersion(DseVersion.DSE_6_9_26);
     }
 
     /**
@@ -453,18 +440,7 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
     @Test
     public void verifyChecksTheTermsAtTheDefaultVersion() throws Throwable
     {
-        verifyChecksTheTermsAt(DEFAULT_SAI_VERSION);
-    }
-
-    @Test
-    public void verifyChecksTheTermsAtEc() throws Throwable
-    {
-        verifyChecksTheTermsAt(Version.EC);
-    }
-
-    private void verifyChecksTheTermsAt(Version version) throws Throwable
-    {
-        SAIUtil.setCurrentVersion(version);
+        SAIUtil.setCurrentVersion(DEFAULT_SAI_VERSION);
         ColumnFamilyStore cfs = createLongTermsSchema();
         for (int k = 0; k < LONG_TERMS_ROWS; k++)
             execute("INSERT INTO test_ks." + LONG_TERMS_TABLE + " (k, v) VALUES (?, ?)", k, longTerm(k));
@@ -472,7 +448,7 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
         SSTableReader sstable = Iterables.getOnlyElement(cfs.getLiveSSTables());
         IndexContext context = index(cfs, LONG_TERMS_INDEX).getIndexContext();
         IndexComponents.ForRead perIndex = IndexDescriptor.load(sstable, Set.of(context)).perIndexComponents(context);
-        assertThat(perIndex.version()).isEqualTo(version);
+        assertThat(perIndex.version()).isEqualTo(DEFAULT_SAI_VERSION);
         verify(cfs, sstable);
 
         // one byte of the terms, between the header and the footer, so that only the checksum tells
@@ -480,11 +456,11 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
         assertThatThrownBy(() -> verify(cfs, sstable)).hasRootCauseInstanceOf(CorruptIndexException.class);
     }
 
-    private void readsDseIndexAtVersion(DseVersion fixture, Version current) throws Throwable
+    private void readsDseIndexAtTheDefaultVersion(DseVersion fixture) throws Throwable
     {
         Version dse = releaseVersionOf(fixture);
-        assertThat(current).isNotEqualTo(dse);
-        ColumnFamilyStore cfs = readsDseIndexWithoutRebuild(fixture, current);
+        assertThat(DEFAULT_SAI_VERSION).isNotEqualTo(dse);
+        ColumnFamilyStore cfs = readsDseIndexWithoutRebuild(fixture, DEFAULT_SAI_VERSION);
 
         SSTableReader dseSSTable = Iterables.getOnlyElement(cfs.getLiveSSTables());
         execute("INSERT INTO test_ks.t (id, ck, v) VALUES (101, 'ck1', 'val50')");
@@ -495,11 +471,11 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
                                                             .collect(Collectors.toList()));
         IndexContext context = index(cfs).getIndexContext();
         assertThat(context.getView().getSSTableIndex(dseSSTable.descriptor).getVersion()).isEqualTo(dse);
-        assertThat(context.getView().getSSTableIndex(flushed.descriptor).getVersion()).isEqualTo(current);
+        assertThat(context.getView().getSSTableIndex(flushed.descriptor).getVersion()).isEqualTo(DEFAULT_SAI_VERSION);
         assertThat(IndexDescriptor.load(flushed, Set.of(context)).perSSTableComponents().version())
-        .isEqualTo(current);
+        .isEqualTo(DEFAULT_SAI_VERSION);
         assertThat(saiFileNames(flushed.descriptor))
-        .contains(current.fileNameFormatter()
+        .contains(DEFAULT_SAI_VERSION.fileNameFormatter()
                                      .format(IndexComponentType.GROUP_COMPLETION_MARKER, (String) null, 0));
         assertThat(saiFileNames(dseSSTable.descriptor))
         .isEqualTo(saiFileNames(DseFixtures.sstableDirectory(fixture), FIXTURE_PREFIX));
@@ -509,7 +485,7 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
         assertThat(digests(dseSSTable.descriptor)).isEqualTo(fixtureSaiDigests(fixture));
 
         rebuildWritesOnePostingPerRow(cfs, fixture, dseSSTable, describe(cfs, dseSSTable));
-        assertThat(context.getView().getSSTableIndex(flushed.descriptor).getVersion()).isEqualTo(current);
+        assertThat(context.getView().getSSTableIndex(flushed.descriptor).getVersion()).isEqualTo(DEFAULT_SAI_VERSION);
         assertThat(rows(EQ, "val50")).containsExactlyInAnyOrderElementsOf(val50);
     }
 
