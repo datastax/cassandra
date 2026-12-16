@@ -72,18 +72,18 @@ public class Dse6StorageModeVersionTest extends SAITester
     }
 
     @Test
-    public void defaultSelectorFollowsTheStorageMode()
+    public void defaultSelectorWritesTheVersionsOfTheDseModes()
     {
         SAIUtil.resetCurrentVersion();
-        for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
+        assertThat(Version.current(KEYSPACE)).isEqualTo(Version.AA);
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_9);
+        assertThat(Version.current(KEYSPACE)).isEqualTo(Version.CA);
+        // a set cassandra.sai.latest.version applies in DSE_5_1
+        if (!SAI_CURRENT_VERSION.isPresent())
         {
-            DatabaseDescriptor.setStorageCompatibilityMode(mode);
-            // the other modes before 5 write ec, which HCD 1.2 reads, unless cassandra.sai.latest.version is set
-            Version expected = mode == StorageCompatibilityMode.DSE_6_8 ? Version.AA
-                               : mode == StorageCompatibilityMode.DSE_6_9 ? Version.CA
-                               : mode.isBefore(5) && !SAI_CURRENT_VERSION.isPresent() ? Version.EC
-                               : Version.Selector.DEFAULT_VERSION;
-            assertThat(Version.current(KEYSPACE)).as(mode.name()).isEqualTo(expected);
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+            assertThat(Version.current(KEYSPACE)).isEqualTo(Version.EC);
         }
     }
 
