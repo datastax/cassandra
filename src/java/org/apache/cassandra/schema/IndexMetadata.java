@@ -399,13 +399,17 @@ public final class IndexMetadata
                 builder.append("IF NOT EXISTS ");
             }
 
+            // the class of DSE's SAI, refused by CREATE INDEX, as the alias both this software and DSE 6 accept
+            String className = copyOptions.remove(IndexTarget.CUSTOM_INDEX_OPTION_NAME);
+            if (DSE_STORAGE_ATTACHED_INDEX.equalsIgnoreCase(className))
+                className = StorageAttachedIndex.class.getSimpleName();
             builder.appendQuotingIfNeeded(name)
                    .append(" ON ")
                    .append(table.toString())
                    .append(" (")
                    .append(copyOptions.remove(IndexTarget.TARGET_OPTION_NAME))
                    .append(") USING ")
-                   .appendWithSingleQuotes(copyOptions.remove(IndexTarget.CUSTOM_INDEX_OPTION_NAME));
+                   .appendWithSingleQuotes(className);
 
             if (!copyOptions.isEmpty())
                 builder.append(" WITH OPTIONS = ")

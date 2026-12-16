@@ -46,7 +46,12 @@ import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.ByteBufferAccessor;
 import org.apache.cassandra.db.marshal.CompositeType;
+import org.apache.cassandra.db.marshal.ListType;
+import org.apache.cassandra.db.marshal.MapType;
+import org.apache.cassandra.db.marshal.SetType;
+import org.apache.cassandra.db.marshal.TupleType;
 import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.db.marshal.UserType;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.DeserializationHelper;
@@ -61,6 +66,7 @@ import org.apache.cassandra.schema.CQLTypeParser;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.SchemaKeyspaceTables;
 import org.apache.cassandra.schema.Types;
+import org.apache.cassandra.serializers.CollectionSerializer;
 import org.apache.cassandra.tools.dsepreflight.PaxosRollbackReport.Action;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
@@ -229,7 +235,7 @@ final class PaxosRollback
         /** the factor LOCAL_QUORUM counts from: the schema's in this node's data center; null when {@link #local} is */
         @Nullable
         final Integer localFactor;
-        /** whether LOCAL_QUORUM counts the replicas of every data center, as for {@code EverywhereStrategy} */
+        /** whether LOCAL_QUORUM counts the replicas of every data center: DSE 5.1's {@code EverywhereStrategy} */
         final boolean localQuorumOfAll;
         /** why {@link #total} or {@link #local} is unknown */
         @Nullable
@@ -1032,7 +1038,7 @@ final class PaxosRollback
         partition.table = table.name;
         if (table.problem != null)
         {
-            manual(partition, "the partition key of " + qualified(table) + " cannot be decoded: " + table.problem);
+            manual(partition, "the partition key of " + named(table) + " cannot be decoded: " + table.problem);
             return;
         }
         String where = where(table, partition);
@@ -1041,7 +1047,7 @@ final class PaxosRollback
         partition.where = where;
         List<String> keyColumns = new ArrayList<>();
         for (KeyColumn column : table.partitionKey)
-            keyColumns.add(ColumnIdentifier.maybeQuote(column.name));
+            keyColumns.add(ColumnIdentifier.quote(column.name));
         partition.select = "SELECT " + String.join(", ", keyColumns) + " FROM " + qualified(table) + " WHERE " +
                            where + " LIMIT 1;";
 
@@ -1227,7 +1233,8 @@ final class PaxosRollback
                 }
                 case EVERYWHERE_STRATEGY:
                 {
-                    // DSE's strategy of a replica on every node; LOCAL_QUORUM counts them all
+                    // DSE's strategy of a replica on every node; LOCAL_QUORUM counts them all in DSE 5.1, those of
+                    // the data center in DSE 6
                     String description = prefix + "EverywhereStrategy";
                     if (nodesByDataCenter == null || dataCenter == null)
                         return new Replication(description, null, null, null, null,
@@ -1237,9 +1244,11 @@ final class PaxosRollback
                     for (int nodes : nodesByDataCenter.values())
                         total += nodes;
                     int local = nodesByDataCenter.getOrDefault(dataCenter, 0);
+                    boolean localQuorumOfAll = this.options.dse51;
                     return new Replication(description + " (" + total + " nodes in " + nodesSource + ", " + local +
                                            " in data center " + dataCenter + ')',
-                                           total, local, total, total, true, null, local == total, false);
+                                           total, local, total, localQuorumOfAll ? total : local, localQuorumOfAll,
+                                           null, local == total, false);
                 }
                 case LOCAL_STRATEGY:
                     return new Replication(prefix + "LocalStrategy", null, null, null, null, null, true, true);
@@ -1285,7 +1294,7 @@ final class PaxosRollback
             if (components == null)
             {
                 manual(partition, "row_key 0x" + partition.rowKey + " is not a composite of the " + columns.size() +
-                                  " partition key columns of " + qualified(table));
+                                  " partition key columns of " + named(table));
                 return null;
             }
         }
@@ -1297,11 +1306,11 @@ final class PaxosRollback
             if (literal == null)
             {
                 manual(partition, "the value 0x" + ByteBufferUtil.bytesToHex(components[i]) + " of " + column.name +
-                                  " (" + column.type.asCQL3Type() + ") of " + qualified(table) + " has no CQL " +
+                                  " (" + column.type.asCQL3Type() + ") of " + named(table) + " has no CQL " +
                                   "literal");
                 return null;
             }
-            conditions.add(ColumnIdentifier.maybeQuote(column.name) + " = " + literal);
+            conditions.add(ColumnIdentifier.quote(column.name) + " = " + literal);
         }
         return String.join(" AND ", conditions);
     }
@@ -1325,7 +1334,7 @@ final class PaxosRollback
         }
         try
         {
-            String literal = cqlType.toCQLLiteral(value);
+            String literal = quotedLiteral(type, value);
             if (Terms.asBytes(keyspace, literal, type).equals(value))
                 return literal;
         }
@@ -1343,9 +1352,71 @@ final class PaxosRollback
         return null;
     }
 
+    /**
+     * The CQL literal of {@code value} with the field names of user types quoted, as {@link #qualified} quotes names:
+     * CQL3Type writes them unquoted unless this software reserves them.
+     */
+    private static String quotedLiteral(AbstractType<?> type, @Nullable ByteBuffer value)
+    {
+        if (value == null)
+            return "null";
+        if (!type.referencesUserTypes())
+            return type.asCQL3Type().toCQLLiteral(value);
+        if (type instanceof TupleType)
+        {
+            TupleType tuple = (TupleType) type;
+            UserType udt = type instanceof UserType ? (UserType) type : null;
+            ByteBuffer[] components = tuple.split(ByteBufferAccessor.instance, value);
+            StringBuilder literal = new StringBuilder(udt != null ? "{" : "(");
+            for (int i = 0; i < components.length; i++)
+            {
+                if (i > 0)
+                    literal.append(", ");
+                if (udt != null)
+                    literal.append(ColumnIdentifier.quote(udt.fieldNameAsString(i))).append(": ");
+                literal.append(quotedLiteral(tuple.type(i), components[i]));
+            }
+            return literal.append(udt != null ? '}' : ')').toString();
+        }
+        if (type instanceof ListType || type instanceof SetType || type instanceof MapType)
+        {
+            MapType<?, ?> map = type instanceof MapType ? (MapType<?, ?>) type : null;
+            AbstractType<?> elements = type instanceof ListType ? ((ListType<?>) type).getElementsType()
+                                     : type instanceof SetType ? ((SetType<?>) type).getElementsType()
+                                     : map.getKeysType();
+            int size = CollectionSerializer.readCollectionSize(value, ByteBufferAccessor.instance);
+            int offset = CollectionSerializer.sizeOfCollectionSize();
+            StringBuilder literal = new StringBuilder(type instanceof ListType ? "[" : "{");
+            for (int i = 0; i < size; i++)
+            {
+                if (i > 0)
+                    literal.append(", ");
+                ByteBuffer element = CollectionSerializer.readValue(value, ByteBufferAccessor.instance, offset);
+                offset += CollectionSerializer.sizeOfValue(element, ByteBufferAccessor.instance);
+                literal.append(quotedLiteral(elements, element));
+                if (map != null)
+                {
+                    ByteBuffer mapped = CollectionSerializer.readValue(value, ByteBufferAccessor.instance, offset);
+                    offset += CollectionSerializer.sizeOfValue(mapped, ByteBufferAccessor.instance);
+                    literal.append(": ").append(quotedLiteral(map.getValuesType(), mapped));
+                }
+            }
+            return literal.append(type instanceof ListType ? ']' : '}').toString();
+        }
+        // any other type, such as a vector (DSE has none): field names as CQL3Type writes them
+        return type.asCQL3Type().toCQLLiteral(value);
+    }
+
+    /** The table's name in the CQL run on DSE, quoted: DSE reserves words this software does not, such as default. */
     private static String qualified(Table table)
     {
-        return ColumnIdentifier.maybeQuote(table.keyspace) + '.' + ColumnIdentifier.maybeQuote(table.name);
+        return ColumnIdentifier.quote(table.keyspace) + '.' + ColumnIdentifier.quote(table.name);
+    }
+
+    /** The table's name in the messages of the report, as the names of its columns there: unquoted. */
+    private static String named(Table table)
+    {
+        return table.keyspace + '.' + table.name;
     }
 
     // ---- output ----

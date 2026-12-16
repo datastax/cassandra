@@ -743,11 +743,14 @@ public class BatchlogManager implements BatchlogManagerMBean
             batch.finish();
             if (batch.isKept())
             {
-                NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 1, TimeUnit.MINUTES,
-                                 "{} compatibility mode: batch {} is kept in the batchlog and replayed again " +
-                                 "until its mutations reach their replicas or it expires: a replica was not reached " +
-                                 "and no hint of the batch is written, as one of them would not be stored: {}",
-                                 dseRelease(), batch.id, batch.hintRefusal);
+                // an expired one is not replayed again: the next replay removes it with its own warning
+                if (!batch.isExpired())
+                    NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 1, TimeUnit.MINUTES,
+                                     "{} compatibility mode: batch {} is kept in the batchlog and replayed again " +
+                                     "until its mutations reach their replicas or it expires: a replica was not " +
+                                     "reached and no hint of the batch is written, as one of them would not be " +
+                                     "stored: {}",
+                                     dseRelease(), batch.id, batch.hintRefusal);
                 keptForHints.put(batch.id, batch.missed);
                 continue;
             }
@@ -950,8 +953,9 @@ public class BatchlogManager implements BatchlogManagerMBean
         {
             int gcgs = gcgs(mutations);
 
-            // expired
-            if (MILLISECONDS.toSeconds(writtenAt) + gcgs <= FBUtilities.nowInSeconds())
+            // expired: no hint. With a refused hint the replicas not reached are still recorded, so that the batch is
+            // kept, and the next replay removes it with the warning of a batch kept until the end of its gc grace
+            if (hintRefusal == null && MILLISECONDS.toSeconds(writtenAt) + gcgs <= FBUtilities.nowInSeconds())
                 return;
 
             Set<UUID> nodesToHint = new HashSet<>();

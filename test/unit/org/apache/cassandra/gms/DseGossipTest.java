@@ -396,6 +396,47 @@ public class DseGossipTest
         }
     }
 
+    /**
+     * UPGRADING: a peer of this software still in DSE_6_8 or DSE_6_9 with no DSE version to gossip ({@code
+     * -Dcassandra.storage_compatibility_mode.dse_version=none}) gossips 12 and this software's release, no DSE state:
+     * a version a handshake negotiated is kept too. 12 from a release before 5.0, or in another mode, is stored as it
+     * is.
+     */
+    @Test
+    public void peerInDse6ModeWithoutDseVersionKeepsItsNegotiatedVersionInUpgrading() throws Exception
+    {
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.208:7000");
+        try
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.UPGRADING);
+            // it gossips this software's release
+            Gossiper.instance.initializeNodeUnsafe(peer, UUID.randomUUID(), DseCompat.NET_VERSION_PUBLISHED, 2);
+            MessagingService.instance().versions.set(peer, MessagingService.current_version);
+            assertThat(recordedVersion(peer, "12")).isEqualTo(MessagingService.current_version);
+            // gossip first: 12 is recorded until a handshake says more
+            MessagingService.instance().versions.reset(peer);
+            assertThat(recordedVersion(peer, "12")).isEqualTo(12);
+            // the other modes store 12 as it is
+            for (StorageCompatibilityMode mode : List.of(StorageCompatibilityMode.NONE, StorageCompatibilityMode.HCD_1))
+            {
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
+                MessagingService.instance().versions.set(peer, MessagingService.current_version);
+                assertThat(recordedVersion(peer, "12")).as(mode.name()).isEqualTo(12);
+            }
+
+            DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.UPGRADING);
+            Gossiper.instance.getEndpointStateForEndpoint(peer)
+                             .addApplicationState(ApplicationState.RELEASE_VERSION, factory().releaseVersion("4.0.11"));
+            MessagingService.instance().versions.set(peer, MessagingService.current_version);
+            assertThat(recordedVersion(peer, "12")).isEqualTo(12);
+        }
+        finally
+        {
+            Gossiper.instance.unsafeAnnulEndpoint(peer);
+            MessagingService.instance().versions.reset(peer);
+        }
+    }
+
     @Test
     public void netVersionHandlingIsUnchangedWithTheModeOff() throws Exception
     {

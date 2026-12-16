@@ -666,7 +666,9 @@ this node is a replica of that took an LWT since the upgrade. The reads protect 
 and in the header of each cqlsh file (`The reads protect the commits this node holds alone only if they were made at
 QUORUM or LOCAL_QUORUM: a commit at ONE or ANY may exist on this node only.`). A commit of another ballot at the
 snapshot's timestamp counts as missing and is listed. It finds each table by `cf_id` in the schema of the data
-directories and of the snapshot, and writes one `SELECT ... LIMIT 1` serial read per partition.
+directories and of the snapshot, and writes one `SELECT ... LIMIT 1` serial read per partition. Every keyspace, table,
+column and user type field name of a read is in double quotes, since DSE reserves words HCD 2.0 does not (`default`,
+for example), and so is each partition's key condition in the output and in the JSON (`where`, `select`).
 
 **Its heap.** The tool runs with the heap of `MAX_HEAP_SIZE` (default 512M). On a node with millions of LWT partitions
 since the upgrade, if it exits 2 with `the tool ran out of memory (<n> MiB of heap): run it again with a larger
@@ -705,12 +707,13 @@ every keyspace listed has no more replicas than nodes.
 - `MANUAL`, no quorum: a serial read commits a proposal it replays, and reads the data, at `QUORUM` (`LOCAL_QUORUM` at
   `LOCAL_SERIAL`) of the schema's factor, not of the replicas that exist, so a factor above the nodes can need more
   replicas than a read reaches: `<factor> <f> on <n> replicas: QUORUM needs <q>, and <m> are up without this node`
-  (`..., and 2 exist` with 2 replicas; for `EverywhereStrategy` at `LOCAL_SERIAL`, whose `LOCAL_QUORUM` counts every
-  replica of the keyspace, `LOCAL_QUORUM counts all <n> replicas and needs <q> in data center <dc>, ...`). Where the
-  quorum is no more than the replicas that exist (at `LOCAL_SERIAL`, those of this data center), run the partition's
-  read (`select` in the JSON) at its serial consistency through this node once DSE runs on it, with every other replica
-  up and before another replica of the keyspace is rolled back, as for the after-start file; where it is above them, no
-  serial read can succeed. Or do not roll back.
+  (`..., and 2 exist` with 2 replicas; for `EverywhereStrategy` at `LOCAL_SERIAL` on a node going back to DSE 5.1, whose
+  `LOCAL_QUORUM` counts every replica of the keyspace, `LOCAL_QUORUM counts all <n> replicas and needs <q> in data
+  center <dc>, ...`; DSE 6 counts the replicas of the data center). Where the quorum is no more than the replicas that
+  exist (at `LOCAL_SERIAL`, those of this data center), run the partition's read (`select` in the JSON) at its serial
+  consistency through this node once DSE runs on it, with every other replica up and before another replica of the
+  keyspace is rolled back, as for the after-start file; where it is above them, no serial read can succeed. Or do not
+  roll back.
 
 **Results.**
 

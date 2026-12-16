@@ -428,11 +428,11 @@ public class Dse51PaxosRollbackTest
         });
         assertThat(PaxosRollback.cql(run.report, PaxosRollback.SERIAL))
         .endsWith("CONSISTENCY SERIAL;\n" +
-                  "SELECT id FROM test_ks.lwt WHERE id = 10 LIMIT 1;\n" +
-                  "SELECT id FROM test_ks.lwt WHERE id = 11 LIMIT 1;\n" +
-                  "SELECT id FROM test_ks.lwt WHERE id = 12 LIMIT 1;\n" +
-                  "SELECT id FROM test_ks.lwt WHERE id = 13 LIMIT 1;\n" +
-                  "SELECT id FROM test_ks.lwt WHERE id = 14 LIMIT 1;\n");
+                  "SELECT \"id\" FROM \"test_ks\".\"lwt\" WHERE \"id\" = 10 LIMIT 1;\n" +
+                  "SELECT \"id\" FROM \"test_ks\".\"lwt\" WHERE \"id\" = 11 LIMIT 1;\n" +
+                  "SELECT \"id\" FROM \"test_ks\".\"lwt\" WHERE \"id\" = 12 LIMIT 1;\n" +
+                  "SELECT \"id\" FROM \"test_ks\".\"lwt\" WHERE \"id\" = 13 LIMIT 1;\n" +
+                  "SELECT \"id\" FROM \"test_ks\".\"lwt\" WHERE \"id\" = 14 LIMIT 1;\n");
         assertThat(run.out).startsWith("DSE 5.1 rollback: open Paxos rounds of this node")
                            .contains("; data center: Cassandra (system.local of the snapshot " + TAG + "); one data " +
                                      "center in the system tables of the snapshot")
@@ -606,6 +606,23 @@ public class Dse51PaxosRollbackTest
             assertThat(r.reason).startsWith("keyspace everywhere: EverywhereStrategy (3 nodes in the system tables " +
                                             "of the snapshot, 3 in data center Cassandra)");
         });
+
+        // two more nodes in dc2: DSE 5.1's LOCAL_QUORUM of EverywhereStrategy is 3 of all 5 replicas, and two of this
+        // data center are up without this node
+        node.writeRows("system", "peers", List.of("peer"), List.of(),
+                       DseNodeFixture.row(InetAddress.getByName("127.0.0.10")).with("data_center", "dc2"),
+                       DseNodeFixture.row(InetAddress.getByName("127.0.0.11")).with("data_center", "dc2"));
+        snapshotKeyspace(node.data.resolve("system"), TAG);
+        node.writeRows("system", "local", List.of("key"), List.of(),
+                       DseNodeFixture.row("local").with("data_center", "Cassandra"));
+        Run localSerial = run(node, "--serial-consistency", "everywhere=LOCAL_SERIAL");
+        assertThat(localSerial.report.partitions.get(0).reads).singleElement().satisfies(r -> {
+            assertThat(r.action).isEqualTo(PaxosRollbackReport.Action.MANUAL);
+            assertThat(r.reason).isEqualTo("keyspace everywhere: EverywhereStrategy (5 nodes in the system tables of " +
+                                           "the snapshot, 3 in data center Cassandra); --serial-consistency " +
+                                           "everywhere=LOCAL_SERIAL: LOCAL_QUORUM counts all 5 replicas and needs 3 " +
+                                           "in data center Cassandra, and 2 are up without this node");
+        });
     }
 
     /**
@@ -661,13 +678,13 @@ public class Dse51PaxosRollbackTest
                     "snapshot); ")
         .endsWith("5 on 3 replicas: QUORUM needs 3, and 2 are up without this node");
         assertThat(new String(Files.readAllBytes(PaxosRollback.afterStartFile(cql)), StandardCharsets.UTF_8))
-        .contains("CONSISTENCY SERIAL;\nSELECT id FROM two.t WHERE id = 30 LIMIT 1;\n");
+        .contains("CONSISTENCY SERIAL;\nSELECT \"id\" FROM \"two\".\"t\" WHERE \"id\" = 30 LIMIT 1;\n");
         assertThat(new String(Files.readAllBytes(cql), StandardCharsets.UTF_8))
         .contains("CONSISTENCY SERIAL;\n" +
-                  "SELECT id FROM test_ks.lwt WHERE id = 20 LIMIT 1;\n" +
-                  "SELECT id FROM test_ks.lwt WHERE id = 21 LIMIT 1;\n" +
-                  "SELECT id FROM test_ks.lwt WHERE id = 23 LIMIT 1;\n")
-        .doesNotContain("two.t", "five.t");
+                  "SELECT \"id\" FROM \"test_ks\".\"lwt\" WHERE \"id\" = 20 LIMIT 1;\n" +
+                  "SELECT \"id\" FROM \"test_ks\".\"lwt\" WHERE \"id\" = 21 LIMIT 1;\n" +
+                  "SELECT \"id\" FROM \"test_ks\".\"lwt\" WHERE \"id\" = 23 LIMIT 1;\n")
+        .doesNotContain("\"two\".\"t\"", "\"five\".\"t\"");
     }
 
     private static String hex(int id)

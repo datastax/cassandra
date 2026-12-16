@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.29)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.30)
 
-> **Version 2.29, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
+> **Version 2.30, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
 > to check it, and when to stop.
 >
 > **Upgrading from DSE 5.1?** This runbook covers the upgrade from DSE 6.8 and 6.9 only. The upgrade from DSE 5.1.51
@@ -1366,13 +1366,12 @@ rewrites the three files):
    * an open proposal that cannot be protected (replication factor 1, step 6) keeps exit 1: accept that its Paxos state
      is lost at the rollback, or do not roll back;
    * a partition to handle by hand because the quorum of the keyspace's replication factor is above the replicas a read
-     can reach (a factor above the number of nodes, for example): `… QUORUM needs <q>, and <m> are up without this
-     node` (`LOCAL_QUORUM` at `LOCAL_SERIAL`; with 2 replicas `…, and 2 exist`; for `EverywhereStrategy` at
-     `LOCAL_SERIAL`, `… LOCAL_QUORUM counts all <n> replicas and needs <q> in data center <dc>, …`): where the quorum
-     is no more than the replicas that exist (at `LOCAL_SERIAL`, those of this data center), run the partition's read
-     (`select` in the JSON) at its serial consistency through this node once DSE runs on it, with every other replica
-     up, as for `/tmp/paxos-reads-after-start.cql`; where it is above them, no serial read can succeed and the commit is
-     lost at the rollback: accept it, or do not roll back;
+     can reach (a factor above the number of nodes, for example): `… QUORUM needs <q>, and <m> are up without this node`
+     (`LOCAL_QUORUM` at `LOCAL_SERIAL`; with 2 replicas `…, and 2 exist`): where the quorum is no more than the replicas
+     that exist (at `LOCAL_SERIAL`, those of this data center), run the partition's read (`select` in the JSON) at its
+     serial consistency through this node once DSE runs on it, with every other replica up, as for
+     `/tmp/paxos-reads-after-start.cql`; where it is above them, no serial read can succeed and the commit is lost at
+     the rollback: accept it, or do not roll back;
    * an sstable of `system.paxos` that cannot be read or listed: check it by hand as in the next entry; the snapshot
      without `system/paxos-<id>/snapshots/<tag>`: check that the snapshot is complete before the restore;
    * an sstable the tool cannot read (a `big` one included), or a partition to handle by hand (the report says why; a
