@@ -2352,6 +2352,8 @@ public class StorageProxy implements StorageProxyMBean
         requestSensors.registerSensor(context, Type.WRITE_BYTES);          // tracks system.paxos write bytes from Prepare/Propose (+ replay Commit if any) for SERIAL/LOCAL_SERIAL reads
         Context requestContext = Context.from(requestSensors);
         requestSensors.registerSensor(requestContext, Type.READ_COST);
+        if (consistencyLevel.isSerialConsistency())
+            requestSensors.registerSensor(requestContext, Type.WRITE_COST); // covers the Paxos write work of SERIAL/LOCAL_SERIAL reads
         requestSensors.registerSensor(requestContext, Type.TOTAL_COST);
         RequestTracker.instance.set(requestSensors);
         PartitionIterator partitions = read(group, consistencyLevel, clientState, requestTime, readTracker);

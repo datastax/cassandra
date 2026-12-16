@@ -59,11 +59,15 @@ import static org.assertj.core.api.Assertions.assertThat;
  * </pre>
  * This lets tests assert exact cost values directly from the byte sensors.
  *
- * <p>Six code paths are covered:
+ * <p>Eight code paths are covered:
  * <ul>
  *   <li><b>Range SELECT</b> — exercises the read path; asserts READ_COST = READ_BYTES and
  *       TOTAL_COST = READ_COST.</li>
- *   <li><b>Single-partition SELECT</b> — same assertions on the single-partition read path.</li>
+ *   <li><b>Single-partition SELECT</b> — same assertions on the single-partition read path; also asserts
+ *       that a regular read has no WRITE_COST.</li>
+ *   <li><b>SERIAL / LOCAL_SERIAL read</b> — goes through {@code StorageProxy.readWithPaxos}, both without
+ *       paging and with a defined page size (the paging path of {@code SelectStatement}); asserts
+ *       WRITE_COST = WRITE_BYTES (Paxos writes) and TOTAL_COST = READ_COST + WRITE_COST.</li>
  *   <li><b>INSERT</b> — exercises the standard write path; asserts WRITE_COST = WRITE_BYTES and
  *       TOTAL_COST = WRITE_COST.</li>
  *   <li><b>Unlogged batch</b> — same path as single INSERT via {@code StorageProxy.mutate()};
@@ -181,9 +185,85 @@ public class CoordinatorCostSensorsTest
         double totalCost = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST).get().getValue();
         assertThat(totalCost).as("TOTAL_COST must equal READ_COST for a pure read").isEqualTo(readCost);
 
+        assertThat(sensors.getSensor(Context.from(sensors), Type.WRITE_COST))
+                .as("WRITE_COST must not be registered for a non-SERIAL read")
+                .isEmpty();
+
         assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.READ_COST))
                 .isPresent()
                 .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(readCost));
+        assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST))
+                .isPresent()
+                .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(totalCost));
+    }
+
+    // ── SERIAL read ───────────────────────────────────────────────────────────────
+
+    @Test
+    public void testCoordinatorAddsReadAndWriteCostSerialRead()
+    {
+        assertReadAndWriteCostForSerialRead(ConsistencyLevel.SERIAL, PageSize.NONE);
+    }
+
+    @Test
+    public void testCoordinatorAddsReadAndWriteCostLocalSerialRead()
+    {
+        assertReadAndWriteCostForSerialRead(ConsistencyLevel.LOCAL_SERIAL, PageSize.NONE);
+    }
+
+    @Test
+    public void testCoordinatorAddsReadAndWriteCostSerialReadWithPaging()
+    {
+        // A defined page size routes the read through SelectStatement's Pager-based execute path
+        assertReadAndWriteCostForSerialRead(ConsistencyLevel.SERIAL, PageSize.inRows(512));
+    }
+
+    @Test
+    public void testCoordinatorAddsReadAndWriteCostLocalSerialReadWithPaging()
+    {
+        // A defined page size routes the read through SelectStatement's Pager-based execute path
+        assertReadAndWriteCostForSerialRead(ConsistencyLevel.LOCAL_SERIAL, PageSize.inRows(512));
+    }
+
+    private void assertReadAndWriteCostForSerialRead(ConsistencyLevel serialCL, PageSize pageSize)
+    {
+        // SERIAL/LOCAL_SERIAL reads go through StorageProxy.readWithPaxos: the Paxos Prepare/Propose writes to
+        // system.paxos are tracked as WRITE_BYTES, so WRITE_COST must be registered and
+        // TOTAL_COST = READ_COST + WRITE_COST.
+        QueryProcessor.Prepared prepared = QueryProcessor.prepareInternal(
+                String.format("SELECT * FROM %s.%s WHERE key = 'row0'", KEYSPACE, TABLE));
+        SelectStatement select = (SelectStatement) prepared.statement;
+        select.execute(QueryState.forInternalCalls(), serialQueryOptions(serialCL, pageSize), Dispatcher.RequestTime.forImmediateExecution());
+
+        RequestSensors sensors = RequestTracker.instance.get();
+        assertThat(sensors).isNotNull();
+        Context context = Context.from(store.metadata());
+
+        double readBytes = sensors.getSensor(context, Type.READ_BYTES).get().getValue();
+        assertThat(readBytes).as("READ_BYTES must be > 0 (row was read)").isGreaterThan(0.0);
+
+        double writeBytes = sensors.getSensor(context, Type.WRITE_BYTES).get().getValue();
+        assertThat(writeBytes).as("WRITE_BYTES must be > 0 for %s read (system.paxos writes)", serialCL).isGreaterThan(0.0);
+
+        double readCost = sensors.getSensor(Context.from(sensors), Type.READ_COST).get().getValue();
+        assertThat(readCost).as("READ_COST must equal READ_BYTES").isEqualTo(readBytes);
+
+        assertThat(sensors.getSensor(Context.from(sensors), Type.WRITE_COST))
+                .as("WRITE_COST must be registered for %s read", serialCL)
+                .isPresent();
+
+        double writeCost = sensors.getSensor(Context.from(sensors), Type.WRITE_COST).get().getValue();
+        assertThat(writeCost).as("WRITE_COST must equal WRITE_BYTES for %s read", serialCL).isEqualTo(writeBytes);
+
+        double totalCost = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST).get().getValue();
+        assertThat(totalCost).as("TOTAL_COST must equal READ_COST + WRITE_COST for %s read", serialCL).isEqualTo(readCost + writeCost);
+
+        assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.READ_COST))
+                .isPresent()
+                .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(readCost));
+        assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.WRITE_COST))
+                .isPresent()
+                .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(writeCost));
         assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST))
                 .isPresent()
                 .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(totalCost));
@@ -373,6 +453,19 @@ public class CoordinatorCostSensorsTest
     {
         return QueryOptions.create(
                 ConsistencyLevel.ONE,
+                Collections.emptyList(),
+                false,
+                pageSize,
+                null,
+                null,
+                ProtocolVersion.CURRENT,
+                KEYSPACE);
+    }
+
+    private static QueryOptions serialQueryOptions(ConsistencyLevel serialCL, PageSize pageSize)
+    {
+        return QueryOptions.create(
+                serialCL,
                 Collections.emptyList(),
                 false,
                 pageSize,
