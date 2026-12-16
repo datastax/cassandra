@@ -23,11 +23,15 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.rows.CellData;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.net.DseCompat;
+import org.apache.cassandra.schema.SchemaKeyspace;
+import org.apache.cassandra.schema.SchemaKeyspaceTables;
+import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.CONFIG_ALLOW_SYSTEM_PROPERTIES;
@@ -93,6 +97,13 @@ public class Dse51ModeToolTest
             .isEqualTo(DseCompatibilityConfig.DSE_51_BIG_VERSION);
             assertThat(CellData.getVersionedMaxDeletiontionTime())
             .isEqualTo((long) CellData.MAX_DELETION_TIME_2038_LEGACY_CAP);
+            // the definitions of the system tables it rewrites, as DSE 5.1 reads them
+            assertThat(SchemaKeyspace.metadata().tables.getNullable(SchemaKeyspaceTables.TABLES)
+                                     .getColumn(ByteBufferUtil.bytes("memtable")).type.asCQL3Type().toString())
+            .isEqualTo("frozen<map<text, text>>");
+            assertThat(SystemKeyspace.metadata().tables.getNullable(SystemKeyspace.COMPACTION_HISTORY)
+                                     .getColumn(ByteBufferUtil.bytes("compaction_properties")))
+            .isNull();
 
             // a tool refuses the format and the flush compressors the daemon refuses
             Config bti = new Config();

@@ -184,7 +184,7 @@ public class CassandraEntireSSTableStreamReader implements IStreamReader
      */
     private void refuseWhatDseDoesNotRead() throws IOException
     {
-        StorageCompatibilityMode mode = DatabaseDescriptor.getConfiguredStorageCompatibilityMode();
+        StorageCompatibilityMode mode = StorageCompatibilityMode.onDisk();
         if (!mode.isDse())
             return;
         Version version = header.version;

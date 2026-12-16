@@ -48,6 +48,7 @@ import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.CONFIG_ALLOW_SYSTEM_PROPERTIES;
+import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_CURRENT_VERSION;
 import static org.apache.cassandra.config.CassandraRelevantProperties.SSTABLE_COMPRESSION_SELECTOR_CLASS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.config.DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION;
@@ -68,6 +69,7 @@ public class DseCompatibilityConfigToolTest
     {
         try (WithProperties properties = new WithProperties()
                                          .clear(TRIE_INDEX_FORMAT_VERSION)
+                                         .clear(SAI_CURRENT_VERSION)
                                          .set(CONFIG_ALLOW_SYSTEM_PROPERTIES, true)
                                          .with("cassandra.settings.storage_compatibility_mode", "DSE_6_8",
                                                "cassandra.settings.uuid_sstable_identifiers_enabled", "true",
@@ -112,8 +114,7 @@ public class DseCompatibilityConfigToolTest
             .isEqualTo(DSE_6_TRIE_INDEX_FORMAT_VERSION);
             assertThat(DatabaseDescriptor.isUUIDSSTableIdentifiersEnabled()).isFalse();
             assertThat(DatabaseDescriptor.getPaxosVariant()).isEqualTo(Config.PaxosVariant.v2);
-            // a tool runs with the storage mode NONE: in a DSE 6 mode it writes DSE's SAI version, from its configured
-            // mode; otherwise it writes the default version, whatever its configured mode
+            // a tool runs with the storage mode NONE, but writes the SAI version of its configured mode
             assertThat(DatabaseDescriptor.getStorageCompatibilityMode()).isEqualTo(StorageCompatibilityMode.NONE);
             assertThat(Version.current("ks")).isEqualTo(Version.AA);
             Config toolConfig = DatabaseDescriptor.getRawConfig();
@@ -126,7 +127,6 @@ public class DseCompatibilityConfigToolTest
                     if (other.name().startsWith("DSE_"))
                         continue;
                     toolConfig.storage_compatibility_mode = other;
-                    assertThat(Version.current("ks")).isEqualTo(Version.Selector.DEFAULT_VERSION);
                     // a tool with another storage mode does not write for DSE 6
                     assertThat(DseCompat.writesForDse6()).isFalse();
                     assertThat(compactionHistoryKeyType()).as(other.name()).isEqualTo(TimeUUIDType.instance);

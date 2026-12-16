@@ -680,6 +680,8 @@ public class CQLSSTableWriter implements Closeable
                                      CassandraRelevantProperties.FORCE_LOAD_LOCAL_KEYSPACES.getKey());
             // here rather than on the disk writer thread of an unsorted writer, where a refusal can leave it blocked
             DseCompatibilityConfig.checkToolSSTableOutput();
+            if (format != null)
+                DseCompatibilityConfig.checkToolSSTableFormat(format);
 
             // Assign the default max SSTable size if not defined in builder
             if (isMaxSSTableSizeUnset())

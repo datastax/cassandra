@@ -56,13 +56,13 @@ import org.apache.cassandra.io.sstable.indexsummary.IndexSummaryMetrics;
 import org.apache.cassandra.io.sstable.keycache.KeyCacheMetrics;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
-import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.TableMetadataRef;
 import org.apache.cassandra.service.CacheService;
 import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.OutputHandler;
 import org.apache.cassandra.utils.Pair;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 
 import static org.apache.cassandra.io.sstable.format.SSTableFormat.Components.DATA;
@@ -148,6 +148,14 @@ public class BigFormat extends AbstractSSTableFormat<BigTableReader, BigTableWri
     public static boolean isSelected()
     {
         return is(DatabaseDescriptor.getSelectedSSTableFormat());
+    }
+
+    /** The version a node in {@code mode} writes: {@code me} in DSE 5.1, {@code nb} before 5.0, {@code oa} after. */
+    public static String versionWrittenIn(StorageCompatibilityMode mode)
+    {
+        if (mode.isDse51())
+            return DseCompatibilityConfig.DSE_51_BIG_VERSION;
+        return mode.isBefore(5) ? "nb" : "oa";
     }
 
     @Override
@@ -358,16 +366,22 @@ public class BigFormat extends AbstractSSTableFormat<BigTableReader, BigTableWri
         public static final String current_version = currentVersion();
         public static final String earliest_supported_version = "ma";
 
-        /** While {@code me} is written, the {@code nb} and {@code oa} sstables of this software stay readable. */
-        private static final char newest_readable_version_family = current_version.charAt(0) == 'm'
-                                                                    ? 'o' : current_version.charAt(0);
+        private static final char newest_readable_version_family = newestReadableVersionFamily();
 
-        /** Chosen when this class loads: {@code me} in the DSE 5.1 mode, by the node, a tool or a client. */
+        /**
+         * From the mode the process runs in, so a tool or client reads {@code oa} whatever it writes. While {@code me}
+         * is written, the {@code nb} and {@code oa} sstables of this software stay readable.
+         */
+        private static char newestReadableVersionFamily()
+        {
+            char family = versionWrittenIn(StorageCompatibilityMode.current()).charAt(0);
+            return family == 'm' ? 'o' : family;
+        }
+
+        /** Chosen when this class loads, from the mode that governs what is written on disk. */
         private static String currentVersion()
         {
-            if (DseCompat.writesForDse51())
-                return DseCompatibilityConfig.DSE_51_BIG_VERSION;
-            return DatabaseDescriptor.getStorageCompatibilityMode().isBefore(5) ? "nb" : "oa";
+            return versionWrittenIn(StorageCompatibilityMode.onDisk());
         }
 
         // ma (3.0.0): swap bf hash order
