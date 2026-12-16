@@ -311,8 +311,7 @@ public class InvertedIndexSearcher extends IndexSearcher
             IntersectingPostingList merged = IntersectingPostingList.intersect(postingLists, queryContext);
             docLengthsReader = new DocLengthsReader(docLengths, docLengthsMeta, version);
             pkm = primaryKeyMapFactory.newPerSSTablePrimaryKeyMap();
-            boolean isOldFormat = metadata.totalTermCount == INVALID_TOTAL_TERM_COUNT
-                                  || orderer.bm25stats.hasOldFormatIndex();
+            boolean isOldFormat = hasInvalidTermCount() || orderer.bm25stats.hasOldFormatIndex();
             Iterator<BM25Utils.DocTF> documents = getDocumentsIterator(merged, pkm, docLengthsReader, queryContext);
             CloseableIterator<PrimaryKeyWithSortKey> scores = BM25Utils.computeScores(queryContext,
                                                                                       documents,
@@ -406,7 +405,13 @@ public class InvertedIndexSearcher extends IndexSearcher
                                        orderer.bm25stats,
                                        indexContext,
                                        sstable.descriptor.id,
-                                       metadata.totalTermCount == INVALID_TOTAL_TERM_COUNT || orderer.bm25stats.hasOldFormatIndex());
+                                       hasInvalidTermCount() || orderer.bm25stats.hasOldFormatIndex());
+    }
+
+    // Versions before ED have no stored total; the query controller decides whether it can supply one
+    private boolean hasInvalidTermCount()
+    {
+        return metadata.totalTermCount == INVALID_TOTAL_TERM_COUNT && metadata.version.onOrAfter(Version.ED);
     }
 
     @Override

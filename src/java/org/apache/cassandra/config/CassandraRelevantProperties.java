@@ -818,6 +818,9 @@ public enum CassandraRelevantProperties
     /** Class used to discover/load the proper SAI index components file for a given sstable. */
     SAI_ANN_USE_SYNTHETIC_SCORE("cassandra.sai.ann_use_synthetic_score", "false"),
 
+    /** Sum EC document lengths on the first BM25 query to use the same average document length as ED and later. */
+    SAI_BM25_COMPUTE_EC_TERM_COUNT("cassandra.sai.bm25_compute_ec_term_count", "false"),
+
     /** The current version of the SAI on-disk index format. */
     SAI_CURRENT_VERSION("cassandra.sai.latest.version", "ga"),
 

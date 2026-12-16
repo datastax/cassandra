@@ -113,6 +113,15 @@ New features
 
 Upgrading
 ---------
+    - Set -Dcassandra.sai.bm25_compute_ec_term_count=true on all nodes to make BM25 with SAI version ec
+      average document length over the SSTable and memtable indexes of the BM25 column in a replica's view of
+      the query, as with ed and later. This can change ranking and LIMIT results while ec indexes remain. BM25
+      queries read each ec segment's document lengths once per index load and cache the total; a read cut
+      short by a query timeout starts over on the next query, and a query waiting for another query's read
+      gives up at its own timeout. The default is false, which keeps per-segment averages when any SSTable
+      index in that view is older than ed.
+      Rebuild ec indexes written before CNDB-13739 (count numRows correctly) before enabling it: they store a
+      wrong row count.
     - Breaking change in CQL LIKE patterns: every '%' is now a wildcard wherever it appears (previously only the
       leading and trailing ones), '_' is now a single-character wildcard (previously a literal character), and a
       pattern without wildcards matches only equal values. Queries whose pattern contains '_' or an inner '%' may
