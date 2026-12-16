@@ -748,12 +748,12 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
                     termAndExpressions.add(Pair.create(term, termExpression));
                 }
 
-                // If any sstable index was written before Version.ED it lacks a serialized totalTermCount,
-                // so the global avgDocLength cannot be computed reliably. Flag this so that every segment
-                // falls back to computing its own local average from the DOC_LENGTHS data.
+                // Use local averages for all sources if any segment cannot supply a total term count.
+                boolean computeEcTermCount = CassandraRelevantProperties.SAI_BM25_COMPUTE_EC_TERM_COUNT.getBoolean();
                 for (SSTableIndex index : view.sstableIndexes)
                 {
-                    if (!index.getVersion().onOrAfter(Version.ED))
+                    if (!index.getVersion().onOrAfter(Version.ED) &&
+                        (!computeEcTermCount || !index.getSegments().stream().allMatch(Segment::hasDocLengths)))
                     {
                         orderer.bm25stats.setHasOldFormatIndex();
                         break;
@@ -766,10 +766,15 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
                                           termAndExpressions,
                                           termExpression -> index.estimateMatchingRowsCount(termExpression));
                 for (SSTableIndex index : view.sstableIndexes)
+                {
+                    long termCount = computeEcTermCount && !orderer.bm25stats.hasOldFormatIndex() && !index.getVersion().onOrAfter(Version.ED)
+                                     ? index.getSegments().stream().mapToLong(segment -> segment.getTermCountFromDocLengths(queryContext)).sum()
+                                     : index.getApproximateTermCount();
                     orderer.bm25stats.add(index.getRowCount(),
-                                          index.getApproximateTermCount(),
+                                          termCount,
                                           termAndExpressions,
                                           termExpression -> index.getMatchingRowsCount(termExpression, mergeRange, queryContext));
+                }
                 // No documents indexed, the iterator will be empty
                 if (orderer.bm25stats.getDocCount() == 0)
                     return CloseableIterator.emptyIterator();

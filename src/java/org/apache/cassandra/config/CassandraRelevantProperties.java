@@ -420,6 +420,9 @@ public enum CassandraRelevantProperties
      */
     SKIP_INDEXES_ON_FULL_PRIMARY_KEYS("cassandra.index.skip_on_full_primary_keys", "true"),
 
+    /** Sum EC document lengths on the first BM25 query to use the same average document length as ED and later. */
+    SAI_BM25_COMPUTE_EC_TERM_COUNT("cassandra.sai.bm25_compute_ec_term_count", "false"),
+
     /** The current version of the SAI on-disk index format. */
     SAI_CURRENT_VERSION("cassandra.sai.latest.version", "ec"),
 
