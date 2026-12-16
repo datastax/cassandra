@@ -96,7 +96,8 @@ public interface MemtableIndex extends MemtableOrdering
     }
 
     /**
-     * @return the SAI version this memtable index was created with, which it keeps
+     * @return the SAI version this memtable index was created with, which it keeps for its whole life, also when the
+     * version selected for the keyspace or the version of the table changes
      */
     Version version();
 
