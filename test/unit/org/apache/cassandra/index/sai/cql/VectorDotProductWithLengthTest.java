@@ -28,13 +28,20 @@ import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 
 import io.github.jbellis.jvector.vector.VectorSimilarityFunction;
+import io.github.jbellis.jvector.vector.VectorizationProvider;
+import io.github.jbellis.jvector.vector.types.VectorTypeSupport;
 import org.apache.cassandra.db.marshal.FloatType;
 import org.apache.cassandra.index.sai.SAIUtil;
 import org.apache.cassandra.index.sai.disk.format.Version;
 
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+
 @RunWith(Parameterized.class)
 public class VectorDotProductWithLengthTest extends VectorTester
 {
+    private static final VectorTypeSupport vts = VectorizationProvider.getInstance().getVectorTypeSupport();
+
     @Parameterized.Parameter
     public Version version;
 
@@ -90,6 +97,38 @@ public class VectorDotProductWithLengthTest extends VectorTester
         }
         recall /= ITERS;
         assert recall >= 0.9 : recall;
+    }
+
+    // Dot products of non-unit vectors can be below -1, so their similarity scores, (1 + dot) / 2, are negative.
+    // A query whose nearest vectors all score below 0 must still return LIMIT rows, best first, from the memtable and
+    // from disk. Recall is not checked: for a query pointing away from every vector, the best matches are the vectors
+    // with the smallest projection, which graph search over dot products reaches poorly whatever the scores' sign.
+    @Test
+    public void testNegativeScores() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int, v vector<float, 2>, PRIMARY KEY(pk))");
+        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex' WITH OPTIONS = {'similarity_function' : 'dot_product'}");
+        var R = getRandom();
+        for (int i = 0; i < 2000; i++) { // 2000 is enough for PQ to run
+            // x >= 10, so every dot product with the query below is at most -10
+            var v = new float[] { R.nextFloatBetween(10, 100), R.nextFloatBetween(-100, 100) };
+            execute("INSERT INTO %s (pk, v) VALUES (?, ?)", i, vector(v));
+        }
+        var q = vts.createFloatVector(new float[] { -1, 0 });
+
+        beforeAndAfterFlush(() -> {
+            var result = execute("SELECT pk, v FROM %s ORDER BY v ANN OF ? LIMIT 20", vector(new float[] { -1, 0 }));
+            assertEquals(20, result.size());
+            float previous = Float.POSITIVE_INFINITY;
+            for (var row : result)
+            {
+                var vList = row.getVector("v", FloatType.instance, 2);
+                float score = VectorSimilarityFunction.DOT_PRODUCT.compare(q, vts.createFloatVector(new float[] { vList.get(0), vList.get(1) }));
+                assertTrue("score " + score + " should be negative", score < 0);
+                assertTrue("results should be best first", score <= previous);
+                previous = score;
+            }
+        });
     }
 
     private static float[] create2DVector() {
