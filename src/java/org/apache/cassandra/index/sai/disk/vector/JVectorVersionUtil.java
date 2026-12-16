@@ -16,6 +16,10 @@
 
 package org.apache.cassandra.index.sai.disk.vector;
 
+import com.google.common.annotations.VisibleForTesting;
+
+import io.github.jbellis.jvector.management.GraphIndexBuilderConfig;
+
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.index.sai.disk.format.Version;
 
@@ -30,6 +34,36 @@ public class JVectorVersionUtil
     public static volatile boolean ENABLE_FUSED = CassandraRelevantProperties.SAI_VECTOR_ENABLE_FUSED.getBoolean();
     public static volatile boolean ENABLE_NVQ = CassandraRelevantProperties.SAI_VECTOR_ENABLE_NVQ.getBoolean();
     public static final int NUM_SUB_VECTORS = CassandraRelevantProperties.SAI_VECTOR_NVQ_NUM_SUB_VECTORS.getInt();
+
+    // the cassandra.sai.vector.reconnect_orphans value last applied to JVector; null until one is
+    private static volatile String appliedReconnectOrphans;
+
+    /**
+     * Applies the node's graph builder settings to JVector, whose graph builders read them from a process-wide,
+     * JMX-managed configuration when they are created. Called before every SAI graph builder is created, it applies
+     * a setting only when its property has changed since it was last applied, so changes made through JVector's JMX are
+     * kept until then.
+     */
+    public static void applyGraphBuilderSettings()
+    {
+        String reconnectOrphans = CassandraRelevantProperties.SAI_VECTOR_RECONNECT_ORPHANS.getString();
+        if (reconnectOrphans != null && !reconnectOrphans.equals(appliedReconnectOrphans))
+        {
+            applyGraphBuilderSettings(GraphIndexBuilderConfig.getInstance());
+            appliedReconnectOrphans = reconnectOrphans;
+        }
+    }
+
+    /**
+     * Sets JVector's orphan repair only when {@code cassandra.sai.vector.reconnect_orphans} is set, so that otherwise
+     * JVector's own setting ({@code -Djvector.reconnectOrphans} or JMX) applies.
+     */
+    @VisibleForTesting
+    static void applyGraphBuilderSettings(GraphIndexBuilderConfig config)
+    {
+        if (CassandraRelevantProperties.SAI_VECTOR_RECONNECT_ORPHANS.isPresent())
+            config.setReconnectOrphans(CassandraRelevantProperties.SAI_VECTOR_RECONNECT_ORPHANS.getBoolean());
+    }
 
     /**
      * Decide whether we should write NVQ vectors to disk.
