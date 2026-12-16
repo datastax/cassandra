@@ -481,28 +481,11 @@ public class MemtableParamsTest
     }
 
     /**
-     * Test that asSchemaValueMap() rejects incompatible configurations in HCD_1 mode.
-     * Tests both CC5-only types (sharded) and unknown configurations.
+     * Test that asSchemaValueMap() rejects unknown configurations in HCD_1 mode.
      */
     @Test
-    public void testAsSchemaValueMapRejectsIncompatibleConfigurations()
+    public void testAsSchemaValueMapRejectsUnknownConfigurations()
     {
-        // Test 1: Sharded memtables (CC5-only, don't exist in CC4)
-        MemtableParams shardedParams = MemtableParams.forTesting(MemtableParams.DEFAULT.factory(), "sharded-skiplist");
-        try
-        {
-            shardedParams.asSchemaValueMap(StorageCompatibilityMode.HCD_1);
-            fail("Should have thrown ConfigurationException for sharded memtable in HCD_1 mode");
-        }
-        catch (ConfigurationException e)
-        {
-            assertTrue("Error message should mention CC4 incompatibility",
-                      e.getMessage().contains("not compatible with CC4"));
-            assertTrue("Error message should mention sharded types",
-                      e.getMessage().contains("Sharded memtable types"));
-        }
-
-        // Test 2: Unknown configurations (might not exist in CC4)
         MemtableParams unknownParams = MemtableParams.forTesting(MemtableParams.DEFAULT.factory(), "unknown-memtable-type");
         try
         {

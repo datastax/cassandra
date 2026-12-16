@@ -103,12 +103,36 @@ public enum ParamType
         idToTypeMap = idMap;
     }
 
+    /**
+     * The id of this param at the given messaging version. DataStax 4.0 has {@link #TRACE_KEYSPACE} and
+     * {@link #REQUEST_VERB_NAME} at ids 8 and 9, the ids of {@link #TOMBSTONE_FAIL} and {@link #TOMBSTONE_WARNING}
+     * here, which it doesn't know.
+     */
+    int id(int version)
+    {
+        if (MessagingService.isDataStax40(version))
+        {
+            if (this == TRACE_KEYSPACE)
+                return TOMBSTONE_FAIL.id;
+            if (this == REQUEST_VERB_NAME)
+                return TOMBSTONE_WARNING.id;
+        }
+        return id;
+    }
+
     @Nullable
-    static ParamType lookUpById(int id)
+    static ParamType lookUpById(int id, int version)
     {
         if (id < 0)
             throw new IllegalArgumentException("ParamType id must be non-negative (got " + id + ')');
 
+        if (MessagingService.isDataStax40(version))
+        {
+            if (id == TOMBSTONE_FAIL.id)
+                return TRACE_KEYSPACE;
+            if (id == TOMBSTONE_WARNING.id)
+                return REQUEST_VERB_NAME;
+        }
         return id < idToTypeMap.length ? idToTypeMap[id] : null;
     }
 

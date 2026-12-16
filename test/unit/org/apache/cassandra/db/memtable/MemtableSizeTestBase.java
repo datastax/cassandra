@@ -93,8 +93,7 @@ public abstract class MemtableSizeTestBase extends CQLTester
         params.add(new Object[] {"skiplist", 8});
         params.add(new Object[] {skipSharded ? "skiplist" : "skiplist_sharded", 32});
         params.add(new Object[] {"trie_stage1", 8});
-        params.add(new Object[] {"trie_stage2", 8});
-        params.add(new Object[] {"trie_stage3", 8});
+        params.addAll(writableMemtables(new Object[] {"trie_stage2", 8}, new Object[] {"trie_stage3", 8}));
         params.add(new Object[] {"trie", 8});
         params.add(new Object[] {"trie", 32});
 

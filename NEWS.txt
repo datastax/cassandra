@@ -126,6 +126,29 @@ Upgrading
       every node ran 5.0, although the nodes still in HCD_1 or CASSANDRA_4 stored such expirations in formats that read
       them back as invalid, expiring on 2106-02-07. Clients such as CQLSSTableWriter and the offline tools run as in
       NONE in every mode and accept them.
+    - In storage_compatibility_mode HCD_1 and CASSANDRA_4, CREATE TABLE, ALTER TABLE, CREATE MATERIALIZED VIEW and
+      ALTER MATERIALIZED VIEW refuse allow_auto_snapshot = false and incremental_backups = false: HCD 1.2 and
+      Cassandra 4.x have neither column in system_schema.tables and system_schema.views and can't load a schema that
+      has them, and the schema has them only for false. A table or view that already has either option false, set
+      in these modes by an earlier build, can't go back to HCD 1.2: setting it to true removes it from the schema
+      row, but the schema sstables still name the column. Set
+      the options once every node runs in UPGRADING or NONE.
+    - In storage_compatibility_mode HCD_1 and CASSANDRA_4, which write the memtable option in HCD 1.2's map form,
+      CREATE TABLE, ALTER TABLE, CREATE MATERIALIZED VIEW and ALTER MATERIALIZED VIEW refuse a non-default memtable
+      configuration whose class is in the org.apache.cassandra.db.memtable package or a subpackage and isn't one HCD 1.2
+      has, such as trie_stage2 and trie_stage3: HCD 1.2 can't load a schema that names such a class. The check is by
+      class; it replaces the refusal of configurations whose name contains "sharded", with a new message. A table or
+      view that already uses such a configuration refuses schema changes until its memtable option is changed to one
+      HCD 1.2 has, which must be done before a node runs HCD 1.2 again. The map form also leaves out parameters
+      HCD 1.2's memtables don't take, such as TrieMemtable's shards. Use these configurations once every node runs in
+      UPGRADING or NONE.
+    - SELECT queries with a function in GROUP BY, such as GROUP BY k, floor(c, 1h), are rejected with an
+      InvalidRequestException while the query can contact a node that announced a messaging version before 5.0: only
+      this node at NODE_LOCAL, the nodes of this node's datacenter at LOCAL_ONE, LOCAL_QUORUM and LOCAL_SERIAL, every
+      node in the ring otherwise, whether or not it is a replica of the keyspace. DataStax 4.0 (HCD 1.x) replicas
+      can't read such a query and failed it.
+    - During an upgrade from DataStax 4.0 (HCD 1.x), its nodes must announce their default messaging version: 5.0
+      recognizes them by it. Lowering it with -Dds.current_messaging_version is not supported.
 
 5.0.7
 ======

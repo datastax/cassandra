@@ -17,7 +17,6 @@
  */
 package org.apache.cassandra.cql3.validation.miscellaneous;
 
-import java.util.Arrays;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
@@ -58,7 +57,7 @@ public class TombstonesTest extends CQLTester
     @Parameterized.Parameters(name = "{0} flush: {1}")
     public static Iterable<Object[]> parameters()
     {
-        return Arrays.asList(new Object[] {"skiplist", false},
+        return writableMemtables(new Object[] {"skiplist", false},
                              new Object[] {"trie_stage1", true}, // this uses the same partition code as SkipListMemtable
                              new Object[] {"trie_stage2", false}, // this flushes like SkipListMemtable, no need to test flushed
                              new Object[] {"trie_stage3", false},

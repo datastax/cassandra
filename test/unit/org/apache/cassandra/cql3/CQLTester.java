@@ -1689,6 +1689,29 @@ public abstract class CQLTester
         assertSchemaOption("memtable", expectedSchemaValue);
     }
 
+    /**
+     * Whether tables can use the memtable configuration in the storage compatibility mode the test runs in: the map
+     * form of HCD_1, the test default, and CASSANDRA_4 has no trie_stage2, trie_stage3 or sharded memtables, see
+     * MemtableParams.asSchemaValueMap.
+     */
+    public static boolean isMemtableWritable(String memtable)
+    {
+        return !DatabaseDescriptor.getStorageCompatibilityMode().isBefore(CassandraVersion.CASSANDRA_5_0.major)
+               || !(memtable.matches("trie_stage[23]") || memtable.contains("sharded"));
+    }
+
+    /**
+     * The given memtable configurations, or parameter arrays that start with one, that tables can use, see
+     * {@link #isMemtableWritable}.
+     */
+    @SafeVarargs
+    public static <T> List<T> writableMemtables(T... memtables)
+    {
+        return Stream.of(memtables)
+                     .filter(m -> isMemtableWritable(String.valueOf(m instanceof Object[] ? ((Object[]) m)[0] : m)))
+                     .collect(Collectors.toList());
+    }
+
     protected static void assertWarningsContain(Message.Response response, String message)
     {
         assertWarningsContain(response.getWarnings(), message);

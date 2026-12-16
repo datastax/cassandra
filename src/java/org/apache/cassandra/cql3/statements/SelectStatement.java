@@ -23,6 +23,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -128,9 +129,11 @@ import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.exceptions.RequestValidationException;
 import org.apache.cassandra.exceptions.UnauthorizedException;
 import org.apache.cassandra.index.IndexRegistry;
+import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.metrics.ClientRequestSizeMetrics;
 import org.apache.cassandra.metrics.ClientRequestsMetrics;
 import org.apache.cassandra.metrics.ClientRequestsMetricsProvider;
+import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.sensors.Context;
 import org.apache.cassandra.sensors.RequestSensors;
 import org.apache.cassandra.sensors.RequestTracker;
@@ -182,6 +185,8 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                                                                 "/ LOCAL_ONE / NODE_LOCAL. Consistency level %s was requested. " +
                                                                 "Downgrading the consistency level to %s.";
     public static final String TOPK_OFFSET_ERROR = "Top-K queries cannot be run with an offset. Offset was set to %d.";
+    public static final String GROUP_BY_FUNCTION_PEER_VERSION_ERROR = "GROUP BY functions aren't supported while the query can contact nodes on a " +
+                                                                      "messaging version before 5.0: nodes %s may run DataStax 4.0, which can't read them";
 
     private static final int NO_OFFSET = -1; // sentinel value meaning no offset has been explicitly requested
 
@@ -617,6 +622,25 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
 
             // We don't support aggregation for top-k queries because we don't support paging.
             checkFalse(aggregationSpec != null, TOPK_AGGREGATION_ERROR);
+        }
+
+        // DataStax 4.0 nodes can't deserialize a GROUP BY function
+        if (aggregationSpec != null
+            && aggregationSpec.kind() == AggregationSpecification.Kind.AGGREGATE_BY_PK_PREFIX_WITH_SELECTOR
+            && !table.isVirtual()
+            && !SchemaConstants.isLocalSystemKeyspace(table.keyspace))
+        {
+            ConsistencyLevel cl = options.getConsistency();
+            // NODE_LOCAL reads only this node
+            Set<InetAddressAndPort> unsupported = cl == ConsistencyLevel.NODE_LOCAL
+                                                  ? new HashSet<>()
+                                                  : MessagingService.instance().endpointsOnVersionNotMatching(table.keyspace,
+                                                                                                              cl.isDatacenterLocal(),
+                                                                                                              MessagingService::isVersion50OrLater);
+            if (!MessagingService.isVersion50OrLater(MessagingService.current_version))
+                unsupported.add(FBUtilities.getBroadcastAddressAndPort());
+            if (!unsupported.isEmpty())
+                throw invalidRequest(GROUP_BY_FUNCTION_PEER_VERSION_ERROR, unsupported);
         }
 
         ReadQuery query;
