@@ -825,6 +825,8 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
             SensorsCustomParams.addSensorToCQLResponse(msg, options.getProtocolVersion(), sensors, context, Type.READ_EXECUTION_TIME);
             Context requestContext = Context.from(sensors);
             SensorsCustomParams.addSensorToCQLResponse(msg, options.getProtocolVersion(), sensors, requestContext, Type.READ_COST);
+            // Registered only for SERIAL/LOCAL_SERIAL reads (to cover the Paxos write work); absent for regular reads
+            // and silently skipped by addSensorToCQLResponse in that case.
             SensorsCustomParams.addSensorToCQLResponse(msg, options.getProtocolVersion(), sensors, requestContext, Type.WRITE_COST);
             SensorsCustomParams.addSensorToCQLResponse(msg, options.getProtocolVersion(), sensors, requestContext, Type.TOTAL_COST);
             // Non-zero only for SERIAL/LOCAL_SERIAL reads (Paxos Prepare+Propose+optional replay Commit); zero
