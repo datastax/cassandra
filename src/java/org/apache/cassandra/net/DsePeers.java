@@ -16,6 +16,7 @@
 
 package org.apache.cassandra.net;
 
+import java.util.Collection;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -133,7 +134,17 @@ public final class DsePeers
     @VisibleForTesting
     static int lowestGossipedDseVersion()
     {
-        return liveDsePeers().values().stream().min(Integer::compare).orElse(-1);
+        return lowest(liveDsePeers().values());
+    }
+
+    /** The lowest of the given messaging versions, or -1 when there is none. */
+    private static int lowest(Collection<Integer> versions)
+    {
+        int lowest = -1;
+        for (int version : versions)
+            if (lowest < 0 || version < lowest)
+                lowest = version;
+        return lowest;
     }
 
     /**
@@ -209,7 +220,7 @@ public final class DsePeers
                             "this node at a pre-4.0 version if it comes back as DSE", down);
             return null;
         }
-        int version = peers.values().stream().min(Integer::compare).get();
+        int version = lowest(peers.values());
         refusingPre40Handshakes = true;
         VersionedValue netVersion = StorageService.instance.valueFactory.networkVersion(version);
         Gossiper.instance.addLocalApplicationState(ApplicationState.NET_VERSION, netVersion);
