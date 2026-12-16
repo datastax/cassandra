@@ -19,6 +19,7 @@
 package org.apache.cassandra.net;
 
 import java.io.IOException;
+import java.net.ConnectException;
 import java.net.InetSocketAddress;
 import java.nio.channels.ClosedChannelException;
 import java.security.cert.Certificate;
@@ -323,6 +324,17 @@ public class OutboundConnectionInitiator<SuccessType extends OutboundConnectionI
         public void channelActive(final ChannelHandlerContext ctx) throws Exception
         {
             Initiate msg;
+            if (DseCompat.enabled() && requestMessagingVersion < VERSION_40 && type.isMessaging()
+                && DsePeers.refusingPre40Handshakes())
+            {
+                // draining: the DSE peer would take the version of this first message as this node's
+                // (DsePeers#sendDseVersionBeforeShutdown)
+                logger.debug("not connecting to {} at the pre-4.0 dialect while this node drains",
+                             settings.connectToId());
+                resultPromise.tryFailure(new ConnectException("pre-4.0 connection refused while the node drains"));
+                ctx.close();
+                return;
+            }
             if (DseCompat.enabled() && requestMessagingVersion < VERSION_40 && type.isMessaging())
             {
                 // DSE compatibility mode, a peer known to speak the 3.0.14 dialect: the 8-byte pre-4.0 first message

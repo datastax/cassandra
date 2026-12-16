@@ -434,6 +434,15 @@ public class InboundConnectionInitiator
                 return;
             }
 
+            // draining: a DSE peer would store the dialect of the answer as this node's version
+            // (DsePeers#sendDseVersionBeforeShutdown)
+            if (DsePeers.refusingPre40Handshakes())
+            {
+                logger.debug("peer {} sent a pre-4.0 first message while this node drains, closing", remote);
+                failHandshake(ctx);
+                return;
+            }
+
             // DSE 6.8.65 hangs up after the answer and reconnects with a plain message, which may be handled at once
             // on another event loop: remember first who it said it is
             if (initiate.announcesDse())
