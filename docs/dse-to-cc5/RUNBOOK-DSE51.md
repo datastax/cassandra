@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.19)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.20)
 
-> **Version 1.19, not for production.** It is the operator's text for the upgrade from DSE 5.1.51; the upgrade from DSE
+> **Version 1.20, not for production.** It is the operator's text for the upgrade from DSE 5.1.51; the upgrade from DSE
 > 6.8 or 6.9 is [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md), which this file follows in its structure and cites where a step is
 > the same.
 
@@ -208,9 +208,10 @@ off (section 1 item 3) there is no Thrift port to close.
   serial read; it stays after the switch to `UPGRADING` while `paxos_variant` is `v1`.
 * **Some reads are refused** by an upgraded coordinator in the DSE 5.1 mode (the features of [RUNBOOK-DSE6.md appendix
   A.8](RUNBOOK-DSE6.md#a8), refused with `storage_compatibility_mode DSE_5_1 refuses read with <feature>: it is not
-  available while the upgrade from DSE is in progress`): change the query or wait for the switch to `UPGRADING`. **A
-  read at `ONE` answered by an upgraded replica can be stale**: DSE 5.1 does not deliver hints to upgraded nodes during
-  the upgrade (section 3b, "Hints during the mixed phase").
+  available while the upgrade from DSE is in progress`), among them an `IN` that the replicas filter, such as
+  `v IN (1, 2) ALLOW FILTERING`, which DSE 5.1 replicas fail: change the query or wait for the switch to `UPGRADING`.
+  **A read at `ONE` answered by an upgraded replica can be stale**: DSE 5.1 does not deliver hints to upgraded nodes
+  during the upgrade (section 3b, "Hints during the mixed phase").
 
 ## <a id="s1"></a>1. Before the first node
 
