@@ -19,6 +19,8 @@
 package org.apache.cassandra.transport;
 
 import java.io.IOException;
+import java.net.InetAddress;
+import java.util.Collections;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
@@ -26,44 +28,40 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
+import com.codahale.metrics.Meter;
 import com.google.common.collect.ImmutableList;
 import com.google.common.primitives.Ints;
 import org.apache.cassandra.service.StorageService;
 import org.junit.*;
 
+import io.netty.buffer.ByteBufAllocatorMetric;
+import io.netty.buffer.ByteBufAllocatorMetricProvider;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.cql3.CQLTester;
-import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.virtual.*;
 import org.apache.cassandra.exceptions.OverloadedException;
+import org.apache.cassandra.metrics.CassandraMetricsRegistry;
+import org.apache.cassandra.net.ResourceLimits;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.transport.messages.ErrorMessage;
 import org.apache.cassandra.transport.messages.QueryMessage;
+import org.apache.cassandra.transport.messages.StartupMessage;
 import org.apache.cassandra.utils.FBUtilities;
 import org.awaitility.Awaitility;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
-public class ClientResourceLimitsTest extends CQLTester
+public class ClientResourceLimitsTest extends NativeProtocolLimitsTestBase
 {
     private static final long LOW_LIMIT = 600L;
     private static final long HIGH_LIMIT = 5000000000L;
-
-    private static final QueryOptions V5_DEFAULT_OPTIONS =
-        QueryOptions.create(QueryOptions.DEFAULT.getConsistency(),
-                            QueryOptions.DEFAULT.getValues(),
-                            QueryOptions.DEFAULT.skipMetadata(),
-                            QueryOptions.DEFAULT.getPageSize(),
-                            QueryOptions.DEFAULT.getPagingState(),
-                            QueryOptions.DEFAULT.getSerialConsistency(null),
-                            ProtocolVersion.V5,
-                            KEYSPACE);
 
     @BeforeClass
     public static void setUp()
@@ -90,54 +88,6 @@ public class ClientResourceLimitsTest extends CQLTester
         ClientResourceLimits.setEndpointLimit(LOW_LIMIT);
     }
 
-    @After
-    public void dropCreatedTable()
-    {
-        try
-        {
-            QueryProcessor.executeOnceInternal("DROP TABLE " + KEYSPACE + ".atable");
-        }
-        catch (Throwable t)
-        {
-            // ignore
-        }
-    }
-
-    @SuppressWarnings("resource")
-    private SimpleClient client(boolean throwOnOverload)
-    {
-        try
-        {
-            return SimpleClient.builder(nativeAddr.getHostAddress(), nativePort)
-                               .protocolVersion(ProtocolVersion.V5)
-                               .useBeta()
-                               .build()
-                               .connect(false, throwOnOverload);
-        }
-        catch (IOException e)
-        {
-            throw new RuntimeException("Error initializing client", e);
-        }
-    }
-
-    @SuppressWarnings({"resource", "SameParameterValue"})
-    private SimpleClient client(boolean throwOnOverload, int largeMessageThreshold)
-    {
-        try
-        {
-            return SimpleClient.builder(nativeAddr.getHostAddress(), nativePort)
-                               .protocolVersion(ProtocolVersion.V5)
-                               .useBeta()
-                               .largeMessageThreshold(largeMessageThreshold)
-                               .build()
-                               .connect(false, throwOnOverload);
-        }
-        catch (IOException e)
-        {
-           throw new RuntimeException("Error initializing client", e);
-        }
-    }
-
     @Test
     public void testQueryExecutionWithThrowOnOverload()
     {
@@ -154,10 +104,8 @@ public class ClientResourceLimitsTest extends CQLTester
     {
         try (SimpleClient client = client(throwOnOverload))
         {
-            QueryMessage queryMessage = new QueryMessage("CREATE TABLE atable (pk int PRIMARY KEY, v text)",
-                                                         V5_DEFAULT_OPTIONS);
-            client.execute(queryMessage);
-            queryMessage = new QueryMessage("SELECT * FROM atable", V5_DEFAULT_OPTIONS);
+            createTable(client);
+            QueryMessage queryMessage = new QueryMessage("SELECT * FROM atable", queryOptions());
             client.execute(queryMessage);
         }
     }
@@ -167,7 +115,8 @@ public class ClientResourceLimitsTest extends CQLTester
     {
         // Bump the per-endpoint limit to make sure we exhaust the global
         ClientResourceLimits.setEndpointLimit(HIGH_LIMIT);
-        backPressureTest(() -> ClientResourceLimits.setGlobalLimit(HIGH_LIMIT),
+        backPressureTest(() -> client(false),
+                         () -> ClientResourceLimits.setGlobalLimit(HIGH_LIMIT),
                          (provider) -> provider.globalWaitQueue().signal());
     }
 
@@ -176,31 +125,131 @@ public class ClientResourceLimitsTest extends CQLTester
     {
         // Make sure we can only exceed the per-endpoint limit
         ClientResourceLimits.setGlobalLimit(HIGH_LIMIT);
-        backPressureTest(() -> ClientResourceLimits.setEndpointLimit(HIGH_LIMIT),
+        backPressureTest(() -> client(false),
+                         () -> ClientResourceLimits.setEndpointLimit(HIGH_LIMIT),
                          (provider) -> provider.endpointWaitQueue().signal());
     }
 
-    private void backPressureTest(Runnable limitLifter, Consumer<ClientResourceLimits.ResourceProvider> signaller) throws Throwable
+    @Test
+    public void testBackPressureWhenEndpointLimitExceededByMultiFrameMessage() throws Throwable
+    {
+        // Make sure we can only exceed the per-endpoint limit
+        ClientResourceLimits.setGlobalLimit(HIGH_LIMIT);
+        backPressureTest(() -> client(false, Ints.checkedCast(LOW_LIMIT / 2)),
+                         () -> ClientResourceLimits.setEndpointLimit(HIGH_LIMIT),
+                         (provider) -> provider.endpointWaitQueue().signal());
+    }
+
+    @Test
+    public void testWaitingRequestResumesWhenPreV5RequestReleasesItsBytes() throws Throwable
+    {
+        // the request waits for global capacity
+        ClientResourceLimits.setEndpointLimit(HIGH_LIMIT);
+        preV5ReleaseTest();
+
+        // the request waits for endpoint capacity
+        ClientResourceLimits.setEndpointLimit(LOW_LIMIT);
+        ClientResourceLimits.setGlobalLimit(HIGH_LIMIT);
+        preV5ReleaseTest();
+    }
+
+    private void preV5ReleaseTest() throws Throwable
+    {
+        // bytes in flight held and released through the endpoint's allocator, as a V4 request holds them
+        ClientResourceLimits.Allocator allocator = ClientResourceLimits.getAllocatorForEndpoint(FBUtilities.getJustLocalAddress());
+        long held = 0;
+        try (SimpleClient client = client(false, Ints.checkedCast(LOW_LIMIT / 2)))
+        {
+            createTable(client);
+            int pausedConnections = getPausedConnectionsGauge().getValue();
+            held = LOW_LIMIT * 2 / 3;
+            allocator.allocate(held);
+
+            AtomicReference<Message.Response> response = new AtomicReference<>();
+            Thread t = new Thread(() -> response.set(client.execute(queryMessage(LOW_LIMIT * 2 / 3))));
+            t.start();
+            Awaitility.await()
+                      .atMost(10, TimeUnit.SECONDS)
+                      .untilAsserted(() -> assertEquals(pausedConnections + 1, getPausedConnectionsGauge().getValue().intValue()));
+            t.join(TimeUnit.SECONDS.toMillis(1));
+            assertNull(response.get());
+
+            allocator.release(held);
+            held = 0;
+            t.join(TimeUnit.SECONDS.toMillis(SimpleClient.TIMEOUT_SECONDS + 1));
+            assertNotNull(response.get());
+        }
+        finally
+        {
+            if (held > 0)
+                allocator.release(held);
+            allocator.release();
+        }
+    }
+
+    @Test
+    public void testWaitingRequestResumesWhenPreV5AllocationFailsOnEndpoint() throws Throwable
+    {
+        // a V5 request waits for global capacity that another endpoint's pre-V5 request holds until its own endpoint
+        // limit refuses it
+        ClientResourceLimits.setGlobalLimit(LOW_LIMIT * 2);
+        ClientResourceLimits.Allocator other = ClientResourceLimits.getAllocatorForEndpoint(InetAddress.getByName("127.0.0.2"));
+        ResourceLimits.Limit global = new ClientResourceLimits.ResourceProvider.Default(other).globalLimit();
+        long otherHeld = 0;
+        long held = 0;
+        try (SimpleClient client = client(false, Ints.checkedCast(LOW_LIMIT / 2)))
+        {
+            createTable(client);
+            int pausedConnections = getPausedConnectionsGauge().getValue();
+            otherHeld = LOW_LIMIT;
+            other.allocate(otherHeld);
+            held = LOW_LIMIT * 2 / 3;
+            global.allocate(held);
+
+            AtomicReference<Message.Response> response = new AtomicReference<>();
+            Thread t = new Thread(() -> response.set(client.execute(queryMessage())));
+            t.start();
+            Awaitility.await()
+                      .atMost(10, TimeUnit.SECONDS)
+                      .untilAsserted(() -> assertEquals(pausedConnections + 1, getPausedConnectionsGauge().getValue().intValue()));
+            t.join(TimeUnit.SECONDS.toMillis(1));
+            assertNull(response.get());
+
+            global.release(held);
+            held = 0;
+            assertEquals(ResourceLimits.Outcome.INSUFFICIENT_ENDPOINT, other.tryAllocate(1));
+            t.join(TimeUnit.SECONDS.toMillis(SimpleClient.TIMEOUT_SECONDS + 1));
+            assertNotNull(response.get());
+        }
+        finally
+        {
+            if (held > 0)
+                global.release(held);
+            if (otherHeld > 0)
+                other.release(otherHeld);
+            other.release();
+        }
+    }
+
+    private void backPressureTest(Supplier<SimpleClient> clientSupplier,
+                                  Runnable limitLifter,
+                                  Consumer<ClientResourceLimits.ResourceProvider> signaller) throws Throwable
     {
         final AtomicReference<Exception> error = new AtomicReference<>();
         final CountDownLatch started = new CountDownLatch(1);
         final CountDownLatch complete = new CountDownLatch(1);
         
-        try (SimpleClient client = client(false))
+        try (SimpleClient client = clientSupplier.get())
         {
             // The first query does not trigger backpressure/pause the connection:
             QueryMessage queryMessage = 
-                    new QueryMessage("CREATE TABLE atable (pk int PRIMARY KEY, v text)", V5_DEFAULT_OPTIONS);
+                    new QueryMessage("CREATE TABLE atable (pk int PRIMARY KEY, v text)", queryOptions());
             Message.Response belowThresholdResponse = client.execute(queryMessage);
             assertEquals(0, getPausedConnectionsGauge().getValue().intValue());
             assertNoWarningContains(belowThresholdResponse, "bytes in flight");
-            
-            // A second query triggers backpressure but is allowed to complete...
-            Message.Response aboveThresholdResponse = client.execute(queryMessage());
-            assertEquals(1, getPausedConnectionsGauge().getValue().intValue());
-            assertWarningsContain(aboveThresholdResponse, "bytes in flight");
 
-            // ...and a third request is paused.
+            // test message + emulated concurrent message = 4/3 x > x set as the limit, so the request waits
+            emulateInFlightConcurrentMessage(LOW_LIMIT * 2 / 3);
             final AtomicReference<Message.Response> response = new AtomicReference<>();
             
             Thread t = new Thread(() -> {
@@ -218,6 +267,10 @@ public class ClientResourceLimitsTest extends CQLTester
                 }
             });
             t.start();
+
+            Awaitility.await()
+                      .atMost(10, TimeUnit.SECONDS)
+                      .untilAsserted(() -> assertEquals(1, getPausedConnectionsGauge().getValue().intValue()));
 
             // verify the request hasn't completed
             assertFalse(complete.await(1, TimeUnit.SECONDS));
@@ -246,7 +299,8 @@ public class ClientResourceLimitsTest extends CQLTester
     {
         // Bump the per-endpoint limit to make sure we exhaust the global
         ClientResourceLimits.setEndpointLimit(HIGH_LIMIT);
-        testOverloadedException(() -> client(true));
+        emulateInFlightConcurrentMessage(LOW_LIMIT * 2 / 3);
+        testOverloadedException(() -> client(true), LOW_LIMIT * 2 / 3);
     }
 
     @Test
@@ -254,7 +308,8 @@ public class ClientResourceLimitsTest extends CQLTester
     {
         // Make sure we can only exceed the per-endpoint limit
         ClientResourceLimits.setGlobalLimit(HIGH_LIMIT);
-        testOverloadedException(() -> client(true));
+        emulateInFlightConcurrentMessage(LOW_LIMIT * 2 / 3);
+        testOverloadedException(() -> client(true), LOW_LIMIT * 2 / 3);
     }
 
     @Test
@@ -262,7 +317,11 @@ public class ClientResourceLimitsTest extends CQLTester
     {
         // Bump the per-endpoint limit to make sure we exhaust the global
         ClientResourceLimits.setEndpointLimit(HIGH_LIMIT);
-        testOverloadedException(() -> client(true, Ints.checkedCast(LOW_LIMIT / 2)));
+        // test message = 2/3 x
+        // emulated concurrent message = 2/3 x
+        // test message + emulated concurrent message = 4/3 x > x set as a global limit
+        emulateInFlightConcurrentMessage(LOW_LIMIT * 2 / 3);
+        testOverloadedException(() -> client(true, Ints.checkedCast(LOW_LIMIT / 2)), LOW_LIMIT * 2 / 3);
     }
 
     @Test
@@ -270,18 +329,55 @@ public class ClientResourceLimitsTest extends CQLTester
     {
         // Make sure we can only exceed the per-endpoint limit
         ClientResourceLimits.setGlobalLimit(HIGH_LIMIT);
-        testOverloadedException(() -> client(true, Ints.checkedCast(LOW_LIMIT / 2)));
+        // test message = 2/3 x
+        // emulated concurrent message = 2/3 x
+        // test message + emulated concurrent message = 4/3 x > x set as an endpoint limit
+        emulateInFlightConcurrentMessage(LOW_LIMIT * 2 / 3);
+        testOverloadedException(() -> client(true, Ints.checkedCast(LOW_LIMIT / 2)), LOW_LIMIT * 2 / 3);
     }
 
-    private void testOverloadedException(Supplier<SimpleClient> clientSupplier)
+    @Test
+    public void testOverloadedV4RequestReleasesItsBuffer() throws IOException
+    {
+        int payloadSize = 1024 * 1024;
+        int requests = 64;
+        try (SimpleClient client = SimpleClient.builder(nativeAddr.getHostAddress(), nativePort)
+                                               .protocolVersion(ProtocolVersion.V4)
+                                               .build()
+                                               .connect(false, true))
+        {
+            createTable(client);
+            long used = bytesInUse();
+            for (int i = 0; i < requests; i++)
+            {
+                try
+                {
+                    client.execute(queryMessage(payloadSize));
+                    fail();
+                }
+                catch (RuntimeException e)
+                {
+                    assertTrue(e.getCause() instanceof OverloadedException);
+                }
+            }
+            long usedAfter = bytesInUse();
+            assertTrue("buffers in use grew from " + used + " to " + usedAfter, usedAfter < used + payloadSize * requests / 2);
+        }
+    }
+
+    private static long bytesInUse()
+    {
+        ByteBufAllocatorMetric metric = ((ByteBufAllocatorMetricProvider) CBUtil.allocator).metric();
+        return metric.usedDirectMemory() + metric.usedHeapMemory();
+    }
+
+    private void testOverloadedException(Supplier<SimpleClient> clientSupplier, long limit)
     {
         try (SimpleClient client = clientSupplier.get())
         {
-            QueryMessage queryMessage = new QueryMessage("CREATE TABLE atable (pk int PRIMARY KEY, v text)",
-                                                         V5_DEFAULT_OPTIONS);
-            client.execute(queryMessage);
+            createTable(client);
 
-            queryMessage = queryMessage();
+            QueryMessage queryMessage = queryMessage(limit);
             try
             {
                 client.execute(queryMessage);
@@ -296,11 +392,80 @@ public class ClientResourceLimitsTest extends CQLTester
 
     private QueryMessage queryMessage()
     {
-        StringBuilder query = new StringBuilder("INSERT INTO atable (pk, v) VALUES (1, '");
-        for (int i=0; i < LOW_LIMIT * 2; i++)
-            query.append('a');
-        query.append("')");
-        return new QueryMessage(query.toString(), V5_DEFAULT_OPTIONS);
+        return queryMessage(LOW_LIMIT * 2 / 3);
+    }
+
+    @Test
+    public void testStartupOnReadyConnectionV4() throws IOException
+    {
+        testStartupOnReadyConnection(ProtocolVersion.V4);
+    }
+
+    @Test
+    public void testStartupOnReadyConnectionV5() throws IOException
+    {
+        testStartupOnReadyConnection(ProtocolVersion.V5);
+    }
+
+    private void testStartupOnReadyConnection(ProtocolVersion version) throws IOException
+    {
+        try (SimpleClient client = SimpleClient.builder(nativeAddr.getHostAddress(), nativePort)
+                                               .protocolVersion(version)
+                                               .useBeta()
+                                               .build()
+                                               .connect(false))
+        {
+            try
+            {
+                client.execute(new StartupMessage(Collections.singletonMap(StartupMessage.CQL_VERSION, QueryProcessor.CQL_VERSION.toString())));
+                fail();
+            }
+            catch (RuntimeException e)
+            {
+                assertTrue(e.getCause() instanceof ProtocolException);
+            }
+        }
+        Awaitility.await()
+                  .atMost(10, TimeUnit.SECONDS)
+                  .untilAsserted(() -> assertEquals(0, ClientResourceLimits.getCurrentGlobalUsage()));
+    }
+
+    @Test
+    public void testRefusedStartupV4() throws IOException
+    {
+        testRefusedStartup(ProtocolVersion.V4);
+    }
+
+    @Test
+    public void testRefusedStartupV5() throws IOException
+    {
+        testRefusedStartup(ProtocolVersion.V5);
+    }
+
+    private void testRefusedStartup(ProtocolVersion version) throws IOException
+    {
+        Meter protocolExceptions = CassandraMetricsRegistry.Metrics.getMeters().get("org.apache.cassandra.metrics.Client.ProtocolException");
+        long protocolExceptionsBefore = protocolExceptions.getCount();
+        try (SimpleClient client = SimpleClient.builder(nativeAddr.getHostAddress(), nativePort)
+                                               .protocolVersion(version)
+                                               .useBeta()
+                                               .build())
+        {
+            client.establishConnection();
+            StartupMessage refused = new StartupMessage(Collections.singletonMap(StartupMessage.CQL_VERSION, "2.0.0"));
+            refused.setStreamId(1);
+            Message.Response error = client.execute(refused, false);
+            assertEquals(Message.Type.ERROR, error.type);
+            assertEquals(1, error.getStreamId());
+            assertTrue(((ErrorMessage) error).error instanceof ProtocolException);
+            Awaitility.await()
+                      .atMost(10, TimeUnit.SECONDS)
+                      .untilAsserted(() -> assertEquals(protocolExceptionsBefore + 1, protocolExceptions.getCount()));
+
+            // the connection stays open for another STARTUP
+            Message.Response ready = client.execute(new StartupMessage(Collections.singletonMap(StartupMessage.CQL_VERSION, QueryProcessor.CQL_VERSION.toString())));
+            assertEquals(Message.Type.READY, ready.type);
+        }
     }
 
     @Test
@@ -342,7 +507,7 @@ public class ClientResourceLimitsTest extends CQLTester
             VirtualKeyspaceRegistry.instance.register(new VirtualKeyspace(table, ImmutableList.of(vt1)));
 
             final QueryMessage queryMessage = new QueryMessage(String.format("SELECT * FROM %s.%s", table, table),
-                                                               V5_DEFAULT_OPTIONS);
+                                                               queryOptions());
             try
             {
                 Thread tester = new Thread(() -> client.execute(queryMessage));
@@ -368,8 +533,10 @@ public class ClientResourceLimitsTest extends CQLTester
         try
         {
             QueryMessage smallMessage = new QueryMessage(String.format("CREATE TABLE %s.atable (pk int PRIMARY KEY, v text)", KEYSPACE),
-                                                         V5_DEFAULT_OPTIONS);
+                                                         queryOptions());
             client.execute(smallMessage);
+            // test message + emulated concurrent message = 4/3 x > x set as both limits
+            emulateInFlightConcurrentMessage(LOW_LIMIT * 2 / 3);
             try
             {
                 client.execute(queryMessage());
@@ -421,9 +588,9 @@ public class ClientResourceLimitsTest extends CQLTester
             }
 
             // lower the endpoint limit and ensure existing clients also have requests that fail
-            ClientResourceLimits.setEndpointLimit(60);
-            Assert.assertEquals("new endpoint limit not returned by EndpointPayloadTrackers", 60, ClientResourceLimits.getEndpointLimit());
-            Assert.assertEquals("new endpoint limit not returned by DatabaseDescriptor", 60, DatabaseDescriptor.getNativeTransportMaxConcurrentRequestsInBytesPerIp());
+            ClientResourceLimits.setEndpointLimit(LOW_LIMIT / 3);
+            Assert.assertEquals("new endpoint limit not returned by EndpointPayloadTrackers", LOW_LIMIT / 3, ClientResourceLimits.getEndpointLimit());
+            Assert.assertEquals("new endpoint limit not returned by DatabaseDescriptor", LOW_LIMIT / 3, DatabaseDescriptor.getNativeTransportMaxConcurrentRequestsInBytesPerIp());
             try
             {
                 client.execute(smallMessage);

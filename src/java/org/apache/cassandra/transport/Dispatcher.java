@@ -84,7 +84,7 @@ public class Dispatcher
                     FlushItem<?> toFlush;
                     if (ex == null)
                     {
-                        toFlush = forFlusher.toFlushItem(channel, request, response);
+                        toFlush = toFlushItem(forFlusher, channel, request, response);
                         Message.logger.trace("Responding: {}, v={}", response, connection.getVersion());
                     }
                     else
@@ -93,7 +93,7 @@ public class Dispatcher
                         ExceptionHandlers.UnexpectedChannelExceptionHandler handler = new ExceptionHandlers.UnexpectedChannelExceptionHandler(channel, true);
                         ErrorMessage error = ErrorMessage.fromException(ex, handler);
                         error.setStreamId(request.getStreamId());
-                        toFlush = forFlusher.toFlushItem(channel, request, error);
+                        toFlush = toFlushItem(forFlusher, channel, request, error);
                     }
                     flush(toFlush);
                 });
@@ -107,65 +107,111 @@ public class Dispatcher
         }
     }
 
+    /**
+     * Answers the request with a server error if its response can't be encoded, as the flush item is what releases
+     * the request. The fallback encodes only a fixed error code and message.
+     */
+    private static FlushItem<?> toFlushItem(FlushItemConverter forFlusher, Channel channel, Message.Request request, Message.Response response)
+    {
+        try
+        {
+            return forFlusher.toFlushItem(channel, request, response);
+        }
+        catch (Throwable t)
+        {
+            JVMStabilityInspector.inspectThrowable(t);
+            NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, 1, TimeUnit.MINUTES, "Failed to encode the response to a {} request", request.type, t);
+            ErrorMessage error = ErrorMessage.fromException(new ServerError("Failed to encode the response"));
+            error.setStreamId(request.getStreamId());
+            error.attach(request.connection());
+            try
+            {
+                return forFlusher.toFlushItem(channel, request, error);
+            }
+            catch (Throwable t2)
+            {
+                // the caller is a CompletableFuture callback whose future is discarded
+                JVMStabilityInspector.inspectThrowable(t2);
+                throw t2;
+            }
+        }
+    }
+
     CompletableFuture<Message.Response> processRequest(ServerConnection connection, Message.Request request, Overload backpressure)
     {
-        long queryStartNanoTime = System.nanoTime();
-        if (connection.getVersion().isGreaterOrEqualTo(ProtocolVersion.V4))
-            ClientWarn.instance.captureWarnings();
-
-        if (backpressure == Overload.REQUESTS)
+        try
         {
-            String message = String.format("Request breached global limit of %d requests/second and triggered backpressure.",
-                                           ClientResourceLimits.getNativeTransportMaxRequestsPerSecond());
-            
-            NoSpamLogger.log(logger, NoSpamLogger.Level.INFO, 1, TimeUnit.MINUTES, message);
-            ClientWarn.instance.warn(message);
+            long queryStartNanoTime = System.nanoTime();
+            if (connection.getVersion().isGreaterOrEqualTo(ProtocolVersion.V4))
+                ClientWarn.instance.captureWarnings();
+
+            if (backpressure == Overload.REQUESTS)
+            {
+                String message = String.format("Request breached global limit of %d requests/second and triggered backpressure.",
+                                               ClientResourceLimits.getNativeTransportMaxRequestsPerSecond());
+
+                NoSpamLogger.log(logger, NoSpamLogger.Level.INFO, 1, TimeUnit.MINUTES, message);
+                ClientWarn.instance.warn(message);
+            }
+            else if (backpressure == Overload.BYTES_IN_FLIGHT)
+            {
+                String message = String.format("Request breached limit(s) on bytes in flight (Endpoint: %d, Global: %d) and triggered backpressure.",
+                                               ClientResourceLimits.getEndpointLimit(), ClientResourceLimits.getGlobalLimit());
+
+                NoSpamLogger.log(logger, NoSpamLogger.Level.INFO, 1, TimeUnit.MINUTES, message);
+                ClientWarn.instance.warn(message);
+            }
+
+            QueryState qstate = connection.validateNewMessage(request.type, connection.getVersion());
+
+            Message.logger.trace("Received: {}, v={}", request, connection.getVersion());
+            connection.requests.inc();
+            return request.execute(qstate, queryStartNanoTime)
+                          .whenComplete((result, ignored) -> {
+                              try
+                              {
+                                  result.setStreamId(request.getStreamId());
+                                  result.setWarnings(ClientWarn.instance.getWarnings());
+                                  result.attach(connection);
+                                  connection.applyStateTransition(request.type, result.type);
+                              }
+                              finally
+                              {
+                                  ClientWarn.instance.resetWarnings();
+                              }
+                          });
         }
-        else if (backpressure == Overload.BYTES_IN_FLIGHT)
+        catch (Throwable t)
         {
-            String message = String.format("Request breached limit(s) on bytes in flight (Endpoint: %d, Global: %d) and triggered backpressure.",
-                                           ClientResourceLimits.getEndpointLimit(), ClientResourceLimits.getGlobalLimit());
-            
-            NoSpamLogger.log(logger, NoSpamLogger.Level.INFO, 1, TimeUnit.MINUTES, message);
-            ClientWarn.instance.warn(message);
+            ClientWarn.instance.resetWarnings();
+            return CompletableFuture.failedFuture(t);
         }
-
-        QueryState qstate = connection.validateNewMessage(request.type, connection.getVersion());
-
-        Message.logger.trace("Received: {}, v={}", request, connection.getVersion());
-        connection.requests.inc();
-        return request.execute(qstate, queryStartNanoTime)
-                      .whenComplete((result, ignored) -> {
-                          try
-                          {
-                              result.setStreamId(request.getStreamId());
-                              result.setWarnings(ClientWarn.instance.getWarnings());
-                              result.attach(connection);
-                              connection.applyStateTransition(request.type, result.type);
-                          }
-                          finally
-                          {
-                              ClientWarn.instance.resetWarnings();
-                          }
-                      });
     }
 
     static CompletableFuture<Message.Response> processInit(ServerConnection connection, StartupMessage request)
     {
-        long queryStartNanoTime = System.nanoTime();
-        if (connection.getVersion().isGreaterOrEqualTo(ProtocolVersion.V4))
-            ClientWarn.instance.captureWarnings();
+        try
+        {
+            long queryStartNanoTime = System.nanoTime();
+            if (connection.getVersion().isGreaterOrEqualTo(ProtocolVersion.V4))
+                ClientWarn.instance.captureWarnings();
 
-        QueryState qstate = connection.validateNewMessage(request.type, connection.getVersion());
+            QueryState qstate = connection.validateNewMessage(request.type, connection.getVersion());
 
-        Message.logger.trace("Received: {}, v={}", request, connection.getVersion());
-        connection.requests.inc();
-        return request.execute(qstate, queryStartNanoTime).whenComplete((result, ignored) -> {
-            result.setStreamId(request.getStreamId());
-            result.setWarnings(ClientWarn.instance.getWarnings());
-            result.attach(connection);
-            connection.applyStateTransition(request.type, result.type);
-        });
+            Message.logger.trace("Received: {}, v={}", request, connection.getVersion());
+            connection.requests.inc();
+            return request.execute(qstate, queryStartNanoTime).whenComplete((result, ignored) -> {
+                result.setStreamId(request.getStreamId());
+                result.setWarnings(ClientWarn.instance.getWarnings());
+                result.attach(connection);
+                connection.applyStateTransition(request.type, result.type);
+            });
+        }
+        catch (Throwable t)
+        {
+            ClientWarn.instance.resetWarnings();
+            return CompletableFuture.failedFuture(t);
+        }
     }
 
     private void flush(FlushItem<?> item)
@@ -203,10 +249,20 @@ public class Dispatcher
                                            final ProtocolVersion version,
                                            final FrameEncoder.PayloadAllocator allocator)
     {
-        return eventMessage -> flush(new FlushItem.Framed(channel,
-                                                          eventMessage.encode(version),
-                                                          null,
-                                                          allocator,
-                                                          f -> f.response.release()));
+        return eventMessage -> {
+            Envelope envelope;
+            try
+            {
+                envelope = eventMessage.encode(version);
+            }
+            catch (Throwable t)
+            {
+                // dropped: throwing would stop the delivery to the remaining channels and fail the notifier
+                JVMStabilityInspector.inspectThrowable(t);
+                NoSpamLogger.log(logger, NoSpamLogger.Level.ERROR, 1, TimeUnit.MINUTES, "Failed to encode a {} event", eventMessage.event.type, t);
+                return;
+            }
+            flush(new FlushItem.Framed(channel, envelope, null, allocator, f -> f.response.release()));
+        };
     }
 }

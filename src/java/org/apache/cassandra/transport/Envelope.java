@@ -24,7 +24,6 @@ import java.util.EnumSet;
 import java.util.List;
 
 import com.google.common.annotations.VisibleForTesting;
-import com.google.common.base.Preconditions;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
@@ -189,12 +188,32 @@ public class Envelope
 
     public static class Decoder extends ByteToMessageDecoder
     {
-        private static final int MAX_TOTAL_LENGTH = DatabaseDescriptor.getNativeTransportMaxFrameSize();
+        private final long maxTotalLength;
+        private final long maxStartupTotalLength;
 
         private boolean discardingTooLongMessage;
         private long tooLongTotalLength;
+        private long tooLongMaxLength;
+        private Message.Type tooLongType;
         private long bytesToDiscard;
         private int tooLongStreamId;
+        private boolean discardingAfterInvalidHeader;
+
+        public Decoder()
+        {
+            this(DatabaseDescriptor.getNativeTransportMaxFrameSize());
+        }
+
+        public Decoder(long maxTotalLength)
+        {
+            this(maxTotalLength, maxTotalLength);
+        }
+
+        public Decoder(long maxTotalLength, long maxStartupTotalLength)
+        {
+            this.maxTotalLength = maxTotalLength;
+            this.maxStartupTotalLength = maxStartupTotalLength;
+        }
 
         /**
          * Used by protocol V5 and later to extract a CQL message header from the buffer containing
@@ -215,17 +234,19 @@ public class Envelope
          */
         HeaderExtractionResult extractHeader(ByteBuffer buffer)
         {
-            Preconditions.checkArgument(buffer.remaining() >= Header.LENGTH,
-                                        "Undersized buffer supplied. Expected %s, actual %s",
-                                        Header.LENGTH,
-                                        buffer.remaining());
+            // with no body length to skip, the caller treats this as a fatal error
+            if (buffer.remaining() < Header.LENGTH)
+                return new HeaderExtractionResult.Error(new ProtocolException(String.format("Incomplete envelope header: %d of %d bytes",
+                                                                                            buffer.remaining(), Header.LENGTH)),
+                                                        0, -1);
+
             int idx = buffer.position();
             int firstByte = buffer.get(idx++);
             int versionNum = firstByte & PROTOCOL_VERSION_MASK;
             int flags = buffer.get(idx++);
             int streamId = buffer.getShort(idx);
             idx += 2;
-            int opcode = buffer.get(idx++);
+            int opcode = buffer.get(idx++) & 0xFF;
             long bodyLength = buffer.getInt(idx);
 
             // if a negative length is read, return error but report length as 0 so we don't attempt to skip
@@ -244,6 +265,15 @@ public class Envelope
                 version = ProtocolVersion.decode(versionNum, DatabaseDescriptor.getNativeTransportAllowOlderProtocols());
                 decodedFlags = decodeFlags(version, flags);
                 type = Message.Type.fromOpcode(opcode, direction);
+                // Only STARTUP is bounded here. The size of any other message is not limited by the maximum frame size
+                // in V5 and later, it is limited by native_transport_max_message_size, which CQLMessageHandler enforces
+                // without closing the connection.
+                long totalLength = Header.LENGTH + bodyLength;
+                if (type == Message.Type.STARTUP && totalLength > maxStartupTotalLength)
+                {
+                    return new HeaderExtractionResult.Error(new ProtocolException(String.format("Request is too big: length %d exceeds maximum allowed length %d.",
+                                                                                                totalLength, maxStartupTotalLength)), streamId, bodyLength);
+                }
                 return new HeaderExtractionResult.Success(new Header(version, decodedFlags, streamId, type, bodyLength));
             }
             catch (ProtocolException e)
@@ -342,6 +372,12 @@ public class Envelope
                 return null;
             }
 
+            if (discardingAfterInvalidHeader)
+            {
+                buffer.skipBytes(buffer.readableBytes());
+                return null;
+            }
+
             int readableBytes = buffer.readableBytes();
             if (readableBytes == 0)
                 return null;
@@ -353,14 +389,30 @@ public class Envelope
             int firstByte = buffer.getByte(idx++);
             Message.Direction direction = Message.Direction.extractFromVersion(firstByte);
             int versionNum = firstByte & PROTOCOL_VERSION_MASK;
-            ProtocolVersion version = ProtocolVersion.decode(versionNum, DatabaseDescriptor.getNativeTransportAllowOlderProtocols());
+            ProtocolVersion version;
+            try
+            {
+                version = ProtocolVersion.decode(versionNum, DatabaseDescriptor.getNativeTransportAllowOlderProtocols());
+            }
+            catch (ProtocolException e)
+            {
+                throw invalidHeader(buffer, e);
+            }
 
             // Wait until we have the complete header
             if (readableBytes < Header.LENGTH)
                 return null;
 
             int flags = buffer.getByte(idx++);
-            EnumSet<Header.Flag> decodedFlags = decodeFlags(version, flags);
+            EnumSet<Header.Flag> decodedFlags;
+            try
+            {
+                decodedFlags = decodeFlags(version, flags);
+            }
+            catch (ProtocolException e)
+            {
+                throw invalidHeader(buffer, e);
+            }
 
             int streamId = buffer.getShort(idx);
             idx += 2;
@@ -369,23 +421,26 @@ public class Envelope
             Message.Type type;
             try
             {
-                type = Message.Type.fromOpcode(buffer.getByte(idx++), direction);
+                type = Message.Type.fromOpcode(buffer.getUnsignedByte(idx++), direction);
             }
             catch (ProtocolException e)
             {
-                throw ErrorMessage.wrap(e, streamId);
+                throw ErrorMessage.wrap(invalidHeader(buffer, e), streamId);
             }
 
             long bodyLength = buffer.getUnsignedInt(idx);
             idx += Header.BODY_LENGTH_SIZE;
 
+            long maxLength = type == Message.Type.STARTUP ? maxStartupTotalLength : maxTotalLength;
             long totalLength = bodyLength + Header.LENGTH;
-            if (totalLength > MAX_TOTAL_LENGTH)
+            if (totalLength > maxLength)
             {
                 // Enter the discard mode and discard everything received so far.
                 discardingTooLongMessage = true;
                 tooLongStreamId = streamId;
                 tooLongTotalLength = totalLength;
+                tooLongMaxLength = maxLength;
+                tooLongType = type;
                 bytesToDiscard = discard(buffer, totalLength);
                 if (bytesToDiscard <= 0)
                     fail();
@@ -406,6 +461,31 @@ public class Envelope
             buffer.readerIndex(idx);
 
             return new Envelope(new Header(version, decodedFlags, streamId, type, bodyLength), body);
+        }
+
+        // Nothing after a header that can't be decoded is processed: the input is dropped and the error is fatal,
+        // so the connection is closed once the error has been sent. A silent error (a DSE version) stays silent.
+        private ProtocolException invalidHeader(ByteBuf buffer, ProtocolException e)
+        {
+            discardingAfterInvalidHeader = true;
+            buffer.skipBytes(buffer.readableBytes());
+            if (!e.isSilent())
+                return ProtocolException.toFatalException(e);
+
+            return new ProtocolException(e.getMessage(), e.getForcedProtocolVersion())
+            {
+                @Override
+                public boolean isFatal()
+                {
+                    return true;
+                }
+
+                @Override
+                public boolean isSilent()
+                {
+                    return true;
+                }
+            };
         }
 
         private EnumSet<Header.Flag> decodeFlags(ProtocolVersion version, int flags)
@@ -432,10 +512,17 @@ public class Envelope
         {
             // Reset to the initial state and throw the exception
             long tooLongTotalLength = this.tooLongTotalLength;
+            long tooLongMaxLength = this.tooLongMaxLength;
+            boolean tooLongStartup = this.tooLongType == Message.Type.STARTUP;
             this.tooLongTotalLength = 0;
+            this.tooLongMaxLength = 0;
+            this.tooLongType = null;
             discardingTooLongMessage = false;
-            String msg = String.format("Request is too big: length %d exceeds maximum allowed length %d.", tooLongTotalLength, MAX_TOTAL_LENGTH);
-            throw ErrorMessage.wrap(new InvalidRequestException(msg), tooLongStreamId);
+            String msg = String.format("Request is too big: length %d exceeds maximum allowed length %d.", tooLongTotalLength, tooLongMaxLength);
+            // An oversized STARTUP is a protocol error, as every other STARTUP rejection is, including the same check
+            // in extractHeader for V5. Any other oversized request keeps reporting INVALID as it always has.
+            RuntimeException error = tooLongStartup ? new ProtocolException(msg) : new InvalidRequestException(msg);
+            throw ErrorMessage.wrap(error, tooLongStreamId);
         }
     }
 

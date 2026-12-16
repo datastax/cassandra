@@ -202,13 +202,34 @@ public class SimpleClient implements Closeable
         return this;
     }
 
+    public boolean isOpen()
+    {
+        return channel.isOpen();
+    }
+
+    public SimpleClient connect(Map<String, String> options) throws IOException
+    {
+        establishConnection();
+        connection.setThrowOnOverload("1".equals(options.get(StartupMessage.THROW_ON_OVERLOAD)));
+        // The server matches COMPRESSION case-insensitively, so match the same way here, or the server would start
+        // compressing while this client has no compressor set and nothing after STARTUP could be decoded.
+        if ("LZ4".equalsIgnoreCase(options.get(StartupMessage.COMPRESSION)))
+            connection.setCompressor(Compressor.LZ4Compressor.instance);
+        execute(new StartupMessage(options));
+        return this;
+    }
+
     public void setEventHandler(EventHandler eventHandler)
     {
         responseHandler.eventHandler = eventHandler;
     }
 
+    /**
+     * Establishes the TCP/Netty connection to the server, but does not send any messages. This is useful for testing
+     * the server's behavior when a client connects but does not send any messages.
+     */
     @VisibleForTesting
-    void establishConnection() throws IOException
+    public void establishConnection() throws IOException
     {
         // Configure the client.
         bootstrap = new Bootstrap()
@@ -410,6 +431,7 @@ public class SimpleClient implements Closeable
                     }
                     break;
                 case SUPPORTED:
+                case ERROR:
                     // just pass through
                     results.add(response);
                     break;
@@ -501,9 +523,14 @@ public class SimpleClient implements Closeable
                                         errorHandler,
                                         ctx.channel().attr(Connection.attributeKey).get().isThrowOnOverload())
                 {
-                    protected boolean processRequest(Envelope request)
+                    protected long maxMessageSize()
                     {
-                        boolean continueProcessing = super.processRequest(request);
+                        return Math.min(resources.endpointLimit().limit(), resources.globalLimit().limit());
+                    }
+
+                    protected boolean processRequest(Envelope request, Overload backpressure)
+                    {
+                        boolean continueProcessing = super.processRequest(request, backpressure);
                         releaseCapacity(Ints.checkedCast(request.header.bodySizeInBytes));
                         return continueProcessing;
                     }

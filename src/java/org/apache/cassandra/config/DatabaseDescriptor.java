@@ -143,6 +143,9 @@ public class DatabaseDescriptor
     private static long counterCacheSizeInMB;
     private static long indexSummaryCapacityInMB;
 
+    private static volatile long nativeTransportMaxMessageSizeInBytes;
+    private static volatile boolean nativeTransportMaxMessageSizeConfiguredExplicitly;
+
     private static String localDC;
     private static Comparator<Replica> localComparator;
     private static EncryptionContext encryptionContext;
@@ -599,6 +602,8 @@ public class DatabaseDescriptor
         checkValidForByteConversion(conf.native_transport_max_frame_size_in_mb,
                                     "native_transport_max_frame_size_in_mb", ByteUnit.MEBI_BYTES);
 
+        validateStartupClientOptionLimits();
+
         checkValidForByteConversion(conf.column_index_size_in_kb,
                                     "column_index_size_in_kb", ByteUnit.KIBI_BYTES);
 
@@ -915,6 +920,26 @@ public class DatabaseDescriptor
             conf.max_mutation_size_in_kb = conf.commitlog_segment_size_in_mb * 1024 / 2;
         else if (conf.commitlog_segment_size_in_mb * 1024 < 2 * conf.max_mutation_size_in_kb)
             throw new ConfigurationException("commitlog_segment_size_in_mb must be at least twice the size of max_mutation_size_in_kb / 1024", false);
+
+        if (conf.native_transport_max_message_size_in_bytes == null)
+        {
+            conf.native_transport_max_message_size_in_bytes = calculateDefaultNativeTransportMaxMessageSizeInBytes();
+        }
+        else
+        {
+            nativeTransportMaxMessageSizeConfiguredExplicitly = true;
+            long maxCqlMessageSize = conf.native_transport_max_message_size_in_bytes;
+            if (maxCqlMessageSize < 0)
+                throw new ConfigurationException("native_transport_max_message_size_in_bytes must not be negative", false);
+
+            if (maxCqlMessageSize > conf.native_transport_max_concurrent_requests_in_bytes)
+                throw new ConfigurationException("native_transport_max_message_size_in_bytes must not exceed native_transport_max_concurrent_requests_in_bytes", false);
+
+            if (maxCqlMessageSize > conf.native_transport_max_concurrent_requests_in_bytes_per_ip)
+                throw new ConfigurationException("native_transport_max_message_size_in_bytes must not exceed native_transport_max_concurrent_requests_in_bytes_per_ip", false);
+
+        }
+        nativeTransportMaxMessageSizeInBytes = conf.native_transport_max_message_size_in_bytes;
 
         // native transport encryption options
         if (conf.client_encryption_options != null)
@@ -1690,6 +1715,16 @@ public class DatabaseDescriptor
     public static void setNativeTransportIdleTimeout(long nativeTransportTimeout)
     {
         conf.native_transport_idle_timeout_in_ms = nativeTransportTimeout;
+    }
+
+    public static long nativeTransportAuthTimeout()
+    {
+        return conf.native_transport_auth_timeout_in_ms;
+    }
+
+    public static void setNativeTransportAuthTimeout(long nativeTransportAuthTimeout)
+    {
+        conf.native_transport_auth_timeout_in_ms = nativeTransportAuthTimeout;
     }
 
     public static long getRpcTimeout(TimeUnit unit)
@@ -2486,6 +2521,10 @@ public class DatabaseDescriptor
     public static void setNativeTransportMaxConcurrentRequestsInBytesPerIp(long maxConcurrentRequestsInBytes)
     {
         conf.native_transport_max_concurrent_requests_in_bytes_per_ip = maxConcurrentRequestsInBytes;
+        long newNativeTransportMaxMessageSizeInBytes = nativeTransportMaxMessageSizeConfiguredExplicitly
+                                                       ? Math.min(maxConcurrentRequestsInBytes, getNativeTransportMaxMessageSizeInBytes())
+                                                       : calculateDefaultNativeTransportMaxMessageSizeInBytes();
+        setNativeTransportMaxMessageSizeInBytes(newNativeTransportMaxMessageSizeInBytes);
     }
 
     public static long getNativeTransportMaxConcurrentRequestsInBytes()
@@ -2496,6 +2535,34 @@ public class DatabaseDescriptor
     public static void setNativeTransportMaxConcurrentRequestsInBytes(long maxConcurrentRequestsInBytes)
     {
         conf.native_transport_max_concurrent_requests_in_bytes = maxConcurrentRequestsInBytes;
+        long newNativeTransportMaxMessageSizeInBytes = nativeTransportMaxMessageSizeConfiguredExplicitly
+                                                       ? Math.min(maxConcurrentRequestsInBytes, getNativeTransportMaxMessageSizeInBytes())
+                                                       : calculateDefaultNativeTransportMaxMessageSizeInBytes();
+        setNativeTransportMaxMessageSizeInBytes(newNativeTransportMaxMessageSizeInBytes);
+    }
+
+    public static long getNativeTransportMaxMessageSizeInBytes()
+    {
+        // the value of native_transport_max_message_size_in_bytes is cached
+        // to avoid an unboxing during a parsing of each incoming CQL message
+        return nativeTransportMaxMessageSizeInBytes;
+    }
+
+    @VisibleForTesting
+    public static void setNativeTransportMaxMessageSizeInBytes(long maxMessageSizeInBytes)
+    {
+        conf.native_transport_max_message_size_in_bytes = maxMessageSizeInBytes;
+        nativeTransportMaxMessageSizeInBytes = maxMessageSizeInBytes;
+    }
+
+    private static long calculateDefaultNativeTransportMaxMessageSizeInBytes()
+    {
+        return Math.min(getMaxMutationSize(),
+                   Math.min(
+                   conf.native_transport_max_concurrent_requests_in_bytes,
+                   conf.native_transport_max_concurrent_requests_in_bytes_per_ip
+                   )
+        );
     }
 
     public static int getNativeTransportMaxRequestsPerSecond()
@@ -3786,5 +3853,28 @@ public class DatabaseDescriptor
     public static boolean getInvalidLegacyProtocolMagicNoSpamEnabled()
     {
         return conf.invalid_legacy_protocol_magic_no_spam_enabled;
+    }
+
+    /**
+     * The limits on STARTUP options are system properties that StartupMessage parses on every new connection and on
+     * every STARTUP. Parse them here as well, so that a malformed value fails startup instead of failing every client
+     * connection once the node has reported itself as up.
+     */
+    @VisibleForTesting
+    static void validateStartupClientOptionLimits()
+    {
+        for (CassandraRelevantProperties limit : Arrays.asList(STARTUP_CLIENT_OPTION_MAX_COUNT,
+                                                               STARTUP_CLIENT_OPTION_KEY_MAX_LENGTH,
+                                                               STARTUP_CLIENT_OPTION_VALUE_MAX_LENGTH))
+        {
+            try
+            {
+                limit.getInt();
+            }
+            catch (ConfigurationException e)
+            {
+                throw new ConfigurationException(limit.getKey() + ": " + e.getMessage(), false);
+            }
+        }
     }
 }

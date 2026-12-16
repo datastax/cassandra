@@ -900,7 +900,13 @@ public enum CassandraRelevantProperties
      * is blocked, each CFS is served by an assigned thread, chosen pseudo randomly (based on
      * the table id's hash code).
      */
-    MEMTABLE_RECLAIM_THREADS("cassandra.memtable_reclaim_threads", "1");
+    MEMTABLE_RECLAIM_THREADS("cassandra.memtable_reclaim_threads", "1"),
+    /** Maximum UTF-8 byte length allowed for a client option key in a STARTUP message. */
+    STARTUP_CLIENT_OPTION_KEY_MAX_LENGTH("cassandra.startup_client_option.key_max_length", "256"),
+    /** Maximum number of client options allowed in a STARTUP message. */
+    STARTUP_CLIENT_OPTION_MAX_COUNT("cassandra.startup_client_option.max_count", "64"),
+    /** Maximum UTF-8 byte length allowed for a client option value in a STARTUP message. */
+    STARTUP_CLIENT_OPTION_VALUE_MAX_LENGTH("cassandra.startup_client_option.value_max_length", "1024");
 
 
     CassandraRelevantProperties(String key, String defaultVal)

@@ -95,6 +95,8 @@ public class Config
 
     public long native_transport_idle_timeout_in_ms = 0L;
 
+    public volatile long native_transport_auth_timeout_in_ms = 15000L;
+
     public volatile long request_timeout_in_ms = 10000L;
 
     public volatile long read_request_timeout_in_ms = 5000L;
@@ -208,6 +210,7 @@ public class Config
     public Integer native_transport_port_ssl = null;
     public int native_transport_max_threads = 128;
     public int native_transport_max_frame_size_in_mb = 256;
+    public volatile Long native_transport_max_message_size_in_bytes = null;
     public volatile long native_transport_max_concurrent_connections = -1L;
     public volatile long native_transport_max_concurrent_connections_per_ip = -1L;
     public boolean native_transport_flush_in_batches_legacy = false;

@@ -98,6 +98,7 @@ import com.datastax.driver.core.SimpleStatement;
 import com.datastax.driver.core.SocketOptions;
 import com.datastax.driver.core.Statement;
 import com.datastax.shaded.netty.channel.EventLoopGroup;
+import io.netty.channel.group.ChannelGroup;
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.ServerTestUtils;
 import org.apache.cassandra.auth.CassandraAuthorizer;
@@ -299,6 +300,14 @@ public abstract class CQLTester
     protected boolean usePrepared()
     {
         return usePrepared;
+    }
+
+    /**
+     * @return the channel for all active connections
+     */
+    public static ChannelGroup allChannels()
+    {
+        return server.allChannels();
     }
 
     /**

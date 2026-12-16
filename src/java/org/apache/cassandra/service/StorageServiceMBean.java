@@ -580,6 +580,19 @@ public interface StorageServiceMBean extends NotificationEmitter
     public void setNativeTransportRateLimitingEnabled(boolean enabled);
     public boolean getNativeTransportRateLimitingEnabled();
 
+    /**
+     * @return the time in milliseconds a native transport connection has to finish authentication, 0 if disabled
+     */
+    public long getNativeTransportAuthTimeoutMillis();
+
+    /**
+     * Sets the time a native transport connection has to finish authentication. Applies to connections established
+     * after the change, the timeout of already established connections is not changed.
+     *
+     * @param timeoutMillis timeout in milliseconds, 0 to disable
+     */
+    public void setNativeTransportAuthTimeoutMillis(long timeoutMillis);
+
     // allows a node that have been started without joining the ring to join it
     public void joinRing() throws IOException;
     public boolean isJoined();

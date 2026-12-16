@@ -6323,6 +6323,20 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
     }
 
     @Override
+    public long getNativeTransportAuthTimeoutMillis()
+    {
+        return DatabaseDescriptor.nativeTransportAuthTimeout();
+    }
+
+    @Override
+    public void setNativeTransportAuthTimeoutMillis(long timeoutMillis)
+    {
+        long previous = DatabaseDescriptor.nativeTransportAuthTimeout();
+        DatabaseDescriptor.setNativeTransportAuthTimeout(timeoutMillis);
+        logger.info("Changed native_transport_auth_timeout_in_ms from {}ms to {}ms", previous, timeoutMillis);
+    }
+
+    @Override
     public void enableFullQueryLogger(String path, String rollCycle, Boolean blocking, int maxQueueWeight, long maxLogSize, String archiveCommand, int maxArchiveRetries)
     {
         FullQueryLoggerOptions fqlOptions = DatabaseDescriptor.getFullQueryLogOptions();

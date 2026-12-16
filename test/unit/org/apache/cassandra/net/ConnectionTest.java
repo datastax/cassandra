@@ -19,6 +19,7 @@
 package org.apache.cassandra.net;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -126,6 +127,7 @@ public class ConnectionTest
     }
 
     private static volatile long originalRpcTimeout = 0;
+    private static volatile long originalWriteRpcTimeout = 0;
 
     @BeforeClass
     public static void startup()
@@ -136,6 +138,7 @@ public class ConnectionTest
         // in this test class, especially in testMessagePurging and testCloseIfEndpointDown.
         originalRpcTimeout = DatabaseDescriptor.getRpcTimeout(TimeUnit.MILLISECONDS);
         DatabaseDescriptor.setRpcTimeout(5000L);
+        originalWriteRpcTimeout = lowerMinRpcTimeoutForReconnects();
     }
 
     @AfterClass
@@ -143,6 +146,24 @@ public class ConnectionTest
     {
         factory.shutdownNow();
         DatabaseDescriptor.setRpcTimeout(originalRpcTimeout);
+        DatabaseDescriptor.setWriteRpcTimeout(originalWriteRpcTimeout);
+    }
+
+    /**
+     * OutboundConnection retries a failed connection attempt after {@code getMinRpcTimeout() / 2}, and closing or
+     * delivering on a connection that is failing to connect waits for that next attempt. test/conf/cassandra.yaml raises
+     * every request timeout to 20s, which makes that retry 10s (2.5s with the request timeout lowered above), and each
+     * test using {@link #SETTINGS} pays it once or twice for each of its 64 settings. Restore the upstream default
+     * write timeout (2s), which is also the upstream minimum, so the retry is 1s as it is upstream. It is also the
+     * expiration of {@link Verb#_TEST_1}, which these tests send.
+     *
+     * @return the previous write timeout in milliseconds, to restore after the class
+     */
+    static long lowerMinRpcTimeoutForReconnects()
+    {
+        long original = DatabaseDescriptor.getWriteRpcTimeout(TimeUnit.MILLISECONDS);
+        DatabaseDescriptor.setWriteRpcTimeout(2000L);
+        return original;
     }
 
     interface SendTest
@@ -199,7 +220,7 @@ public class ConnectionTest
             .withTrustStore("test/conf/cassandra_ssl_test.truststore")
             .withTrustStorePassword("cassandra")
             .withRequireClientAuth(false)
-            .withCipherSuites("TLS_RSA_WITH_AES_128_CBC_SHA");
+            .withCipherSuites("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256");
 
     // 30 is used for CNDB compatibility
     static final AcceptVersions legacy = new AcceptVersions(VERSION_3014, VERSION_3014);
@@ -728,6 +749,40 @@ public class ConnectionTest
     }
 
     @Test
+    public void testCloseWhilePausedWithQueuedFrames() throws Throwable
+    {
+        // The inbound handler has no global reserve capacity for the message, so it pauses with the message's frame
+        // queued; the connection closes while it is paused, and capacity frees up afterwards.
+        InetAddressAndPort endpoint = FBUtilities.getBroadcastAddressAndPort();
+        ResourceLimits.Concurrent globalReserve = new ResourceLimits.Concurrent(0);
+        InboundMessageHandlers.GlobalResourceLimits globalLimits = new InboundMessageHandlers.GlobalResourceLimits(globalReserve);
+        InboundMessageHandlers handlers = new InboundMessageHandlers(endpoint, endpoint, 0, 1 << 20, globalLimits,
+                                                                     MessagingService.instance().metrics,
+                                                                     MessagingService.instance().inboundSink);
+        try
+        {
+            doTestManual(Settings.SMALL.inbound(inbound -> inbound.withHandlers(from -> handlers)), (settings, inbound, outbound, ignore) -> {
+                CountDownLatch delivered = new CountDownLatch(1);
+                unsafeSetHandler(Verb._TEST_1, () -> msg -> delivered.countDown());
+                inbound.open().sync();
+                outbound.enqueue(Message.out(Verb._TEST_1, noPayload));
+                Awaitility.await().atMost(10, SECONDS).until(() -> handlers.count() == 1 && handlers.throttledCount() == 1);
+
+                inbound.close().get(10, SECONDS);
+                globalReserve.setLimit(1 << 20);
+                globalLimits.waitQueue.signal();
+
+                Assert.assertTrue(delivered.await(10, SECONDS));
+                Awaitility.await().atMost(10, SECONDS).until(() -> handlers.count() == 0);
+            });
+        }
+        finally
+        {
+            handlers.releaseMetrics();
+        }
+    }
+
+    @Test
     public void testMessagePurging() throws Throwable
     {
         testManual((settings, inbound, outbound, endpoint) -> {
@@ -919,6 +974,163 @@ public class ConnectionTest
             // TODO: count corruptions
 
             connect(outbound);
+        });
+    }
+
+    @Test
+    public void testWholeMessageInFirstFrameOfLargeMessage() throws Throwable
+    {
+        test((inbound, outbound, endpoint) -> {
+            int version = outbound.settings().acceptVersions.max;
+            if (version < VERSION_40)
+                return;
+
+            unsafeSetSerializer(Verb._TEST_1, () -> new IVersionedSerializer<Object>()
+            {
+                public void serialize(Object o, DataOutputPlus out, int version) throws IOException
+                {
+                    out.writeInt((Integer) o);
+                }
+
+                public Object deserialize(DataInputPlus in, int version) throws IOException
+                {
+                    return in.readInt();
+                }
+
+                public long serializedSize(Object o, int version)
+                {
+                    return Integer.BYTES;
+                }
+            });
+            connect(outbound);
+
+            // each message makes up the whole of a frame that isn't self-contained
+            outbound.unsafeGetChannel().pipeline().addLast(new ChannelOutboundHandlerAdapter() {
+                public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
+                    ((FrameEncoder.Payload) msg).setSelfContained(false);
+                    ctx.write(msg, promise);
+                }
+            });
+            AtomicInteger received = new AtomicInteger();
+            unsafeSetHandler(Verb._TEST_1, () -> message -> received.incrementAndGet());
+            for (int i = 1; i <= 3; i++)
+            {
+                outbound.enqueue(Message.out(Verb._TEST_1, 0xffffffff));
+                int expected = i;
+                Awaitility.await().atMost(10, SECONDS).until(() -> received.get() == expected);
+            }
+            Assert.assertTrue(outbound.isConnected());
+        });
+    }
+
+    @Test
+    public void testFirstFrameLongerThanLargeMessage() throws Throwable
+    {
+        test((inbound, outbound, endpoint) -> {
+            int version = outbound.settings().acceptVersions.max;
+            if (version < VERSION_40)
+                return;
+
+            unsafeSetSerializer(Verb._TEST_1, () -> new IVersionedSerializer<Object>()
+            {
+                public void serialize(Object o, DataOutputPlus out, int version) throws IOException
+                {
+                    out.writeInt((Integer) o);
+                }
+
+                public Object deserialize(DataInputPlus in, int version) throws IOException
+                {
+                    return in.readInt();
+                }
+
+                public long serializedSize(Object o, int version)
+                {
+                    return Integer.BYTES;
+                }
+            });
+            connect(outbound);
+
+            CountDownLatch receiveDone = new CountDownLatch(1);
+            unsafeSetHandler(Verb._TEST_1, () -> msg -> receiveDone.countDown());
+            // the message is sent in a frame that isn't self-contained, with one more byte after it
+            outbound.unsafeGetChannel().pipeline().addLast(new ChannelOutboundHandlerAdapter() {
+                public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
+                    FrameEncoder.Payload payload = (FrameEncoder.Payload) msg;
+                    ByteBuffer contents = payload.buffer.duplicate();
+                    contents.position(payload.headerLength).limit(contents.limit() - payload.trailerLength);
+                    FrameEncoder.Payload longer = ((FrameEncoder) ctx.pipeline().get("frameEncoder")).allocator()
+                                                                                                  .allocate(false, contents.remaining() + 1);
+                    longer.buffer.put(contents).put((byte) 0);
+                    longer.finish();
+                    payload.release();
+                    ctx.write(longer, promise);
+                }
+            });
+            outbound.enqueue(Message.out(Verb._TEST_1, 0xffffffff));
+            CompletableFuture.runAsync(() -> {
+                while (outbound.isConnected() && !Thread.interrupted()) {}
+            }).get(10, SECONDS);
+            Assert.assertFalse(outbound.isConnected());
+            Assert.assertEquals(1, receiveDone.getCount());
+        });
+    }
+
+    @Test
+    public void testFramesLongerThanLargeMessage() throws Throwable
+    {
+        test((inbound, outbound, endpoint) -> {
+            int version = outbound.settings().acceptVersions.max;
+            if (version < VERSION_40 || outbound.type() != LARGE_MESSAGES)
+                return;
+
+            unsafeSetSerializer(Verb._TEST_1, () -> new IVersionedSerializer<Object>()
+            {
+                public void serialize(Object noPayload, DataOutputPlus out, int version) throws IOException
+                {
+                    for (int i = 0 ; i < LARGE_MESSAGE_THRESHOLD + 1 ; ++i)
+                        out.writeByte(i);
+                }
+                public Object deserialize(DataInputPlus in, int version) throws IOException
+                {
+                    in.skipBytesFully(LARGE_MESSAGE_THRESHOLD + 1);
+                    return noPayload;
+                }
+                public long serializedSize(Object noPayload, int version)
+                {
+                    return LARGE_MESSAGE_THRESHOLD + 1;
+                }
+            });
+            connect(outbound);
+
+            CountDownLatch receiveDone = new CountDownLatch(1);
+            unsafeSetHandler(Verb._TEST_1, () -> msg -> receiveDone.countDown());
+            // the first frame of the message is sent twice
+            outbound.unsafeGetChannel().pipeline().addLast(new ChannelOutboundHandlerAdapter() {
+                boolean duplicated;
+                public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
+                    if (!duplicated)
+                    {
+                        FrameEncoder.Payload payload = (FrameEncoder.Payload) msg;
+                        ByteBuffer contents = payload.buffer.duplicate();
+                        contents.position(payload.headerLength).limit(contents.limit() - payload.trailerLength);
+                        FrameEncoder.Payload copy = ((FrameEncoder) ctx.pipeline().get("frameEncoder")).allocator()
+                                                                                                    .allocate(false, contents.remaining());
+                        copy.buffer.put(contents);
+                        copy.finish();
+                        ctx.write(copy);
+                        duplicated = true;
+                    }
+                    ctx.write(msg, promise);
+                }
+            });
+            outbound.enqueue(Message.builder(Verb._TEST_1, new Object())
+                                    .withExpiresAt(System.nanoTime() + SECONDS.toNanos(30L))
+                                    .build());
+            CompletableFuture.runAsync(() -> {
+                while (outbound.isConnected() && !Thread.interrupted()) {}
+            }).get(10, SECONDS);
+            Assert.assertFalse(outbound.isConnected());
+            Assert.assertEquals(1, receiveDone.getCount());
         });
     }
 

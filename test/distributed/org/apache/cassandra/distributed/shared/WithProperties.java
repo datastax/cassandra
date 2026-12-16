@@ -55,29 +55,30 @@ public final class WithProperties implements AutoCloseable
         with(key, value);
     }
 
-    public void set(CassandraRelevantProperties prop, String value)
+    public WithProperties set(CassandraRelevantProperties prop, String value)
     {
         with(prop.getKey(), value);
+        return this;
     }
 
-    public void set(CassandraRelevantProperties prop, String... values)
+    public WithProperties set(CassandraRelevantProperties prop, String... values)
     {
-        set(prop, Arrays.asList(values));
+        return set(prop, Arrays.asList(values));
     }
 
-    public void set(CassandraRelevantProperties prop, Collection<String> values)
+    public WithProperties set(CassandraRelevantProperties prop, Collection<String> values)
     {
-        set(prop, Joiner.on(",").join(values));
+        return set(prop, Joiner.on(",").join(values));
     }
 
-    public void set(CassandraRelevantProperties prop, boolean value)
+    public WithProperties set(CassandraRelevantProperties prop, boolean value)
     {
-        set(prop, Boolean.toString(value));
+        return set(prop, Boolean.toString(value));
     }
 
-    public void set(CassandraRelevantProperties prop, long value)
+    public WithProperties set(CassandraRelevantProperties prop, long value)
     {
-        set(prop, Long.toString(value));
+        return set(prop, Long.toString(value));
     }
 
     public void with(String key, String value)
