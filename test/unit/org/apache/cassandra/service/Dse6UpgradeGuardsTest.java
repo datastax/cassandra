@@ -39,6 +39,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.gms.ApplicationState;
@@ -374,6 +375,49 @@ public class Dse6UpgradeGuardsTest
         assertThatThrownBy(() -> DseUpgradeGuards.refuseJoinWithDsePeersInGossip(dialectOnly, BOOTSTRAP))
         .isInstanceOf(ConfigurationException.class)
         .hasMessageContaining("refuses bootstrapping a new node");
+    }
+
+    /**
+     * A node of this software drained in the DSE 6 mode keeps gossiping the DSE version it sent its DSE peers until it
+     * restarts: in any mode it does not count as a DSE node, as its release shows; the same version with a DSE 6
+     * release, one that does not parse, or none, does.
+     */
+    @Test
+    public void aDrainedNodeOfThisSoftwareDoesNotRefuseAJoin() throws Exception
+    {
+        InetAddressAndPort drained = InetAddressAndPort.getByName("127.0.0.61:7000");
+        try
+        {
+            for (StorageCompatibilityMode mode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.NONE,
+                                                                                 StorageCompatibilityMode.UPGRADING,
+                                                                                 StorageCompatibilityMode.DSE_6_8 })
+            {
+                DatabaseDescriptor.setStorageCompatibilityMode(mode);
+                EndpointState ours = stateWithNetVersion(1536);
+                ours.addApplicationState(ApplicationState.RELEASE_VERSION,
+                                         VersionedValue.unsafeMakeVersionedValue(FBUtilities.getReleaseVersionString(),
+                                                                                 1));
+                DseUpgradeGuards.refuseJoinWithDsePeersInGossip(Collections.singletonMap(drained, ours), BOOTSTRAP);
+
+                EndpointState dse = stateWithNetVersion(1536);
+                Map<InetAddressAndPort, EndpointState> gossip = Collections.singletonMap(drained, dse);
+                assertThatThrownBy(() -> DseUpgradeGuards.refuseJoinWithDsePeersInGossip(gossip, BOOTSTRAP))
+                .as(mode.name())
+                .isInstanceOf(ConfigurationException.class);
+                for (String release : new String[]{ DseVersion.DSE_6_9_26.releaseVersion, "not a release" })
+                {
+                    dse.addApplicationState(ApplicationState.RELEASE_VERSION,
+                                            VersionedValue.unsafeMakeVersionedValue(release, 1));
+                    assertThatThrownBy(() -> DseUpgradeGuards.refuseJoinWithDsePeersInGossip(gossip, BOOTSTRAP))
+                    .as(mode.name() + ' ' + release)
+                    .isInstanceOf(ConfigurationException.class);
+                }
+            }
+        }
+        finally
+        {
+            withoutTheMode();
+        }
     }
 
     /**

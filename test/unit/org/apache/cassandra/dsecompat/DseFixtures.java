@@ -38,8 +38,13 @@ import java.util.zip.CRC32;
 import java.util.zip.GZIPInputStream;
 
 import org.apache.cassandra.db.Mutation;
+import org.apache.cassandra.gms.ApplicationState;
+import org.apache.cassandra.gms.Gossiper;
+import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.io.util.DataOutputBuffer;
+import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.service.paxos.Ballot;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.Hex;
@@ -99,6 +104,19 @@ public final class DseFixtures
     public static Dse51Fixtures dse51()
     {
         return Dse51Fixtures.INSTANCE;
+    }
+
+    /**
+     * Puts {@code endpoint} in gossip as a live node of DSE {@code dse} gossiping {@code netVersion} as its
+     * {@code NET_VERSION}: {@link Gossiper#initializeNodeUnsafe} alone gossips this software's release, and a DSE
+     * version gossiped with that release is a node of this software that drains.
+     */
+    public static void gossipDse6Node(InetAddressAndPort endpoint, DseVersion dse, int netVersion)
+    {
+        Gossiper.instance.initializeNodeUnsafe(endpoint, UUID.randomUUID(), netVersion, 1);
+        VersionedValue release = StorageService.instance.valueFactory.releaseVersion(dse.releaseVersion);
+        Gossiper.instance.getEndpointStateForEndpoint(endpoint)
+                         .addApplicationState(ApplicationState.RELEASE_VERSION, release);
     }
 
     /** {@code nodes/local} of a node of the given version (a msgpack map). */
