@@ -39,7 +39,7 @@ public class SyncTaskAssert extends AbstractObjectAssert<SyncTaskAssert, SyncTas
     }
 
     @Override
-    public Object actual()
+    public SyncTask actual()
     {
         return actual;
     }
