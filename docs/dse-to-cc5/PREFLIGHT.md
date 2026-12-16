@@ -476,14 +476,22 @@ settings is checked by the aggregate (section 4).
 - **`HINTS_DAMAGED`**, warning: `hints files of HCD 2.0 that cannot be read to their end, which DSE does not deliver
   whole: <file> (<reason>)`, and **`HINTS_TRUNCATED`**, warning: `hints files of HCD 2.0 of which DSE drops some hints:
   <file> (<reason>)`, on a node that ran HCD 2.0: each version-1 file of HCD 2.0 is read to its end, after its
-  descriptor (a descriptor that cannot be read, of another version or whose checksums do not match is `HINTS_DAMAGED`:
-  DSE fails on it when it loads its hints). A file a crash cut (`a partial entry at byte <n> of its entries`) is
-  `HINTS_TRUNCATED`: DSE delivers the hints before the cut, logs WARN `Unexpected EOF replaying hints (<file>), likely
-  due to unflushed hint file on shutdown; continuing` and deletes the file; the writes of the hints after the cut come
-  back with the repair. `HINTS_DAMAGED`: in the file check of a rollback, in place or from the snapshot, report it;
-  with the upgrade owner's go-ahead, move the file, its `.crc32` and its `-Statistics.hints` out of the hints directory
-  (its writes that reached another replica come back with the repair, those acknowledged at consistency `ANY` only by
-  the hint are lost); without it, stop and report: either rollback keeps the file, and DSE fails at its start on it.
+  descriptor (a descriptor cut short, of another version or whose checksums or parameters are damaged is
+  `HINTS_DAMAGED`: DSE fails on it when it loads its hints). A file a crash cut (`a partial entry at byte <n> of its
+  entries`) is `HINTS_TRUNCATED`: DSE delivers the hints before the cut, logs WARN `Unexpected EOF replaying hints
+  (<file>), likely due to unflushed hint file on shutdown; continuing` and deletes the file; the writes of the hints
+  after the cut come back with the repair. `HINTS_DAMAGED`: in the file check of a rollback, in place or from the
+  snapshot, report it; with the upgrade owner's go-ahead, move the file, its `.crc32` and its `-Statistics.hints` out of
+  the hints directory (its writes that reached another replica come back with the repair, those acknowledged at
+  consistency `ANY` only by the hint are lost); without it, stop and report: either rollback keeps the file, and DSE
+  fails at its start on it.
+- **`HINTS_UNVERIFIED`**, blocking: `hints files of HCD 2.0 this check cannot read to their end: <file> (<reason>)`,
+  on a node that ran HCD 2.0: a version-1 file of HCD 2.0 that the check cannot read here (a file it may not open, a
+  read that fails, a compressor the tool's JVM cannot build, a codec that fails to load, a compressed block larger than
+  a quarter of the tool's heap, an encryption parameter or an encrypting compressor); it is not known to be damaged.
+  For an encryption, stop and report. Otherwise run the tool as the user HCD 2.0 runs as (or root), on a host
+  where the compressor of the files loads and with a heap that holds their blocks, and run the check again; if it
+  stays, stop and report: do not move the files out as for `HINTS_DAMAGED` without the upgrade owner's go-ahead.
 - **`HINTS_UNREADABLE`**, warning: `DSE hints files whose header cannot be read: <list>`. Run the tool again (DSE may
   have been writing them); if a file stays unreadable, find out why before the first node is upgraded: HCD 2.0 leaves
   a damaged DSE hints file in place undelivered.
@@ -778,8 +786,9 @@ of `local`, and `local.txn` is deleted. Then it reads the truncation records of 
 data directories and those of DSE's `<metadata_directory>/nodes/local`, and writes into `nodes/local` those the file
 lacks or holds at an earlier time or commit log position (an entry keeps the later time and the later position of the
 two), keeping every other key of the file; the file is written to `local.txn`, synced and renamed over `local`, with the
-owner and the mode of `local`. It is the only mode that writes to a node file. It takes `--dse-home`, `--conf-dir`,
-`--cassandra-yaml`, `--dse-yaml`, `--data-dir`, `--metadata-dir` and `--commitlog-dir`, and prints:
+owner and the mode of `local`, then its directory is synced. It is the only mode that writes to a node file. It takes
+`--dse-home`, `--conf-dir`, `--cassandra-yaml`, `--dse-yaml`, `--data-dir`, `--metadata-dir` and `--commitlog-dir`, and
+prints:
 
 ```
 An interrupted write of DSE left <file>.old: put back in place of <file>, <file>.txn deleted, as DSE does at its start
@@ -789,18 +798,20 @@ Copied <k> record(s) into <metadata_directory>/nodes/local:
 ```
 
 (the first line only after such a recovery) or, the second time, `Nothing to copy: <file> holds every record of
-system.local`. Exit 0 then; `ls -l <file>` shows the owner and the mode it had. The records are read from the sstables
-only: when the commit log directory holds segments of HCD 2.0 (`CommitLog-6-<id>.log`, after a stop without a drain),
-it also prints `Note: <dir> holds <n> commit log segment(s) of HCD 2.0, which this copy does not read: a TRUNCATE HCD
-2.0 had not acknowledged when it stopped may be only there; run such a TRUNCATE again on DSE after the rollback`. Exit
-2 with `the truncation records were not copied: <reason>`, the file unchanged: `<address> accepts connections, so HCD
-2.0 or DSE runs on this node: stop it first`, `no <metadata_directory>/nodes/local` (the node's rollback is the
-rollback from the snapshot, whose step 5 puts the file back first), `system.local holds host id <id> and <file> <id>:
-the files of two nodes` (check `--data-dir` and `--metadata-dir`), `system.local holds no host id: …` or `<file> holds
-no host id: …` (report it), `no directory of system.local in <dirs>` or `the system.local sstables of <dirs> hold no
-live row of key 'local'` (check `--data-dir`: a data directory left out of the list, for example; after the restore of
-section 4 it is too late: report it), or an sstable or a file that cannot be read or written. A DSE 5.1 node is refused
-(exit 2).
+system.local` (the directory of the file is synced again first). Exit 0 then; `ls -l <file>` shows the owner and the
+mode it had. The records are read from the sstables only: when the commit log directory holds segments of HCD 2.0
+(`CommitLog-6-<id>.log`, after a stop without a drain), it also prints `Note: <dir> holds <n> commit log segment(s) of
+HCD 2.0, which this copy does not read: a TRUNCATE HCD 2.0 had not acknowledged when it stopped may be only there; run
+such a TRUNCATE again on DSE after the rollback`. Exit 2 with `the truncation records were not copied: <reason>`, the
+file unchanged unless the sync of its directory failed (the records may then be in the file, not yet safe from a power
+loss: run the mode again until it exits 0): `<address> accepts connections, so HCD 2.0 or DSE runs on this node: stop it
+first`, `no <metadata_directory>/nodes/local` (the node's rollback is the rollback from the snapshot, whose step 5 puts
+the file back first), `system.local holds host id <id> and <file> <id>: the files of two nodes` (check `--data-dir` and
+`--metadata-dir`), `system.local holds no host id: …` or `<file> holds no host id: …` (report it), `no directory of
+system.local in <dirs>` or `the system.local sstables of <dirs> hold no live row of key 'local'` (check `--data-dir`: a
+data directory left out of the list, for example; after the restore of section 4 it is too late: report it), an
+sstable or a file that cannot be read or written, or a directory that cannot be synced. A DSE 5.1 node is refused (exit
+2).
 
 ## 6. What the tool does not check
 

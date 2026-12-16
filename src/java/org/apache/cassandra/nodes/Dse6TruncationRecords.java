@@ -44,7 +44,6 @@ import org.apache.cassandra.db.commitlog.CommitLogPosition;
 import org.apache.cassandra.io.FSError;
 import org.apache.cassandra.io.FSReadError;
 import org.apache.cassandra.io.FSWriteError;
-import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.nodes.Dse6UpgradeNodesPersistence.ImportState;
 import org.apache.cassandra.utils.JVMStabilityInspector;
@@ -66,9 +65,10 @@ import org.apache.cassandra.utils.SyncUtil;
  * the later time and the later position of itself and the record; records this node removes (a dropped table) stay.
  * The other keys keep their values.
  * The file is written to {@code local.txn} with the owner, group and permissions of {@code local}, forced and renamed
- * over {@code local}; an import marker that matched the file before is rewritten for the new file, so that the next
- * start does not import DSE's file again (a crash between the rename and that rewrite makes the next start import
- * DSE's file again, as after a change made by DSE).
+ * over {@code local}, then the directory is synced (a sync that fails, or a directory that cannot be opened, fails the
+ * write, and a retry that finds the file current syncs it again); an import marker that matched the file before is
+ * rewritten for the new file, so that the next start does not import DSE's file again (a crash between the rename and
+ * that rewrite, or a failed sync, makes the next start import DSE's file again, as after a change made by DSE).
  */
 public final class Dse6TruncationRecords
 {
@@ -150,10 +150,11 @@ public final class Dse6TruncationRecords
     /**
      * Merges {@code records} into the {@code nodes/local} of {@code nodes}, as {@link #mirror()} does; the import
      * marker is left as it is.
-     * @return whether the file was written: false when it holds every record already, or when an interrupted DSE write
+     * @return whether the file was written: false when there is no record, when the file holds every record already
+     * (the directory is then still synced, for a write whose sync failed before), or when an interrupted DSE write
      * left {@code local.old} (DSE recovers that file first; the records then come from the system tables at the next
      * start of this software)
-     * @throws FSError if the file cannot be read or written
+     * @throws FSError if the file cannot be read or written, or the directory cannot be synced
      * @throws IllegalStateException if the file is not a map with a map {@code truncated_at}
      */
     public static boolean write(Path nodes, Map<UUID, TruncationRecord> records)
@@ -175,9 +176,32 @@ public final class Dse6TruncationRecords
             throw new FSReadError(e, local);
         }
         if (!merge(tree, records, local))
+        {
+            // a file that holds every record: synced again, for a write whose directory sync failed
+            if (!records.isEmpty())
+                syncDirectory(nodes);
             return false;
+        }
         write(nodes, local, mapper, tree);
         return true;
+    }
+
+    /**
+     * Syncs the directory {@code nodes}, so that a rename of {@code local} in it survives a power loss.
+     * @throws FSWriteError if the directory cannot be opened or synced
+     */
+    public static void syncDirectory(Path nodes)
+    {
+        if (SyncUtil.SKIP_SYNC)
+            return;
+        try (FileChannel directory = FileChannel.open(nodes, StandardOpenOption.READ))
+        {
+            directory.force(true);
+        }
+        catch (IOException e)
+        {
+            throw new FSWriteError(e, nodes);
+        }
     }
 
     /**
@@ -316,7 +340,6 @@ public final class Dse6TruncationRecords
             }
             keepOwnerAndPermissions(local, temp);
             Files.move(temp, local, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            SyncUtil.trySyncDir(new File(nodes));
         }
         catch (IOException e)
         {
@@ -331,5 +354,7 @@ public final class Dse6TruncationRecords
             }
             throw failure;
         }
+        // the rename is published: a failed sync fails the write, and a retry that finds the file current syncs again
+        syncDirectory(nodes);
     }
 }

@@ -139,6 +139,12 @@ final class HintsDispatcher implements AutoCloseable
         return currentPagePosition;
     }
 
+    /** @return the position of the record of the first hint this dispatch skipped as failing its checksum, or -1 */
+    long firstHintFailingItsChecksum()
+    {
+        return reader.firstHintFailingItsChecksum();
+    }
+
 
     // retry in case of a timeout; stop in case of a failure, host going down, or delivery paused
     private Action dispatch(HintsReader.Page page)

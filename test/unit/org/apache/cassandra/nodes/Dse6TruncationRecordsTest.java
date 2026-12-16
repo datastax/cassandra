@@ -48,6 +48,7 @@ import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.commitlog.CommitLogPosition;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.DseVersion;
+import org.apache.cassandra.io.FSWriteError;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.nodes.Dse6UpgradeNodesPersistence.ImportState;
 import org.apache.cassandra.schema.TableId;
@@ -345,6 +346,29 @@ public class Dse6TruncationRecordsTest extends CQLTester
         assertThat(SystemKeyspace.getTruncatedPosition(table)).isEqualTo(position);
         assertThat(Files.exists(nodes.resolve("local.txn"))).isFalse();
         assertThat(Files.isDirectory(nodes.resolve("local"))).isTrue();
+    }
+
+    /**
+     * The sync of the directory fails after the rename of the new {@code nodes/local}: the write fails, and so does
+     * each retry while the sync keeps failing, though the file already holds the record.
+     */
+    @Test
+    @BMRule(name = "the sync of the nodes directory fails",
+            targetClass = "org.apache.cassandra.nodes.Dse6TruncationRecords",
+            targetMethod = "syncDirectory(java.nio.file.Path)",
+            targetLocation = "AT ENTRY",
+            action = "throw new org.apache.cassandra.io.FSWriteError(new java.io.IOException(\"fsync failed\"))")
+    public void aFailedDirectorySyncFailsEveryRetry() throws Exception
+    {
+        Path nodes = importedNodesDirectory();
+        UUID table = UUID.randomUUID();
+        TruncationRecord record = new TruncationRecord(new CommitLogPosition(1790300000000L, 42), 1790300000123L);
+        Map<UUID, TruncationRecord> records = Collections.singletonMap(table, record);
+
+        assertThatThrownBy(() -> Dse6TruncationRecords.mirror(records)).isInstanceOf(FSWriteError.class);
+        assertThat(Dse6TruncationRecords.read(nodes.resolve("local"))).containsKey(table);
+        assertThatThrownBy(() -> Dse6TruncationRecords.mirror(records)).isInstanceOf(FSWriteError.class);
+        assertThatThrownBy(() -> Dse6TruncationRecords.write(nodes, records)).isInstanceOf(FSWriteError.class);
     }
 
     @Test
