@@ -402,9 +402,12 @@ public class StorageAttachedIndex implements Index
             return;
 
         // An existing vector index is validated again by other schema changes of the table, which it must not refuse.
-        if (indexGroup.getIndexes().stream().map(StorageAttachedIndex::getIndexContext)
-                      .anyMatch(context -> context.isVector() && context.getDefinition().name.equals(column.name)))
-            return;
+        for (StorageAttachedIndex index : indexGroup.getIndexes())
+        {
+            IndexContext context = index.getIndexContext();
+            if (context.isVector() && context.getDefinition().name.equals(column.name))
+                return;
+        }
 
         Version version = indexGroup.getMinVersion();
         if (version != null && !version.onOrAfter(Version.JVECTOR_EARLIEST))

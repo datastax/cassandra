@@ -938,12 +938,22 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
 
     private void validateBM25Support(QueryView view)
     {
-        if (view.memtableIndexes.stream().anyMatch(index -> !index.version().onOrAfter(Version.BM25_EARLIEST))
-            || view.sstableIndexes.stream().anyMatch(index -> !index.getVersion().onOrAfter(Version.BM25_EARLIEST)))
+        for (MemtableIndex index : view.memtableIndexes)
         {
-            throw new FeatureNeedsIndexRebuildException(String.format(INDEX_VERSION_DOES_NOT_SUPPORT_BM25,
-                                                                      orderer.context.getIndexName()));
+            if (!index.version().onOrAfter(Version.BM25_EARLIEST))
+                throw bm25NeedsIndexRebuild();
         }
+        for (SSTableIndex index : view.sstableIndexes)
+        {
+            if (!index.getVersion().onOrAfter(Version.BM25_EARLIEST))
+                throw bm25NeedsIndexRebuild();
+        }
+    }
+
+    private FeatureNeedsIndexRebuildException bm25NeedsIndexRebuild()
+    {
+        return new FeatureNeedsIndexRebuildException(String.format(INDEX_VERSION_DOES_NOT_SUPPORT_BM25,
+                                                                   orderer.context.getIndexName()));
     }
 
     private CloseableIterator<PrimaryKeyWithSortKey> searchTopKRows(MemtableSearcher memtableSearcher, SSTableSearcher ssTableSearcher)

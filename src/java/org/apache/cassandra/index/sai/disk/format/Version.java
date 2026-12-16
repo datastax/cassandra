@@ -22,7 +22,6 @@ import java.util.List;
 import java.util.Optional;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -157,15 +156,18 @@ public class Version implements Comparable<Version>
      * this version if it can write every SAI index of the table, otherwise the newest of the existing versions if it can,
      * otherwise {@link #LATEST}.
      */
-    public Version forTable(TableMetadata table, Collection<StorageAttachedIndex> indexes, Supplier<Stream<Version>> existingVersions)
+    public Version forTable(TableMetadata table, Collection<StorageAttachedIndex> indexes, Supplier<List<Version>> existingVersions)
     {
         if (firstUnwritableIndex(table, indexes) == null)
             return this;
 
-        return existingVersions.get()
-                               .max(Version::compareTo)
-                               .filter(newest -> newest.firstUnwritableIndex(table, indexes) == null)
-                               .orElse(LATEST);
+        Version newest = null;
+        for (Version existing : existingVersions.get())
+        {
+            if (newest == null || existing.compareTo(newest) > 0)
+                newest = existing;
+        }
+        return newest != null && newest.firstUnwritableIndex(table, indexes) == null ? newest : LATEST;
     }
 
     /**

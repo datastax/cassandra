@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -30,7 +31,6 @@ import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import javax.annotation.Nullable;
 import javax.annotation.concurrent.ThreadSafe;
@@ -39,7 +39,6 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
-import com.google.common.collect.Streams;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -676,18 +675,20 @@ public class StorageAttachedIndexGroup implements Index.Group, INotificationCons
      * @return the SAI versions of the complete per-SSTable components of the finished SSTables of the provided table, read
      * without adding SSTables to the descriptors tracked by the group
      */
-    private static Stream<Version> sstableVersions(ColumnFamilyStore cfs, @Nullable StorageAttachedIndexGroup group)
+    private static List<Version> sstableVersions(ColumnFamilyStore cfs, @Nullable StorageAttachedIndexGroup group)
     {
-        return Streams.stream(cfs.getSSTables(SSTableSet.CANONICAL))
-                      .map(sstable -> {
-                          IndexDescriptor tracked = group == null ? null : group.contextManager.trackedIndexDescriptor(sstable);
-                          IndexDescriptor descriptor = tracked != null && tracked.perSSTableComponents().isComplete()
-                                                       ? tracked
-                                                       : IndexDescriptor.load(sstable, Collections.emptySet());
-                          return descriptor.perSSTableComponents();
-                      })
-                      .filter(IndexComponents.ForRead::isComplete)
-                      .map(IndexComponents::version);
+        List<Version> versions = new ArrayList<>();
+        for (SSTableReader sstable : cfs.getSSTables(SSTableSet.CANONICAL))
+        {
+            IndexDescriptor tracked = group == null ? null : group.contextManager.trackedIndexDescriptor(sstable);
+            IndexDescriptor descriptor = tracked != null && tracked.perSSTableComponents().isComplete()
+                                         ? tracked
+                                         : IndexDescriptor.load(sstable, Collections.emptySet());
+            IndexComponents.ForRead components = descriptor.perSSTableComponents();
+            if (components.isComplete())
+                versions.add(components.version());
+        }
+        return versions;
     }
 
     /**
@@ -697,6 +698,12 @@ public class StorageAttachedIndexGroup implements Index.Group, INotificationCons
     @Nullable
     public Version getMinVersion()
     {
-        return sstableVersions(baseCfs, this).min(Version::compareTo).orElse(null);
+        Version minVersion = null;
+        for (Version version : sstableVersions(baseCfs, this))
+        {
+            if (minVersion == null || version.compareTo(minVersion) < 0)
+                minVersion = version;
+        }
+        return minVersion;
     }
 }
