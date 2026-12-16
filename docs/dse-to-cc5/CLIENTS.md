@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Client applications: the in-place upgrade from DSE 5.1, 6.8 and 6.9 to HCD 2.0 (version 1.7)
+# <a id="header"></a>Client applications: the in-place upgrade from DSE 5.1, 6.8 and 6.9 to HCD 2.0 (version 1.8)
 
-> **Version 1.7, not for production.** For the teams that develop and run the applications of a cluster that is
+> **Version 1.8, not for production.** For the teams that develop and run the applications of a cluster that is
 > upgraded in place from DataStax Enterprise (DSE) 5.1.51, 6.8 or 6.9 to HCD 2.0: what to change before the upgrade,
 > what the applications see while it runs, and what changes after it. The cluster's operator follows a runbook of their
 > own and asks each application team to confirm, before the first node is upgraded, that everything under "Before the
@@ -52,6 +52,7 @@ Everything in this document applies to both source releases, except what this ta
 | Storage-attached indexes (SAI) during the upgrade | they work; some query features are refused until the switch to `UPGRADING` (section 4.3) | none: DSE 5.1 has no SAI; SASI indexes are dropped before the upgrade, and SAI indexes can be created after the switch to `UPGRADING` |
 | DSE release an upgraded node advertises (`dse_version` in `system.peers` of DSE nodes) | 6.8.1 | 5.1.51 |
 | Grants that stop working after the upgrade | proxy login and execution, a lone `UPDATE` or `TRUNCATE`, `AUTHORIZE FOR` delegations (after the switch to `UPGRADING`, grant the delegate `AUTHORIZE` and the permissions it grants, which it can then use and grant or revoke as it likes on the resource; for a limited delegation, have a superuser grant them), other DSE-only permissions | proxy login and execution, other DSE-only permissions |
+| `IN` that the replicas filter, such as `v IN (1, 2) ALLOW FILTERING` | served | refused until the switch to `UPGRADING` (section 4.3) |
 | Writes at consistency `ANY` | can time out on an upgraded coordinator (section 4.5) | the same |
 
 ## <a id="before"></a>3. Before the upgrade
@@ -239,10 +240,18 @@ storage_compatibility_mode <mode> refuses read with <feature>: it is not availab
 `<feature>` is one of `an index hint`, `an SAI optimizer option` (`WITH optimizer_options` on a `SELECT` that filters
 rows), `a disjunction (OR) in the WHERE clause`, `a nested group of conditions in the WHERE clause`, `a row-filter
 expression of kind <n>`, `a user-defined row-filter expression`, `a map entry compared with <operator>`, `the
-<operator> operator`, `GROUP BY with a selector function`. For an SAI optimizer option the client may get `SAI optimizer
-options are not supported in clusters below DS 20.` instead, and for an index hint `Index hints are not supported in
-clusters below DS 12.` Change such queries before the upgrade, or expect them to fail through upgraded coordinators
-until the switch to `UPGRADING`.
+<operator> operator`, `GROUP BY with a selector function`, `a LIKE pattern other than '<term>%', '%<term>' or
+'%<term>%'`, and in the upgrade from DSE 5.1 `an IN restriction on a filtered column`. For an SAI optimizer option the
+client may get `SAI optimizer options are not supported in clusters below DS 20.` instead, and for an index hint `Index
+hints are not supported in clusters below DS 12.` Change such queries before the upgrade, or expect them to fail
+through upgraded coordinators until the switch to `UPGRADING`.
+
+A LIKE pattern with a `_` or an inner `%` (`'a_b'`, `'a%b'`, `'%a_b%'`), or with no wildcard (`'ab'`), is refused: a
+DSE replica would answer it with wrong rows. A prefix (`'ab%'`), suffix (`'%ab'`) or substring (`'%ab%'`) match is
+served, also with wildcards escaped with `ESCAPE`. In the upgrade from DSE 5.1, an `IN` that the replicas filter is
+refused, because a DSE 5.1 replica fails the read: `IN` on a regular column, on a partition key column when the
+partition key is not fully restricted, or on a clustering column that follows an unrestricted one. An `IN` that selects
+partitions or rows by their key, such as `k IN (1, 2)` or `k = 1 AND c IN (1, 2)`, is served.
 
 As on DSE, a filtered read above consistency `ONE` that involves a DSE replica can miss a row whose values were written
 by separate partial updates.
