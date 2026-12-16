@@ -25,18 +25,21 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import org.apache.cassandra.db.rows.CellData;
 import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
+import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.net.DseCompat;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.CLIENT_STORAGE_COMPATIBILITY_MODE;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Clients that write sstables without reading cassandra.yaml ({@code CQLSSTableWriter}, the bulk loader) and set
  * {@code -Dcassandra.client.storage_compatibility_mode=DSE_5_1} cannot select the sstable format themselves: they get
- * the big format and numeric generations forced, each with an INFO line. In a class of its own:
- * {@code clientInitialization} happens once per JVM.
+ * the big format and numeric generations forced, each with an INFO line, and the bti format is refused. In a class
+ * of its own: {@code clientInitialization} happens once per JVM.
  */
 public class Dse51ModeClientTest
 {
@@ -79,6 +82,12 @@ public class Dse51ModeClientTest
             assertThat(CellData.getVersionedMaxDeletiontionTime())
             .isEqualTo((long) CellData.MAX_DELETION_TIME_2038_LEGACY_CAP);
             DseCompatibilityConfig.checkToolSSTableOutput();
+            // the format of CQLSSTableWriter.Builder.withFormat
+            DseCompatibilityConfig.checkToolSSTableFormat(BigFormat.getInstance());
+            assertThatThrownBy(() -> DseCompatibilityConfig.checkToolSSTableFormat(BtiFormat.getInstance()))
+            .isInstanceOf(ConfigurationException.class)
+            .hasMessage("storage_compatibility_mode DSE_5_1 requires the sstable format big, found bti: DSE 5.1 only " +
+                        "reads the big format");
         }
     }
 }

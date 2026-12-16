@@ -291,7 +291,8 @@ stays after the upgrade as long as the cluster runs Paxos v1, which the operator
 No `sstableloader` into the cluster and no sstables written for it with `CQLSSTableWriter` during the upgrade: an
 upgraded node refuses the stream, and the operator forbids it on the DSE nodes. A load an upgraded node refused may
 already have reached other nodes: run it again, whole, after the switch. Load data after the switch to `UPGRADING` (with
-times past 2038 only after the switch to `NONE`, section 5.2).
+times past 2038 only after the switch to `NONE`, section 5.2), and run `CQLSSTableWriter` with
+`-Dcassandra.client.storage_compatibility_mode` set to the nodes' mode, so that it writes what they write.
 
 ### <a id="during-access"></a>4.8 Access control in the mixed phase
 

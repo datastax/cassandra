@@ -20,14 +20,13 @@ package org.apache.cassandra.db.rows;
 
 import java.nio.ByteBuffer;
 
-import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.DeletionPurger;
 import org.apache.cassandra.db.IDataSize;
 import org.apache.cassandra.db.TypeSizes;
 import org.apache.cassandra.db.marshal.ValueAccessor;
-import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.utils.CassandraUInt;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.memory.ByteBufferCloner;
 import org.apache.cassandra.utils.memory.Cloner;
 
@@ -58,11 +57,8 @@ public interface CellData<V, C extends CellData<?, ?>> extends IDataSize
     {
         // Nodes in HCD_1 and CASSANDRA_4 advertise the messaging version of UPGRADING, so the cluster version can't tell
         // whether a peer still writes formats limited to 2038.
-        // bti bb and big me store signed 32-bit deletion times: the tools and clients of a DSE mode, which run with the
-        // storage mode NONE, are capped too (DseCompat#writesForDse).
-        return DatabaseDescriptor.getStorageCompatibilityMode().disabled() && !DseCompat.writesForDse()
-               ? MAX_DELETION_TIME
-               : MAX_DELETION_TIME_2038_LEGACY_CAP;
+        // Tools and clients, which run with the storage mode NONE, take the limit of the mode they write as.
+        return StorageCompatibilityMode.onDisk().disabled() ? MAX_DELETION_TIME : MAX_DELETION_TIME_2038_LEGACY_CAP;
     }
 
     /**

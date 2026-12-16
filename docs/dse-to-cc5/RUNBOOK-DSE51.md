@@ -663,17 +663,19 @@ that what they write is `me` with DSE 5.1's transaction logs; a client that read
 expiration as an upgraded node does: by default it refuses a TTL that expires after 2038-01-19T03:14:06+00:00 (`Request
 on table <keyspace>.<table> with [default ]ttl of <n> seconds exceeds maximum supported expiration date of
 2038-01-19T03:14:06+00:00. …`), and caps it at that date with `-Dcassandra.expiration_date_overflow_policy=CAP` (or
-`CAP_NOWARN`). Do not run `sstablescrub` or `sstablesplit` on `oa` data (big sstables of a node run outside the mode) in
-the mode: they rewrite a deletion or expiration time after 2038 without a failure, and DSE 5.1 cannot read it after a
-rollback (section 4, "Every sstable at `me` first"). No `sstableloader` into the cluster during the upgrade: an upgraded
-node refuses a bulk load while the upgrade is in progress (appendix A.5); load data only after the switch to
-`UPGRADING`, and data with expiration or deletion times past 2038 only once every node runs `NONE` (section 5). During
-the upgrade no stream reaches a node in the mode: the guards of an upgraded node refuse the streaming operations,
-section 1 item 5 forbids them on DSE 5.1 nodes, and a node lost for good is assassinated, which streams nothing (section
-6). The mode refuses no deletion or expiration time past 2038 in a stream or in an `oa` sstable rewritten at `me`; such
-a time comes only from data written outside the mode, and matters for a rollback (section 4, "Every sstable at `me`
-first"). Nodes in the mode and nodes without it run together only during the switch to `UPGRADING`, which streams
-nothing between them (no repair and no topology change until every node runs `UPGRADING`, F3).
+`CAP_NOWARN`). The tools and the property follow every mode: after the switch to `UPGRADING` and to `NONE`, run the
+tools with the node's `cassandra.yaml` and set the property to the node's mode. Do not run `sstablescrub` or
+`sstablesplit` on `oa` data (big sstables of a node run outside the mode) in the mode: they rewrite a deletion or
+expiration time after 2038 without a failure, and DSE 5.1 cannot read it after a rollback (section 4, "Every sstable
+at `me` first"). No `sstableloader` into the cluster during the upgrade: an upgraded node refuses a bulk load while the
+upgrade is in progress (appendix A.5); load data only after the switch to `UPGRADING`, and data with expiration or
+deletion times past 2038 only once every node runs `NONE` (section 5). During the upgrade no stream reaches a node in
+the mode: the guards of an upgraded node refuse the streaming operations, section 1 item 5 forbids them on DSE 5.1
+nodes, and a node lost for good is assassinated, which streams nothing (section 6). The mode refuses no deletion or
+expiration time past 2038 in a stream or in an `oa` sstable rewritten at `me`; such a time comes only from data written
+outside the mode, and matters for a rollback (section 4, "Every sstable at `me` first"). Nodes in the mode and nodes
+without it run together only during the switch to `UPGRADING`, which streams nothing between them (no repair and no
+topology change until every node runs `UPGRADING`, F3).
 
 ## <a id="s4"></a>4. Rolling a node back to DSE 5.1
 

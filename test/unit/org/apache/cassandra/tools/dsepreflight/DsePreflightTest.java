@@ -2567,7 +2567,7 @@ public class DsePreflightTest
         Run run = assertReady(run(node));
         assertThat(run.findings("TXN_LOG_INVALID")).isEmpty();
         assertThat(run.findings("TXN_LOG_UNREADABLE")).isEmpty();
-        assertThat(DatabaseDescriptor.getConfiguredStorageCompatibilityMode()).isEqualTo(StorageCompatibilityMode.NONE);
+        assertThat(DatabaseDescriptor.getOnDiskStorageCompatibilityMode()).isEqualTo(StorageCompatibilityMode.NONE);
 
         // the Statistics.db of the same time as the other files: the remove record is after all of them
         setTimes(table, "bb-1-bti-", others, others);

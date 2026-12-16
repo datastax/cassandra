@@ -25,9 +25,10 @@ import static org.apache.cassandra.config.CassandraRelevantProperties.CLIENT_STO
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * {@code CQLSSTableWriter} refuses a value of {@code -Dcassandra.client.storage_compatibility_mode} that is not a DSE 6
- * mode when its class initialises: the refusal is the cause of the {@link ExceptionInInitializerError}. In a class of
- * its own: the class of the writer cannot be initialised again in this JVM.
+ * {@code CQLSSTableWriter} refuses a value of {@code -Dcassandra.client.storage_compatibility_mode} that is not a
+ * storage compatibility mode when its class initialises: the refusal is the cause of the
+ * {@link ExceptionInInitializerError}. In a class of its own: the class of the writer cannot be initialised again in
+ * this JVM.
  */
 public class CQLSSTableWriterBadModeClientTest
 {
@@ -39,8 +40,8 @@ public class CQLSSTableWriterBadModeClientTest
             assertThatThrownBy(CQLSSTableWriter::builder)
             .isInstanceOf(ExceptionInInitializerError.class)
             .hasCauseInstanceOf(ConfigurationException.class)
-            .hasRootCauseMessage("cassandra.client.storage_compatibility_mode: dse6 is not accepted, expected " +
-                                 "DSE_6_8, DSE_6_9 or DSE_5_1");
+            .hasRootCauseMessage("cassandra.client.storage_compatibility_mode: dse6 is not accepted, expected one " +
+                                 "of [CASSANDRA_4, HCD_1, DSE_6_8, DSE_6_9, DSE_5_1, UPGRADING, NONE]");
         }
     }
 }

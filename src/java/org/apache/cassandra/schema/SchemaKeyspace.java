@@ -63,6 +63,7 @@ import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.Simulate;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static java.lang.String.format;
 
@@ -385,23 +386,25 @@ public final class SchemaKeyspace
     }
 
     /**
-     * Returns the appropriate Tables schema table metadata based on current storage compatibility mode.
+     * Returns the appropriate Tables schema table metadata based on the storage compatibility mode that governs what
+     * is written on disk ({@link StorageCompatibilityMode#onDisk()}, the configured one for tools and clients).
      * Uses TablesLegacy ({@code frozen<map>} for memtable) in CC4 mode, Tables (text for memtable) otherwise.
      */
     private static TableMetadata tablesTableMetadata()
     {
-        return DatabaseDescriptor.getStorageCompatibilityMode().isBefore(CassandraVersion.CASSANDRA_5_0.major)
+        return StorageCompatibilityMode.onDisk().isBefore(CassandraVersion.CASSANDRA_5_0.major)
                ? TablesLegacy
                : Tables;
     }
 
     /**
-     * Returns the appropriate Views schema table metadata based on current storage compatibility mode.
+     * Returns the appropriate Views schema table metadata based on the storage compatibility mode that governs what
+     * is written on disk ({@link StorageCompatibilityMode#onDisk()}).
      * Uses ViewsLegacy ({@code frozen<map>} for memtable) in CC4 mode, Views (text for memtable) otherwise.
      */
     private static TableMetadata viewsTableMetadata()
     {
-        return DatabaseDescriptor.getStorageCompatibilityMode().isBefore(CassandraVersion.CASSANDRA_5_0.major)
+        return StorageCompatibilityMode.onDisk().isBefore(CassandraVersion.CASSANDRA_5_0.major)
                ? ViewsLegacy
                : Views;
     }
@@ -731,10 +734,10 @@ public final class SchemaKeyspace
 
         // As above, only add the memtable column if the table uses a non-default memtable configuration to avoid RTE
         // in mixed operation with pre-4.1 versioned node during upgrades.
-        // Write in CC4 format (map) or CC5 format (text) based on storage compatibility mode
+        // Write in CC4 format (map) or CC5 format (text) based on the on-disk storage compatibility mode
         if (params.memtable != MemtableParams.DEFAULT)
         {
-            if (DatabaseDescriptor.getStorageCompatibilityMode().isBefore(CassandraVersion.CASSANDRA_5_0.major))
+            if (StorageCompatibilityMode.onDisk().isBefore(CassandraVersion.CASSANDRA_5_0.major))
                 builder.add("memtable", params.memtable.asSchemaValueMap());
             else
                 builder.add("memtable", params.memtable.asSchemaValueText());

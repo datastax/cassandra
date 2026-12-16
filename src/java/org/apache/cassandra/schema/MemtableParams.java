@@ -432,7 +432,7 @@ public final class MemtableParams
      */
     public Map<String, String> asSchemaValueMap()
     {
-        return asSchemaValueMap(DatabaseDescriptor.getStorageCompatibilityMode());
+        return asSchemaValueMap(StorageCompatibilityMode.onDisk());
     }
 
     /**
@@ -477,7 +477,7 @@ public final class MemtableParams
      */
     public String asSchemaValueText()
     {
-        return asSchemaValueText(DatabaseDescriptor.getStorageCompatibilityMode());
+        return asSchemaValueText(StorageCompatibilityMode.onDisk());
     }
 
     /**
