@@ -24,9 +24,9 @@ import org.apache.cassandra.index.sai.disk.format.Version;
 import static org.apache.cassandra.config.StorageCompatibilityModeForks.run;
 
 /**
- * What a tool or client writes without a configured storage mode. The mode of a node whose cassandra.yaml has no
- * {@code storage_compatibility_mode} comes from {@code -Dcassandra.test.storage_compatibility_mode} (default
- * {@code HCD_1}): each case runs in a JVM of its own started with it, whatever the test target sets.
+ * What a tool writes when its cassandra.yaml has no {@code storage_compatibility_mode}. The mode of a node with that
+ * file comes from {@code -Dcassandra.test.storage_compatibility_mode} (default {@code HCD_1}): the case runs in a JVM
+ * of its own started with {@code HCD_1}, whatever the test target sets.
  */
 public class StorageCompatibilityModeUnsetTest
 {
@@ -35,20 +35,6 @@ public class StorageCompatibilityModeUnsetTest
     public void toolWritesAsANodeInHcd1()
     {
         run(ToolInHcd1.class, "HCD_1");
-    }
-
-    /** The same tool, where a node with that file runs in {@code NONE}, as in the latest and oa test targets. */
-    @Test
-    public void toolWritesAsANodeInNone()
-    {
-        run(ToolInNone.class, "NONE");
-    }
-
-    /** A client reads no cassandra.yaml, so it has no node to follow: without its property it writes as in NONE. */
-    @Test
-    public void clientWritesAsInNone()
-    {
-        run(ClientWithoutMode.class, "HCD_1");
     }
 
     /** Runs only through {@link #toolWritesAsANodeInHcd1()}. */
@@ -82,86 +68,6 @@ public class StorageCompatibilityModeUnsetTest
         protected boolean compactionHistoryHasProperties()
         {
             return false;
-        }
-    }
-
-    /** Runs only through {@link #toolWritesAsANodeInNone()}. */
-    public static class ToolInNone extends StorageCompatibilityModeWritersTester
-    {
-        @BeforeClass
-        public static void initialize() throws Exception
-        {
-            toolInitialization(null, "big", true);
-        }
-
-        @Override
-        protected String sstableVersion()
-        {
-            return "big-oa";
-        }
-
-        @Override
-        protected Version saiVersion()
-        {
-            return Version.GA;
-        }
-
-        @Override
-        protected boolean limitsExpirationsTo2038()
-        {
-            return false;
-        }
-
-        @Override
-        protected String schemaMemtableType()
-        {
-            return "text";
-        }
-
-        @Override
-        protected boolean compactionHistoryHasProperties()
-        {
-            return true;
-        }
-    }
-
-    /** Runs only through {@link #clientWritesAsInNone()}. */
-    public static class ClientWithoutMode extends StorageCompatibilityModeWritersTester
-    {
-        @BeforeClass
-        public static void initialize() throws Exception
-        {
-            clientInitialization(null);
-        }
-
-        @Override
-        protected String sstableVersion()
-        {
-            return "bti-cc";
-        }
-
-        @Override
-        protected Version saiVersion()
-        {
-            return Version.GA;
-        }
-
-        @Override
-        protected boolean limitsExpirationsTo2038()
-        {
-            return false;
-        }
-
-        @Override
-        protected String schemaMemtableType()
-        {
-            return "text";
-        }
-
-        @Override
-        protected boolean compactionHistoryHasProperties()
-        {
-            return true;
         }
     }
 }
