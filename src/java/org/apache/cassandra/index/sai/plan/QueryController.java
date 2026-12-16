@@ -934,8 +934,7 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
                 boolean computeEcTermCount = CassandraRelevantProperties.SAI_BM25_COMPUTE_EC_TERM_COUNT.getBoolean();
                 for (SSTableIndex index : view.sstableIndexes)
                 {
-                    if (!index.getVersion().onOrAfter(Version.ED) &&
-                        (!computeEcTermCount || !index.getSegments().stream().allMatch(Segment::hasDocLengths)))
+                    if (!index.getVersion().onOrAfter(Version.ED) && (!computeEcTermCount || !hasDocLengths(index)))
                     {
                         orderer.bm25stats.setHasOldFormatIndex();
                         break;
@@ -950,7 +949,7 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
                 for (SSTableIndex index : view.sstableIndexes)
                 {
                     long termCount = computeEcTermCount && !orderer.bm25stats.hasOldFormatIndex() && !index.getVersion().onOrAfter(Version.ED)
-                                     ? index.getSegments().stream().mapToLong(segment -> segment.getTermCountFromDocLengths(queryContext)).sum()
+                                     ? termCountFromDocLengths(index, queryContext)
                                      : index.getApproximateTermCount();
                     orderer.bm25stats.add(index.getRowCount(),
                                           termCount,
@@ -994,6 +993,25 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
     {
         List<CloseableIterator<PrimaryKeyWithSortKey>> search(MemtableIndex index);
     }
+
+    private static boolean hasDocLengths(SSTableIndex index)
+    {
+        for (Segment segment : index.getSegments())
+        {
+            if (!segment.hasDocLengths())
+                return false;
+        }
+        return true;
+    }
+
+    private static long termCountFromDocLengths(SSTableIndex index, QueryContext queryContext)
+    {
+        long termCount = 0;
+        for (Segment segment : index.getSegments())
+            termCount += segment.getTermCountFromDocLengths(queryContext);
+        return termCount;
+    }
+
     /**
      * Create the list of iterators over {@link PrimaryKeyWithSortKey} from the given {@link QueryView}.
      * @param queryView The view to use to create the iterators.
