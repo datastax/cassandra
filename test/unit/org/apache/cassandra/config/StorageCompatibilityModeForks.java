@@ -17,16 +17,14 @@
 package org.apache.cassandra.config;
 
 import java.lang.management.ManagementFactory;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 
 import org.junit.runner.JUnitCore;
 import org.junit.runner.Request;
+
+import org.apache.cassandra.tools.ToolRunner;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.CASSANDRA_CONFIG;
 import static org.apache.cassandra.config.CassandraRelevantProperties.CLIENT_STORAGE_COMPATIBILITY_MODE;
@@ -69,29 +67,9 @@ final class StorageCompatibilityModeForks
         command.add(JUnitCore.class.getName());
         command.add(testClass.getName());
 
-        Process process = null;
-        Path output = null;
-        try
-        {
-            output = Files.createTempFile(testClass.getSimpleName(), ".out");
-            process = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(output.toFile()).start();
-            boolean exited = process.waitFor(120, TimeUnit.SECONDS);
-            String text = new String(Files.readAllBytes(output), StandardCharsets.UTF_8);
-            assertThat(exited).as(text).isTrue();
-            assertThat(process.exitValue()).as(text).isZero();
-            int tests = Request.aClass(testClass).getRunner().testCount();
-            assertThat(text).contains("OK (" + tests + (tests == 1 ? " test)" : " tests)"));
-        }
-        catch (Exception e)
-        {
-            throw new AssertionError(e);
-        }
-        finally
-        {
-            if (process != null && process.isAlive())
-                process.destroyForcibly();
-            if (output != null)
-                output.toFile().delete();
-        }
+        ToolRunner.ToolResult result = ToolRunner.invoke(command);
+        result.assertOnExitCode();
+        int tests = Request.aClass(testClass).getRunner().testCount();
+        assertThat(result.getStdout()).contains("OK (" + tests + (tests == 1 ? " test)" : " tests)"));
     }
 }

@@ -140,9 +140,10 @@ Upgrading
       the expiration limit (2038 except in NONE), the definitions of the system tables they rewrite, and the refusal of
       the bti format in CASSANDRA_4 (a client selects big). Earlier releases wrote as in NONE outside the DSE modes,
       which a node rolled back to HCD 1.x could not read. They still read big sstables up to oa in every mode, so in
-      HCD_1 or CASSANDRA_4 sstableupgrade rewrites big oa sstables at nb, and leaves nb ones as they are. Without a
-      configured mode they still write as in NONE, while a node whose cassandra.yaml has no storage_compatibility_mode
-      runs in HCD_1: set it explicitly in the cassandra.yaml the tools read.
+      HCD_1 or CASSANDRA_4, where big is the selected format, sstableupgrade rewrites big oa sstables at nb and leaves
+      nb ones as they are; with bti selected (HCD_1 only) it rewrites both at bti cc. Without a configured mode they
+      still write as in NONE, while a node whose cassandra.yaml has no storage_compatibility_mode runs in HCD_1: set
+      it explicitly in the cassandra.yaml the tools read.
 
 5.0.7
 ======
