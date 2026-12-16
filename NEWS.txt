@@ -127,6 +127,12 @@ Upgrading
       formats that read them back as invalid, expiring on 2106-02-07. Clients such as CQLSSTableWriter and the offline
       tools run as in NONE in every mode and accept them, except when the configured mode is DSE_6_8 or DSE_6_9: their
       sstables (bti bb) store 32-bit deletion times, so the 2038 limit applies.
+    - In storage_compatibility_mode DSE_6_8, DSE_6_9 and DSE_5_1, a coordinator refuses a read with a LIKE pattern
+      other than a prefix ('ab%'), suffix ('%ab') or substring ('%ab%') match, such as 'a_b', 'a%b', '%a_b%' or a
+      pattern without wildcards: DSE replicas would answer it with wrong rows. In DSE_5_1 it also refuses a read whose
+      replicas filter an IN restriction (on a regular column, on a partition key column when the partition key is not
+      fully restricted, or on a clustering column that follows an unrestricted one): DSE 5.1 replicas fail it. An IN
+      that selects partitions or rows by their key is served. Both are served again from UPGRADING.
 
 5.0.7
 ======

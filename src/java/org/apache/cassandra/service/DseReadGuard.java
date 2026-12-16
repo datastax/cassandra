@@ -30,10 +30,12 @@ import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.DseCompatRefusals;
 
 /**
- * DSE 6 mode: refuses at the coordinator, before any replica is chosen, and counts a read a DSE 6 replica cannot read
+ * DSE modes: refuses at the coordinator, before any replica is chosen, and counts a read a DSE replica cannot read
  * at the pre-4.0 dialect: operators above 3.0.14's, newer expression kinds, disjunctions, index hints, SAI optimizer
- * options, user-defined expressions and GROUP BY with a selector function. Multi-range reads are never built in the
- * mode. Kept apart from {@link DseCompat} so that messaging does not load the CQL and read classes.
+ * options, user-defined expressions and GROUP BY with a selector function. It also refuses what a DSE replica reads
+ * but evaluates differently or fails on: LIKE patterns other than a prefix, suffix or substring match, and, in DSE 5.1
+ * mode, IN in the row filter. Multi-range reads are never built in the mode. Kept apart from {@link DseCompat} so that
+ * messaging does not load the CQL and read classes.
  */
 public final class DseReadGuard
 {
@@ -46,12 +48,20 @@ public final class DseReadGuard
     /** The row-filter expression kind of a map-entry comparison: an equality only in Cassandra 3.0 and DSE. */
     public static final int MAP_ENTRY_KIND = 1;
 
+    /** The refused LIKE patterns: all but a prefix, a suffix or a substring match ({@link Operator#LIKE_MATCHES}). */
+    @VisibleForTesting
+    static final String LIKE_PATTERN = "a LIKE pattern other than '<term>%', '%<term>' or '%<term>%'";
+
+    /** An {@link Operator#IN} in the row filter, refused in DSE 5.1 mode only; IN resolved by key selection is not. */
+    @VisibleForTesting
+    static final String FILTERED_IN = "an IN restriction on a filtered column";
+
     private DseReadGuard()
     {
     }
 
     /**
-     * Refuses, in DSE 6 compatibility mode, a read that a DSE 6 replica cannot parse; a no-op when the mode is off.
+     * Refuses, in the DSE modes, a read that a DSE replica cannot read, or reads differently; a no-op otherwise.
      *
      * @throws InvalidRequestException when the mode is on and the command uses a feature the dialect cannot carry
      */
@@ -106,6 +116,13 @@ public final class DseReadGuard
                 return "a map entry compared with " + expression.operator();
             if (expression.operator() != null && expression.operator().getValue() > MAX_PRE40_OPERATOR_CODE)
                 return "the " + expression.operator() + " operator";
+            // a pattern with an inner wildcard ('a_b', 'a%b', '%a_b%') or none ('ab'): a DSE replica's row filter
+            // matches its internal form as a substring, so the replica returns wrong rows
+            if (expression.operator() == Operator.LIKE_MATCHES)
+                return LIKE_PATTERN;
+            // DSE 5.1 has no IN in its row filter: the read fails on the replica (DSE 6 evaluates it)
+            if (expression.operator() == Operator.IN && DseCompat.isDse51())
+                return FILTERED_IN;
         }
 
         AggregationSpecification groupBy = command.limits().groupBySpecification();
