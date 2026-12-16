@@ -18,19 +18,22 @@ package org.apache.cassandra.distributed.test.sai.features;
 
 import java.io.IOException;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 
+import com.google.common.base.Throwables;
 import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.Test;
 
+import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ICoordinator;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.distributed.test.sai.SAIUtil;
 import org.apache.cassandra.exceptions.RequestFailureReason;
-import org.apache.cassandra.index.FeatureNeedsIndexRebuildException;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.plan.QueryController;
 import org.assertj.core.api.Assertions;
@@ -40,6 +43,7 @@ import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
 import static org.apache.cassandra.distributed.api.Feature.NETWORK;
 import static org.apache.cassandra.distributed.shared.AssertUtils.assertRows;
 import static org.apache.cassandra.distributed.shared.AssertUtils.row;
+import static org.awaitility.Awaitility.await;
 
 /**
  * Tests the availabilty of features in different versions of the SAI on-disk format in a multinode, multiversion cluster.
@@ -83,9 +87,7 @@ public abstract class FeaturesVersionSupportTester extends TestBaseImpl
         // The first node, which will be the coordinator in all tests, uses the latest version for all keyspaces
         cluster.get(1).runOnInstance(() -> org.apache.cassandra.index.sai.SAIUtil.setCurrentVersion(Version.LATEST));
 
-        // The second node will use the tested version as the default, and specific versions for known keyspaces
-        String versionString = version.toString();
-        cluster.get(2).runOnInstance(() -> org.apache.cassandra.index.sai.SAIUtil.setCurrentVersion(Version.parse(versionString), VERSIONS_PER_KEYSPACE));
+        setTestedVersionsOnSecondNode();
 
 
         // Set a comprehensive exception filter that covers all expected exceptions.
@@ -108,11 +110,18 @@ public abstract class FeaturesVersionSupportTester extends TestBaseImpl
             if (className.contains("FeatureNeedsIndexRebuildException") &&
                 (message.contains("does not support vector indexes") ||
                  message.contains("does not support BM25 scoring") ||
-                 message.contains("The current sstables have other indexes using the on-disk format version")))
+                 message.contains("uses the partition-aware version aa")))
                 return true;
 
             return false;
         });
+    }
+
+    /** The second node uses the tested version as the default, and specific versions for known keyspaces. */
+    private static void setTestedVersionsOnSecondNode()
+    {
+        String versionString = version.toString();
+        cluster.get(2).runOnInstance(() -> org.apache.cassandra.index.sai.SAIUtil.setCurrentVersion(Version.parse(versionString), VERSIONS_PER_KEYSPACE));
     }
 
     @AfterClass
@@ -128,9 +137,9 @@ public abstract class FeaturesVersionSupportTester extends TestBaseImpl
     
     /**
      * Test that vector indexes are supported with on-disk format versions from {@link Version#CA}.
-     * Nodes using older versions should fail their index build, although the index will still exist.
-     * This includes nodes set to use a version that supports ANN, but with a pre-existing index in a version that
-     * doesn't support ANN.
+     * Nodes using older versions write tables with vector indexes in a version that supports them.
+     * Nodes with a pre-existing index in a version that doesn't support ANN should fail their index build, although
+     * the index will still exist.
      */
     @Test
     public void testANN()
@@ -140,6 +149,8 @@ public abstract class FeaturesVersionSupportTester extends TestBaseImpl
 
     private void testANN(String keyspace, Version version)
     {
+        // the case of an earlier keyspace sets the second node to the latest version
+        setTestedVersionsOnSecondNode();
         cluster.schemaChange("CREATE TABLE " + keyspace + ".ann (k int PRIMARY KEY, x int, v vector<float, 2>)");
 
         ICoordinator coordinator = cluster.coordinator(1);
@@ -147,11 +158,16 @@ public abstract class FeaturesVersionSupportTester extends TestBaseImpl
         coordinator.execute("INSERT INTO " + keyspace + ".ann (k, x, v) VALUES (1, 1, [2.0, 3.0])", ALL);
         coordinator.execute("INSERT INTO " + keyspace + ".ann (k, x, v) VALUES (2, 2, [3.0, 4.0])", ALL);
         coordinator.execute("INSERT INTO " + keyspace + ".ann (k, x, v) VALUES (3, 3, [4.0, 5.0])", ALL);
+        // more partitions, without vectors, for the second node to have an sstable
+        for (int k = 4; k < 20; k++)
+            coordinator.execute("INSERT INTO " + keyspace + ".ann (k, x) VALUES (?, ?)", ALL, k, k);
         cluster.forEach(node -> node.flush(keyspace));
+        String ks = keyspace;
+        Assertions.assertThat(cluster.get(2).callOnInstance(() -> Keyspace.open(ks).getColumnFamilyStore("ann").getLiveSSTables().size()))
+                  .isPositive();
 
-        // The second node is on the tested version, so it would accept or reject the index creation depending on
-        // whether that version supports it.
-        testANN(coordinator, keyspace, "does not support vector indexes");
+        // The second node is on the tested version, which it doesn't use for the table if it can't write vectors.
+        testANN(coordinator, keyspace, true);
 
         // Create a non-vector index with the tested version, so there are some per-sstable components around
         cluster.schemaChange("CREATE CUSTOM INDEX ON " + keyspace + ".ann(x) USING 'StorageAttachedIndex'");
@@ -160,10 +176,10 @@ public abstract class FeaturesVersionSupportTester extends TestBaseImpl
         // Set the version of the second node to the latest version, so all nodes are in the latest version,
         // but there is still a non-vector index with components on the tested version.
         cluster.get(2).runOnInstance(() -> org.apache.cassandra.index.sai.SAIUtil.setCurrentVersion(Version.LATEST));
-        testANN(coordinator, keyspace, "The current sstables have other indexes using the on-disk format version");
+        testANN(coordinator, keyspace, version.onOrAfter(Version.JVECTOR_EARLIEST));
     }
 
-    private void testANN(ICoordinator coordinator, String keyspace, String expectedErrorMessage)
+    private void testANN(ICoordinator coordinator, String keyspace, boolean supported)
     {
         String createIndexQuery = "CREATE CUSTOM INDEX ann_idx ON " + keyspace + ".ann(v) USING 'StorageAttachedIndex' " +
                                   "WITH OPTIONS = {'similarity_function' : 'euclidean'}";
@@ -171,26 +187,80 @@ public abstract class FeaturesVersionSupportTester extends TestBaseImpl
         String annSelectQuery2 = "SELECT k FROM " + keyspace + ".ann ORDER BY v ANN OF [3.1, 4.1] LIMIT 3";
         String geoSelectQuery = "SELECT k FROM " + keyspace + ".ann WHERE GEO_DISTANCE(v, [2.5, 3.5]) < 157000";
 
-        if (version.onOrAfter(Version.JVECTOR_EARLIEST))
+        try
         {
-            cluster.schemaChange(createIndexQuery);
+            if (supported)
+            {
+                cluster.schemaChange(createIndexQuery);
+                SAIUtil.waitForIndexQueryableOnAllNodes(cluster, keyspace);
+                Assertions.assertThat(coordinator.execute(annSelectQuery, ALL)).hasNumberOfRows(3);
+                assertRows(coordinator.execute(annSelectQuery2, ALL), row(2), row(3), row(1));
+                Assertions.assertThat(coordinator.execute(geoSelectQuery, ALL)).hasNumberOfRows(2);
+            }
+            else
+            {
+                // Other indexes in node 2 use an old version that forces the new index to use that same old version,
+                // which is too old to support indexes on vector columns.
+                cluster.setUncaughtExceptionsFilter((i, t) -> i == 2 && Throwables.getStackTraceAsString(t).contains("does not support vector indexes"));
+                cluster.schemaChange(createIndexQuery);
+                await().dontCatchUncaughtExceptions()
+                       .atMost(60, TimeUnit.SECONDS)
+                       .untilAsserted(() -> SAIUtil.assertIndexBuildFailed(cluster.get(1), cluster.get(2), keyspace, "ann_idx"));
+
+                // A rebuild on node 2 builds the index, and refuses the components of the old version
+                String ks = keyspace;
+                Assertions.assertThatThrownBy(() -> cluster.get(2).runOnInstance(() -> ColumnFamilyStore.rebuildSecondaryIndex(ks, "ann", "ann_idx")))
+                          .hasStackTraceContaining("The SAI components written for the sstable use the on-disk format version");
+
+                // Other schema changes of the table through node 2 aren't refused because of the failed index
+                cluster.coordinator(2).execute("ALTER TABLE " + keyspace + ".ann ADD extra int", ALL);
+            }
+        }
+        finally
+        {
+            cluster.schemaChange("DROP INDEX IF EXISTS " + keyspace + ".ann_idx");
+        }
+    }
+
+    /**
+     * A vector index created next to an index that the second node loaded with its version, even a partition-aware one
+     * ({@link Version#AA}), is built on that node, which switches the table to a version that supports vectors.
+     */
+    @Test
+    public void testANNNextToIndexOfOtherVersion()
+    {
+        String keyspace = "ks_mixed";
+        String table = keyspace + ".mixed";
+        cluster.schemaChange("CREATE KEYSPACE " + keyspace + " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 2}");
+        cluster.schemaChange("CREATE TABLE " + table + " (pk int, ck int, n int, v vector<float, 2>, PRIMARY KEY (pk, ck))");
+        cluster.schemaChange("CREATE CUSTOM INDEX mixed_n_idx ON " + table + "(n) USING 'StorageAttachedIndex'");
+        SAIUtil.waitForIndexQueryableOnAllNodes(cluster, keyspace);
+        try
+        {
+            cluster.schemaChange("CREATE CUSTOM INDEX mixed_v_idx ON " + table + "(v) USING 'StorageAttachedIndex' " +
+                                 "WITH OPTIONS = {'similarity_function' : 'euclidean'}");
             SAIUtil.waitForIndexQueryableOnAllNodes(cluster, keyspace);
-            Assertions.assertThat(coordinator.execute(annSelectQuery, ALL)).hasNumberOfRows(3);
-            assertRows(coordinator.execute(annSelectQuery2, ALL), row(2), row(3), row(1));
-            Assertions.assertThat(coordinator.execute(geoSelectQuery, ALL)).hasNumberOfRows(2);
+
+            cluster.coordinator(1).execute("INSERT INTO " + table + " (pk, ck, n, v) VALUES (0, 0, 1, [9, 9])", ALL);
+            cluster.coordinator(1).execute("INSERT INTO " + table + " (pk, ck, n, v) VALUES (0, 1, 1, [1, 1])", ALL);
+            assertFilteredANNOnSecondNode(table);
+            cluster.get(2).flush(keyspace);
+            assertFilteredANNOnSecondNode(table);
         }
-        else
+        finally
         {
-            // The on-disk format version in node 2 is too old to support indexes on vector columns.
-            // That can be due to either the default version for new indexes in node 2 for the keyspace, or the
-            // existence of other indexes using an old version that forces the new index to use that same old version.
-            cluster.setUncaughtExceptionsFilter((i, t) -> i == 2 &&
-                                                          t.getClass().getName().contains(FeatureNeedsIndexRebuildException.class.getName()) &&
-                                                          t.getMessage().contains(expectedErrorMessage));
-            cluster.schemaChange(createIndexQuery);
-            SAIUtil.assertIndexBuildFailed(cluster.get(1), cluster.get(2), keyspace, "ann_idx");
+            cluster.schemaChange("DROP KEYSPACE IF EXISTS " + keyspace);
         }
-        cluster.schemaChange("DROP INDEX IF EXISTS " + keyspace + ".ann_idx");
+    }
+
+    private static void assertFilteredANNOnSecondNode(String table)
+    {
+        for (String plan : new String[]{ "", " WITH optimizer_options = {'hybrid_sort_order': 'sort_then_filter'}",
+                                         " WITH optimizer_options = {'hybrid_sort_order': 'filter_then_sort'}" })
+        {
+            String query = "SELECT ck FROM " + table + " WHERE n = 1 ORDER BY v ANN OF [1, 1] LIMIT 1" + plan;
+            assertRows(cluster.get(2).executeInternal(query), row(1));
+        }
     }
 
     /**

@@ -24,22 +24,37 @@ import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.memory.MemtableIndex;
+import org.apache.cassandra.index.sai.utils.PrimaryKey;
 
 public abstract class AbstractMemtableIndex implements MemtableIndex
 {
     protected final IndexContext indexContext;
     protected final Memtable memtable;
     protected final Version version;
+    protected final PrimaryKey.Factory keyFactory;
 
     private final int flushThresholdMaxRows;
 
-    public AbstractMemtableIndex(IndexContext indexContext, Memtable memtable)
+    public AbstractMemtableIndex(IndexContext indexContext, Memtable memtable, Version version)
     {
         this.indexContext = indexContext;
         this.memtable = memtable;
         this.flushThresholdMaxRows = indexContext.isVector() ? CassandraRelevantProperties.SAI_VECTOR_FLUSH_THRESHOLD_MAX_ROWS.getInt()
                                                              : CassandraRelevantProperties.SAI_NON_VECTOR_FLUSH_THRESHOLD_MAX_ROWS.getInt();
-        this.version = indexContext.version();
+        this.version = version;
+        this.keyFactory = version.onDiskFormat().newPrimaryKeyFactory(indexContext.comparator());
+    }
+
+    @Override
+    public Version version()
+    {
+        return version;
+    }
+
+    @Override
+    public PrimaryKey.Factory keyFactory()
+    {
+        return keyFactory;
     }
 
     /**

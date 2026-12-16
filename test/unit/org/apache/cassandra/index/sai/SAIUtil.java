@@ -68,8 +68,8 @@ public class SAIUtil
     }
 
     /**
-     * Sets the version selector without updating the existing indexes, which keep the version they were created with,
-     * as with a custom selector whose version changes at runtime.
+     * Sets the version selector without making the tables with SAI indexes check it, as with a custom selector whose
+     * version changes at runtime.
      */
     public static void setVersionSelector(Version.Selector versionSelector)
     {
@@ -87,42 +87,21 @@ public class SAIUtil
         }
     }
 
+    /**
+     * Sets the version selector, and makes the tables with SAI indexes check it again, as their next memtable or write
+     * would.
+     */
     public static void setCurrentVersion(Version.Selector versionSelector)
     {
         setVersionSelector(versionSelector);
-        try
+        for (String keyspaceName : Schema.instance.getKeyspaces())
         {
-            // update the index contexts for each keyspace
-            for (String keyspaceName : Schema.instance.getKeyspaces())
+            for (ColumnFamilyStore cfs : Keyspace.open(keyspaceName).getColumnFamilyStores())
             {
-                Keyspace keyspace = Keyspace.open(keyspaceName);
-                Version version = versionSelector.select(keyspaceName);
-
-                for (ColumnFamilyStore cfs : keyspace.getColumnFamilyStores())
-                {
-                    SecondaryIndexManager sim = cfs.getIndexManager();
-                    for (Index index : sim.listIndexes())
-                    {
-                        if (index instanceof StorageAttachedIndex)
-                        {
-                            StorageAttachedIndex sai = (StorageAttachedIndex)index;
-                            IndexContext context = sai.getIndexContext();
-
-                            Field field = IndexContext.class.getDeclaredField("version");
-                            field.setAccessible(true);
-                            field.set(context, version);
-
-                            field = IndexContext.class.getDeclaredField("primaryKeyFactory");
-                            field.setAccessible(true);
-                            field.set(context, version.onDiskFormat().newPrimaryKeyFactory(cfs.metadata().comparator));
-                        }
-                    }
-                }
+                StorageAttachedIndexGroup group = StorageAttachedIndexGroup.getIndexGroup(cfs);
+                if (group != null)
+                    group.currentVersion(group.getIndexes());
             }
-        }
-        catch (Exception e)
-        {
-            throw new RuntimeException(e);
         }
     }
 

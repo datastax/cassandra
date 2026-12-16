@@ -23,6 +23,7 @@ import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import javax.annotation.concurrent.ThreadSafe;
 
@@ -34,6 +35,7 @@ import org.slf4j.LoggerFactory;
 import org.apache.cassandra.db.lifecycle.Tracker;
 import org.apache.cassandra.index.sai.disk.format.IndexComponents;
 import org.apache.cassandra.index.sai.disk.format.IndexDescriptor;
+import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 
 /**
@@ -52,10 +54,13 @@ public class SSTableContextManager
     private final ConcurrentHashMap<SSTableReader, SSTableContext> sstableContexts = new ConcurrentHashMap<>();
 
     private final Tracker tracker;
+    // The version of a first build of the per-sstable components of an sstable without them
+    private final Supplier<Version> versionForFirstBuild;
 
-    SSTableContextManager(Tracker tracker)
+    SSTableContextManager(Tracker tracker, Supplier<Version> versionForFirstBuild)
     {
         this.tracker = tracker;
+        this.versionForFirstBuild = versionForFirstBuild;
     }
 
     /**
@@ -210,6 +215,15 @@ public class SSTableContextManager
     }
 
     /**
+     * @return the descriptor tracked for the provided sstable, or {@code null} if there is none
+     */
+    @Nullable
+    IndexDescriptor trackedIndexDescriptor(SSTableReader sstable)
+    {
+        return sstableDescriptors.get(sstable);
+    }
+
+    /**
      * Returns a descriptor for the given sstable and indexes, reusing a cached one when possible.
      * <p>
      * Note that during index initialization, index is added to {@link StorageAttachedIndexGroup} one by one but initialization
@@ -222,7 +236,7 @@ public class SSTableContextManager
         return sstableDescriptors.compute(sstable, (k, existing) -> {
             // load for the 1st time
             if (existing == null)
-                return IndexDescriptor.load(sstable, requested);
+                return IndexDescriptor.load(sstable, requested, versionForFirstBuild);
 
             // all requested indexes are loaded
             if (existing.includedIndexes().containsAll(requested))

@@ -1497,9 +1497,9 @@ abstract public class Plan
             double expectedKeys = access.expectedAccessCount(source.expectedKeys());
             int expectedKeysInt = max(1, (int) Math.ceil(expectedKeys));
             int expectedSourceKeysInt = max(1, (int) Math.ceil(source.expectedKeys()));
-            double initCost = annSortOpenCost(factory.keyspace) * factory.tableMetrics.sstables
+            double initCost = annSortOpenCost(ordering.context.version()) * factory.tableMetrics.sstables
                               + source.fullCost()
-                              + source.expectedKeys() * CostCoefficients.annSortKeyCost(factory.keyspace);
+                              + source.expectedKeys() * CostCoefficients.annSortKeyCost(ordering.context.version());
             double searchCost = factory.costEstimator.estimateAnnSearchCost(ordering,
                                                                             expectedKeysInt,
                                                                             expectedSourceKeysInt);
@@ -2423,16 +2423,16 @@ abstract public class Plan
 
         /** Cost to begin processing PKs into index ordinals for estimateAnnSortCost */
         // DC introduced the one-to-many ordinal mapping optimization
-        public static double annSortOpenCost(String keyspace)
+        public static double annSortOpenCost(Version version)
         {
-            return Version.current(keyspace).onOrAfter(Version.DC) ? 370 : 4200;
+            return version.onOrAfter(Version.DC) ? 370 : 4200;
         }
 
         /** Additional overhead needed to process each input key fed to the ANN index searcher */
         // DC introduced the one-to-many ordinal mapping optimization
-        public static double annSortKeyCost(String keyspace)
+        public static double annSortKeyCost(Version version)
         {
-            return Version.current(keyspace).onOrAfter(Version.DC) ? 0.03 : 0.2;
+            return version.onOrAfter(Version.DC) ? 0.03 : 0.2;
         }
 
     }

@@ -383,14 +383,11 @@ public class SSTableIndexWriter implements PerIndexWriter
     }
 
     /**
-     * Both the index's own version, used by its memtables and queries, and the version of the components written must
-     * support vectors. The per-index components are written at the version of the sstable's per-sstable components.
-     * Checked before a graph is built.
+     * The version of the components written must support vectors. The per-index components are written at the
+     * version of the sstable's per-sstable components. Checked before a graph is built.
      */
     private void checkVectorSupport()
     {
-        if (!indexContext.version().onOrAfter(Version.JVECTOR_EARLIEST))
-            throw new UnsupportedOperationException(StorageAttachedIndex.vectorUnsupportedByCurrentVersionError(indexContext.version()));
         if (!perIndexComponents.version().onOrAfter(Version.JVECTOR_EARLIEST))
             throw new UnsupportedOperationException(StorageAttachedIndex.vectorUnsupportedByComponentsVersionError(perIndexComponents.version()));
     }

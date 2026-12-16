@@ -30,10 +30,12 @@ import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.QueryContext;
+import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.vector.VectorMemtableIndex;
 import org.apache.cassandra.index.sai.iterators.KeyRangeIterator;
 import org.apache.cassandra.index.sai.plan.Expression;
 import org.apache.cassandra.index.sai.utils.MemtableOrdering;
+import org.apache.cassandra.index.sai.utils.PrimaryKey;
 import org.apache.cassandra.utils.Pair;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 import org.apache.cassandra.utils.concurrent.OpOrder;
@@ -88,10 +90,20 @@ public interface MemtableIndex extends MemtableOrdering
 
     Iterator<Pair<ByteComparable.Preencoded, List<MemoryIndex.PkWithFrequency>>> iterator(DecoratedKey min, DecoratedKey max);
 
-    static MemtableIndex createIndex(IndexContext indexContext, Memtable mt)
+    static MemtableIndex createIndex(IndexContext indexContext, Memtable mt, Version version)
     {
-        return indexContext.isVector() ? new VectorMemtableIndex(indexContext, mt) : new TrieMemtableIndex(indexContext, mt);
+        return indexContext.isVector() ? new VectorMemtableIndex(indexContext, mt, version) : new TrieMemtableIndex(indexContext, mt, version);
     }
+
+    /**
+     * @return the SAI version this memtable index was created with, which it keeps
+     */
+    Version version();
+
+    /**
+     * @return the primary key factory of {@link #version()}
+     */
+    PrimaryKey.Factory keyFactory();
 
     /**
      * @return num of rows in the memtable index

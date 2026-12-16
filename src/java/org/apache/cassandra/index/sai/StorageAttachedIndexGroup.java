@@ -25,9 +25,12 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import javax.annotation.Nullable;
 import javax.annotation.concurrent.ThreadSafe;
@@ -36,6 +39,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
+import com.google.common.collect.Streams;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -49,6 +53,7 @@ import org.apache.cassandra.db.WriteContext;
 import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.lifecycle.LifecycleNewTracker;
+import org.apache.cassandra.db.lifecycle.SSTableSet;
 import org.apache.cassandra.db.lifecycle.Tracker;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.db.rows.Row;
@@ -100,6 +105,12 @@ public class StorageAttachedIndexGroup implements Index.Group, INotificationCons
 
     private final SSTableContextManager contextManager;
 
+    // The SAI version of the table, which new memtables and writers use (see currentVersion)
+    private volatile Version version;
+    private final Object versionLock = new Object();
+    // The version of each live memtable, decided when its first memtable index is created
+    private final ConcurrentMap<Memtable, Version> memtableVersions = new ConcurrentHashMap<>();
+
 
 
     StorageAttachedIndexGroup(ColumnFamilyStore baseCfs)
@@ -110,7 +121,8 @@ public class StorageAttachedIndexGroup implements Index.Group, INotificationCons
                             ? Optional.of(new TableStateMetrics(baseCfs.metadata(), this))
                             : Optional.empty();
         this.groupMetrics = new IndexGroupMetrics(baseCfs.metadata(), this);
-        this.contextManager = new SSTableContextManager(baseCfs.getTracker());
+        this.contextManager = new SSTableContextManager(baseCfs.getTracker(), () -> currentVersion(getIndexes()));
+        this.version = versionForNewSSTables(baseCfs);
 
         Tracker tracker = baseCfs.getTracker();
         tracker.subscribe(this);
@@ -267,10 +279,12 @@ public class StorageAttachedIndexGroup implements Index.Group, INotificationCons
     @Override
     public SSTableFlushObserver getFlushObserver(Descriptor descriptor, LifecycleNewTracker tracker, TableMetadata tableMetadata, long keyCount)
     {
-        IndexDescriptor indexDescriptor = IndexDescriptor.empty(descriptor, tableMetadata.comparator);
+        // The version is decided for the indexes written, which a concurrent CREATE or DROP INDEX can't change.
+        Set<StorageAttachedIndex> indexes = getIndexes();
+        IndexDescriptor indexDescriptor = IndexDescriptor.empty(descriptor, tableMetadata.comparator, currentVersion(indexes));
         try
         {
-            return new StorageAttachedIndexWriter(indexDescriptor, tableMetadata, indices, tracker, keyCount, baseCfs.metric);
+            return new StorageAttachedIndexWriter(indexDescriptor, tableMetadata, indexes, tracker, keyCount, baseCfs.metric);
         }
         catch (Throwable t)
         {
@@ -292,7 +306,7 @@ public class StorageAttachedIndexGroup implements Index.Group, INotificationCons
     @Override
     public Set<Component> componentsForNewSSTable()
     {
-        Version version = Version.current(baseCfs.keyspace.getName());
+        // The writer decides its version when it opens, and the TOC lists the components it writes.
         return IndexDescriptor.componentsForNewlyFlushedSSTable(indices, version, baseCfs.metadata().hasClustering());
     }
 
@@ -350,11 +364,15 @@ public class StorageAttachedIndexGroup implements Index.Group, INotificationCons
         }
         else if (notification instanceof MemtableRenewedNotification)
         {
-            indices.forEach(index -> index.getIndexContext().renewMemtable(((MemtableRenewedNotification) notification).renewed));
+            Memtable renewed = ((MemtableRenewedNotification) notification).renewed;
+            indices.forEach(index -> index.getIndexContext().renewMemtable(renewed));
+            memtableVersions.keySet().removeIf(memtable -> memtable != renewed);
         }
         else if (notification instanceof MemtableDiscardedNotification)
         {
-            indices.forEach(index -> index.getIndexContext().discardMemtable(((MemtableDiscardedNotification) notification).memtable));
+            Memtable discarded = ((MemtableDiscardedNotification) notification).memtable;
+            indices.forEach(index -> index.getIndexContext().discardMemtable(discarded));
+            memtableVersions.remove(discarded);
         }
     }
 
@@ -597,23 +615,88 @@ public class StorageAttachedIndexGroup implements Index.Group, INotificationCons
     }
 
     /**
-     * @return the minimum index version among all the per-sstable index components of this group,
-     * or the current version if there are no sstable indexes.
+     * @return the version of the SAI components of new SSTables of the provided table (see
+     * {@link Version#forTable(TableMetadata, Collection, Supplier)}), for its indexes and those of its SAI index group
      */
+    public static Version versionForNewSSTables(ColumnFamilyStore cfs)
+    {
+        StorageAttachedIndexGroup group = getIndexGroup(cfs);
+        Set<StorageAttachedIndex> indexes = group == null ? Collections.emptySet() : group.getIndexes();
+        return Version.current(cfs.keyspace.getName()).forTable(cfs.metadata(), indexes, () -> sstableVersions(cfs, group));
+    }
+
+    /**
+     * @return the SAI version of the table, without checking the selected version again
+     */
+    Version version()
+    {
+        return version;
+    }
+
+    /**
+     * Checks the selected version again, and makes the table use it from now on if it changed and can write the
+     * provided indexes, or another version that can (see {@link Version#forTable}). The memtables created from now on
+     * take that version, while existing memtables keep theirs.
+     *
+     * @param indexes the indexes written, which a concurrent CREATE or DROP INDEX can't change
+     * @return the SAI version of the table for a new memtable or a new write
+     */
+    public Version currentVersion(Collection<StorageAttachedIndex> indexes)
+    {
+        TableMetadata table = baseCfs.metadata();
+        synchronized (versionLock)
+        {
+            Version selected = Version.current(table.keyspace);
+            Version decided = selected.forTable(table, indexes, () -> sstableVersions(baseCfs, this));
+            if (!decided.equals(version))
+            {
+                if (decided.equals(selected))
+                    logger.info("Table {} now uses SAI on-disk format version {}", table, decided);
+                else
+                    logger.info("Table {} now uses SAI on-disk format version {} instead of the configured {}, which can't " +
+                                "write its {}; {} is the newest version {}",
+                                table, decided, selected, selected.unwritableIndex(table, indexes), decided,
+                                decided.equals(Version.LATEST) ? "this release writes" : "of its SAI components");
+                version = decided;
+            }
+            return decided;
+        }
+    }
+
+    /**
+     * @return the SAI version of the memtable indexes of the provided memtable, the same for all of them but those of
+     * an index added after it was recorded that it can't write (see {@link IndexContext#initializeMemtableIndex})
+     */
+    public Version memtableVersion(Memtable memtable)
+    {
+        return memtableVersions.computeIfAbsent(memtable, m -> currentVersion(getIndexes()));
+    }
+
+    /**
+     * @return the versions of the complete per-SSTable components of the finished SSTables of the provided table, read
+     * without adding SSTables to the descriptors tracked by the group
+     */
+    private static Stream<Version> sstableVersions(ColumnFamilyStore cfs, @Nullable StorageAttachedIndexGroup group)
+    {
+        return Streams.stream(cfs.getSSTables(SSTableSet.CANONICAL))
+                      .map(sstable -> {
+                          IndexDescriptor tracked = group == null ? null : group.contextManager.trackedIndexDescriptor(sstable);
+                          IndexDescriptor descriptor = tracked != null && tracked.perSSTableComponents().isComplete()
+                                                       ? tracked
+                                                       : IndexDescriptor.load(sstable, Collections.emptySet());
+                          return descriptor.perSSTableComponents();
+                      })
+                      .filter(IndexComponents.ForRead::isComplete)
+                      .map(IndexComponents::version);
+    }
+
+    /**
+     * @return the minimum version of the complete per-sstable index components of the sstables of this group,
+     * or {@code null} if there are none.
+     */
+    @Nullable
     public Version getMinVersion()
     {
-        StorageAttachedIndexGroup indexGroup = StorageAttachedIndexGroup.getIndexGroup(baseCfs);
-        assert indexGroup != null;
-        Version minVersion = null;
-        for (SSTableReader sstable : baseCfs.getLiveSSTables())
-        {
-            IndexDescriptor indexDescriptor = indexGroup.descriptorFor(sstable);
-            assert indexDescriptor != null;
-
-            Version version = indexDescriptor.perSSTableComponents().version();
-            if (minVersion == null || version.compareTo(minVersion) < 0)
-                minVersion = version;
-        }
-        return minVersion == null ? Version.current(baseCfs.metadata.keyspace) : minVersion;
+        return sstableVersions(baseCfs, this).min(Version::compareTo).orElse(null);
     }
 }

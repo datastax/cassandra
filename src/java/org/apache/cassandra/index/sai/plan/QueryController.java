@@ -116,7 +116,17 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
 {
     public static final String INDEX_MAY_HAVE_BEEN_DROPPED = "An index may have been dropped. " +
                                                              StatementRestrictions.REQUIRES_ALLOW_FILTERING_MESSAGE;
-    public static final String INDEX_VERSION_DOES_NOT_SUPPORT_BM25 = "%s does not support BM25 scoring until it is rebuilt";
+    public static final String INDEX_VERSION_DOES_NOT_SUPPORT_BM25 = "%s does not support BM25 scoring in SAI on-disk " +
+                                                                     "format versions older than " + Version.BM25_EARLIEST +
+                                                                     ". Select version " + Version.BM25_EARLIEST + " or " +
+                                                                     "later, flush the table and run nodetool " +
+                                                                     "upgradesstables -a.";
+    public static final String SCORED_ORDERING_NEEDS_ROW_AWARE_INDEXES = "Ordering by %s needs SAI indexes that map terms " +
+                                                                         "to rows, but the table, or a memtable or sstable " +
+                                                                         "index of an index the query uses, has the " +
+                                                                         "partition-aware version aa. Select SAI version " +
+                                                                         "ga, flush the table and run nodetool " +
+                                                                         "upgradesstables -a.";
     private static final Logger logger = LoggerFactory.getLogger(QueryController.class);
 
     /** The heap a filter-then-sort holds per key with short values and a few overlapping indexes. */
@@ -207,6 +217,9 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
         this.queryContext = queryContext;
         this.tableQueryMetrics = tableQueryMetrics;
         this.indexFeatureSet = indexFeatureSet;
+        // A scored ordering reads the scored rows, which partition-aware keys can't identify within a partition.
+        if (orderer != null && (orderer.isANN() || orderer.isBM25()) && !indexFeatureSet.isRowAware() && cfs.metadata().hasClustering())
+            throw new FeatureNeedsIndexRebuildException(String.format(SCORED_ORDERING_NEEDS_ROW_AWARE_INDEXES, orderer.getIndexName()));
         this.ranges = dataRanges(command);
         this.mergeRange = merge(ranges);
 
@@ -410,6 +423,9 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
 
     Plan buildPlan()
     {
+        if (orderer != null && orderer.isBM25())
+            validateBM25Support(getOrderingQueryView());
+
         Plan.KeysIteration keysIterationPlan = buildKeysIterationPlan();
         Plan.RowsIteration rowsIteration = planFactory.fetch(keysIterationPlan);
 
@@ -759,14 +775,6 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
     @Override
     public CloseableIterator<PrimaryKeyWithSortKey> getTopKRows(Expression predicate, int softLimit)
     {
-        // Only the disk format limits the features of the index, but we also fail for in memory indexes because they
-        // will fail when flushed.
-        if (orderer.isBM25() && !orderer.context.version().onOrAfter(Version.BM25_EARLIEST))
-        {
-            throw new FeatureNeedsIndexRebuildException(String.format(INDEX_VERSION_DOES_NOT_SUPPORT_BM25,
-                                                                      orderer.context.getIndexName()));
-        }
-
         MemtableSearcher memtableSearcher = index -> index.orderBy(queryContext, orderer, predicate, mergeRange, softLimit);
         SSTableSearcher ssTableSearcher = (index, totalRows) -> index.orderBy(orderer, predicate, mergeRange, queryContext, softLimit, totalRows);
         return searchTopKRows(memtableSearcher, ssTableSearcher);
@@ -913,12 +921,37 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
         return searchTopKRows(memtableSearcher, ssTableSearcher);
     }
 
+    private QueryView getOrderingQueryView()
+    {
+        try
+        {
+            return getQueryView(orderer.context);
+        }
+        catch (QueryView.Builder.MissingIndexException e)
+        {
+            if (orderer.context.isDropped())
+                throw invalidRequest(TopKProcessor.INDEX_MAY_HAVE_BEEN_DROPPED);
+            else
+                throw new IllegalStateException("Index not found but hasn't been dropped", e);
+        }
+    }
+
+    private void validateBM25Support(QueryView view)
+    {
+        if (view.memtableIndexes.stream().anyMatch(index -> !index.version().onOrAfter(Version.BM25_EARLIEST))
+            || view.sstableIndexes.stream().anyMatch(index -> !index.getVersion().onOrAfter(Version.BM25_EARLIEST)))
+        {
+            throw new FeatureNeedsIndexRebuildException(String.format(INDEX_VERSION_DOES_NOT_SUPPORT_BM25,
+                                                                      orderer.context.getIndexName()));
+        }
+    }
+
     private CloseableIterator<PrimaryKeyWithSortKey> searchTopKRows(MemtableSearcher memtableSearcher, SSTableSearcher ssTableSearcher)
     {
         List<CloseableIterator<PrimaryKeyWithSortKey>> memtableResults = new ArrayList<>();
         try
         {
-            QueryView view = getQueryView(orderer.context);
+            QueryView view = getOrderingQueryView();
             if (orderer.isBM25())
             {
                 // Pre-calculate term expressions
@@ -962,13 +995,6 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
             List<CloseableIterator<PrimaryKeyWithSortKey>> sstableScoredPrimaryKeyIterators = searchSSTables(view, ssTableSearcher);
             sstableScoredPrimaryKeyIterators.addAll(memtableResults);
             return MergeIterator.getNonReducingCloseable(sstableScoredPrimaryKeyIterators, orderer.getComparator());
-        }
-        catch (QueryView.Builder.MissingIndexException e)
-        {
-            if (orderer.context.isDropped())
-                throw invalidRequest(TopKProcessor.INDEX_MAY_HAVE_BEEN_DROPPED);
-            else
-                throw new IllegalStateException("Index not found but hasn't been dropped", e);
         }
         catch (Throwable t)
         {
@@ -1061,7 +1087,7 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
     {
         ClusteringIndexFilter clusteringIndexFilter = command.clusteringIndexFilter(key.partitionKey());
 
-        if (!indexFeatureSet.isRowAware() || !key.hasClustering())
+        if (!key.hasClustering())
             return clusteringIndexFilter;
         else
             return new ClusteringIndexNamesFilter(FBUtilities.singleton(key.clustering(), cfs.metadata().comparator),
