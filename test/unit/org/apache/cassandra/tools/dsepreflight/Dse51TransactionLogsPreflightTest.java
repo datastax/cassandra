@@ -60,7 +60,7 @@ public class Dse51TransactionLogsPreflightTest
     public static void initialise()
     {
         DatabaseDescriptor.clientInitialization();
-        assertThat(DatabaseDescriptor.getConfiguredStorageCompatibilityMode()).isEqualTo(StorageCompatibilityMode.NONE);
+        assertThat(DatabaseDescriptor.getOnDiskStorageCompatibilityMode()).isEqualTo(StorageCompatibilityMode.NONE);
     }
 
     /** The node as it ran, with Thrift turned off in its cassandra.yaml. */
@@ -75,7 +75,7 @@ public class Dse51TransactionLogsPreflightTest
     {
         Path json = temporaryFolder.getRoot().toPath().resolve("report-" + UUID.randomUUID() + ".json");
         DsePreflightTest.Run run = DsePreflightTest.run(json, node.args());
-        assertThat(DatabaseDescriptor.getConfiguredStorageCompatibilityMode()).isEqualTo(StorageCompatibilityMode.NONE);
+        assertThat(DatabaseDescriptor.getOnDiskStorageCompatibilityMode()).isEqualTo(StorageCompatibilityMode.NONE);
         return run;
     }
 

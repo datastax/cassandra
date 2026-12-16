@@ -1707,7 +1707,7 @@ public class DatabaseDescriptor
         if (selectedFormat == null)
             throw new ConfigurationException(String.format("Selected sstable format '%s' is not available.", selectedFormatName));
 
-        getStorageCompatibilityMode().validateSstableFormat(selectedFormat);
+        getOnDiskStorageCompatibilityMode().validateSstableFormat(selectedFormat);
 
         return selectedFormat;
     }
@@ -1715,7 +1715,7 @@ public class DatabaseDescriptor
     private static void applyCompatibilityMode()
     {
         if (isClientOrToolInitialized())
-            // tools or clients should not limit the sstable formats they support
+            // tools and clients run in NONE; what they write follows getOnDiskStorageCompatibilityMode()
             storageCompatibilityMode = StorageCompatibilityMode.NONE;
         else if (conf != null && conf.storage_compatibility_mode != null)
             storageCompatibilityMode = conf.storage_compatibility_mode;
@@ -5513,11 +5513,12 @@ public class DatabaseDescriptor
     }
 
     /**
-     * The storage compatibility mode whose on-disk output is written (the SAI on-disk version included): the node's
-     * mode, or the configured one for tools and clients, which run with the storage mode {@code NONE} but must write
-     * what the node writes (a client takes it from {@code cassandra.client.storage_compatibility_mode}).
+     * The storage compatibility mode that governs what this process writes on disk: the node's mode, or the configured
+     * one for tools and clients, which run with the storage mode {@code NONE} but must write what the node writes (a
+     * tool takes it from {@code cassandra.yaml}, a client from {@code cassandra.client.storage_compatibility_mode});
+     * {@code NONE} for a tool or client with none configured.
      */
-    public static StorageCompatibilityMode getConfiguredStorageCompatibilityMode()
+    public static StorageCompatibilityMode getOnDiskStorageCompatibilityMode()
     {
         if (isClientOrToolInitialized() && conf != null && conf.storage_compatibility_mode != null)
             return conf.storage_compatibility_mode;

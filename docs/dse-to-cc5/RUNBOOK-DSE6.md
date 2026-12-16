@@ -1096,7 +1096,9 @@ writes what the mode writes only with `-Dcassandra.client.storage_compatibility_
 `sstableloader` streams existing files: during the upgrade an upgraded node refuses each of its stream sessions, and a
 DSE node may accept it (section 1 item 5, appendix A.7). `CQLSSTableWriter` run with the property computes an
 expiration as an upgraded node does: by default it refuses a TTL that expires after 2038-01-19T03:14:06+00:00, and caps
-it at that date with `-Dcassandra.expiration_date_overflow_policy=CAP` (section 5, "TTLs past 2038").
+it at that date with `-Dcassandra.expiration_date_overflow_policy=CAP` (section 5, "TTLs past 2038"). The tools and the
+property follow every mode: after the switch to `UPGRADING` and to `NONE`, run the tools with the node's
+`cassandra.yaml` and set the property to the node's mode.
 
 Some reads are refused by an upgraded coordinator in the DSE 6 mode, until the switch to `UPGRADING` (map-entry range
 predicates and the other features of appendix A.8), although DSE accepts them. A filtered read above CL ONE that
@@ -1948,9 +1950,9 @@ under `Requests refused (upgrade)` by `<what>`. Override properties go into `con
   start with -Dcassandra.trie_index_format_version=bb` — do what it says.
 * `cassandra.storage_compatibility_mode.dse_version is '<value>': it must be '6.8.1' or 'none'` — remove the property
   (default `6.8.1`) or set `none` (section 3b step 6b).
-* `cassandra.client.storage_compatibility_mode: <value> is not accepted, expected DSE_6_8, DSE_6_9 or DSE_5_1` (a
-  client that reads no `cassandra.yaml`, such as `CQLSSTableWriter`) — set the property to the node's mode, or remove
-  it (section 3b, "Offline sstable tools").
+* `cassandra.client.storage_compatibility_mode: <value> is not accepted, expected one of [CASSANDRA_4, HCD_1, DSE_6_8,
+  DSE_6_9, DSE_5_1, UPGRADING, NONE]` (a client that reads no `cassandra.yaml`, such as `CQLSSTableWriter`) — set the
+  property to the node's mode, or remove it (section 3b, "Offline sstable tools").
 * `The DSE upgrade marker <path> is not of DSE 6: set the storage_compatibility_mode of the release it names` — the node
   is part of an upgrade from DSE 5.1 (its marker names DSE 5.1). Restart it in `DSE_5_1` and follow
   [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md), never in a DSE 6 mode: it would write sstables and commit log segments DSE 5.1

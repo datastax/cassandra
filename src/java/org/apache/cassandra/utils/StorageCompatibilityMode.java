@@ -77,9 +77,26 @@ public enum StorageCompatibilityMode
         this.major = major;
     }
 
+    /**
+     * The mode this process runs in: the node's, {@code NONE} for tools and clients. It decides the runtime behaviour
+     * (messaging, gossip, CQL features) and what only the node writes (commit log, hints, batches); what tools and
+     * clients write too, the expiration limit included, follows {@link #onDisk()}.
+     */
     public static StorageCompatibilityMode current()
     {
         return DatabaseDescriptor.getStorageCompatibilityMode();
+    }
+
+    /**
+     * The mode that governs what this process writes on disk (sstable and SAI versions, deletion time limits, the
+     * definitions of the system tables): {@link #current()} for the node, the configured one for a tool or client, so
+     * that they write what the node writes.
+     *
+     * @see DatabaseDescriptor#getOnDiskStorageCompatibilityMode()
+     */
+    public static StorageCompatibilityMode onDisk()
+    {
+        return DatabaseDescriptor.getOnDiskStorageCompatibilityMode();
     }
 
     public boolean disabled()

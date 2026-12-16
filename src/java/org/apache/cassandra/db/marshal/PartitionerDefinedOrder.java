@@ -21,7 +21,6 @@ import java.nio.ByteBuffer;
 import java.util.Objects;
 import javax.annotation.Nullable;
 
-import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.Term;
 import org.apache.cassandra.cql3.functions.ArgumentDeserializer;
 import org.apache.cassandra.db.DecoratedKey;
@@ -30,6 +29,7 @@ import org.apache.cassandra.dht.IPartitioner;
 import org.apache.cassandra.serializers.MarshalException;
 import org.apache.cassandra.serializers.TypeSerializer;
 import org.apache.cassandra.transport.ProtocolVersion;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable.Version;
 import org.apache.cassandra.utils.bytecomparable.ByteSource;
@@ -160,12 +160,12 @@ public class PartitionerDefinedOrder extends AbstractType<ByteBuffer>
     @Override
     public String toString(boolean ignoreFreezing)
     {
-        if (partitionKeyType != null && !DatabaseDescriptor.getStorageCompatibilityMode().isBefore(5))
+        if (partitionKeyType != null && !StorageCompatibilityMode.onDisk().isBefore(5))
         {
             // TODO Partition key is always frozen, though - should we pass ignoreFreezing to partitionKeyType.toString()? The default toString assumed ignoreFreezing=false so leaving that way for now
             return String.format("%s(%s:%s)", getClass().getName(), partitioner.getClass().getName(), partitionKeyType.toString(false));
         }
-        // if Cassandra's major version is before 5, use the old behaviour
+        // in an on-disk storage compatibility mode before 5, use the old behaviour
         return String.format("%s(%s)", getClass().getName(), partitioner.getClass().getName());
     }
     
