@@ -31,6 +31,7 @@ import org.apache.cassandra.index.sai.SAIUtil;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
+import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_CURRENT_VERSION;
 import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_VERSION_SELECTOR_CLASS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.STORAGE_COMPATIBILITY_MODE_ALLOW_DDL;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -77,8 +78,10 @@ public class Dse6StorageModeVersionTest extends SAITester
         for (StorageCompatibilityMode mode : StorageCompatibilityMode.values())
         {
             DatabaseDescriptor.setStorageCompatibilityMode(mode);
+            // the other modes before 5 write ec, which HCD 1.2 reads, unless cassandra.sai.latest.version is set
             Version expected = mode == StorageCompatibilityMode.DSE_6_8 ? Version.AA
                                : mode == StorageCompatibilityMode.DSE_6_9 ? Version.CA
+                               : mode.isBefore(5) && !SAI_CURRENT_VERSION.isPresent() ? Version.EC
                                : Version.Selector.DEFAULT_VERSION;
             assertThat(Version.current(KEYSPACE)).as(mode.name()).isEqualTo(expected);
         }
