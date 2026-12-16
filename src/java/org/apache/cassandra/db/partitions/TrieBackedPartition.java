@@ -189,6 +189,15 @@ public class TrieBackedPartition implements Partition
                : new WithDroppedColumnsSource(partitionKey, columnMetadata, encodingStats, rowCountIncludingStatic, tombstoneCount, trie, metadata, droppedColumnsSource);
     }
 
+    /// Identifies the root of a row in a partition trie: the row's liveness info, or for a row that only has
+    /// deletions, its row level marker in the deletion branch. Null for any other position.
+    public static Object rowMarker(Object live, TrieTombstoneMarker marker)
+    {
+        return live instanceof LivenessInfo ? live
+                                            : marker != null && marker.hasLevelMarker(TrieTombstoneMarker.LevelMarker.ROW) ? marker
+                                                                                                                           : null;
+    }
+
     /// Implementation of an iterator over rows. Note that because the legacy containers store deleted rows as [Row]s
     /// with a row deletion time and empty content and present them here, we must also present fully deleted rows
     /// (but not range deletions).
@@ -196,13 +205,7 @@ public class TrieBackedPartition implements Partition
     {
         public RowIterator(DeletionAwareTrie<Object, TrieTombstoneMarker> trie, Direction direction)
         {
-            super(trie,
-                  direction,
-                  (live, marker) ->
-                      live instanceof LivenessInfo ? live
-                                                   : marker != null && marker.hasLevelMarker(TrieTombstoneMarker.LevelMarker.ROW) ? marker
-                                                                                                                                  : null,
-                  false);
+            super(trie, direction, TrieBackedPartition::rowMarker, false);
         }
 
         @Override

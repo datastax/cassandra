@@ -39,7 +39,9 @@ import org.apache.cassandra.db.partitions.TrieBackedPartitionStage3;
 import org.apache.cassandra.db.partitions.TriePartitionUpdateStage3;
 import org.apache.cassandra.db.partitions.TriePartitionUpdaterStage3;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
+import org.apache.cassandra.db.rows.ColumnData;
 import org.apache.cassandra.db.rows.EncodingStats;
+import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.TrieTombstoneMarker;
 import org.apache.cassandra.db.tries.DeletionAwareTrie;
 import org.apache.cassandra.db.tries.Direction;
@@ -416,6 +418,18 @@ public class TrieMemtableStage3 extends AbstractTrieMemtable
         return new Factory(shardCount);
     }
 
+
+    /// The size of a row measured the way [TriePartitionUpdaterStage3] adds to [#getLiveDataSize]:
+    /// the primary key liveness and the column data (row deletions are stored as range tombstones and not counted). The clustering is part of the trie and is
+    /// not counted, which [Row#dataSize] would, making [Memtable#estimateRowCount] underestimate.
+    @Override
+    protected long rowDataSizeForEstimate(Row row)
+    {
+        long size = row.primaryKeyLivenessInfo().dataSize();
+        for (ColumnData cd : row)
+            size += cd.dataSize();
+        return size;
+    }
 
     static class Factory implements Memtable.Factory
     {

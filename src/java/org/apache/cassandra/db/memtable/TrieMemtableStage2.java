@@ -30,6 +30,7 @@ import org.slf4j.LoggerFactory;
 import org.apache.cassandra.db.DataRange;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.DeletionInfo;
+import org.apache.cassandra.db.DeletionTime;
 import org.apache.cassandra.db.MutableDeletionInfo;
 import org.apache.cassandra.db.PartitionPosition;
 import org.apache.cassandra.db.RegularAndStaticColumns;
@@ -41,7 +42,9 @@ import org.apache.cassandra.db.partitions.TrieBackedPartitionStage2;
 import org.apache.cassandra.db.partitions.TriePartitionUpdateStage2;
 import org.apache.cassandra.db.partitions.TriePartitionUpdaterStage2;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
+import org.apache.cassandra.db.rows.ColumnData;
 import org.apache.cassandra.db.rows.EncodingStats;
+import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.tries.Direction;
 import org.apache.cassandra.db.tries.InMemoryBaseTrie;
 import org.apache.cassandra.db.tries.InMemoryTrie;
@@ -418,6 +421,19 @@ public class TrieMemtableStage2 extends AbstractTrieMemtable
         return new Factory(shardCount);
     }
 
+
+    /// The size of a row measured the way [TriePartitionUpdaterStage2] adds to [#getLiveDataSize]:
+    /// the primary key liveness, the row deletion (always 12 bytes) and the column data. The clustering is part of the trie and is
+    /// not counted, which [Row#dataSize] would, making [Memtable#estimateRowCount] underestimate.
+    @Override
+    protected long rowDataSizeForEstimate(Row row)
+    {
+        long size = row.primaryKeyLivenessInfo().dataSize()
+                    + DeletionTime.LIVE.dataSize();
+        for (ColumnData cd : row)
+            size += cd.dataSize();
+        return size;
+    }
 
     static class Factory implements Memtable.Factory
     {

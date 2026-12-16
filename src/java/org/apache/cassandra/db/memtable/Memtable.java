@@ -289,7 +289,10 @@ public interface Memtable extends Comparable<Memtable>, UnfilteredSource, CellSo
     /** Size of the data not accounting for any metadata / mapping overheads */
     long getLiveDataSize();
 
-    /** Average size of the data of each row */
+    /**
+     * Average size of the data of each row, measured the same way as {@link #getLiveDataSize()} measures the data:
+     * {@link #estimateRowCount} divides the latter by this, so a size counted in only one of them biases the estimate.
+     */
     long getEstimatedAverageRowSize();
 
     /**

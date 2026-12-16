@@ -300,6 +300,10 @@ public abstract class MemtableSizeTestBase extends CQLTester
 
         long rowSize = memtable.getEstimatedAverageRowSize();
         double expectedRowSize = (double) memtable.getLiveDataSize() / (partitions * rowsPerPartition);
-        Assert.assertEquals(expectedRowSize, rowSize, (partitions * rowsPerPartition) * 0.05);  // 5% accuracy
+        // 5% accuracy, relative to the row size (getEstimatedAverageRowSize() truncates to whole bytes, hence the extra
+        // byte). A mismatch between how getLiveDataSize() and getEstimatedAverageRowSize() measure a row biases
+        // Memtable.estimateRowCount, which SAI query planning and the EstimatedRowCount metric use.
+        double tolerance = expectedRowSize * 0.05 + 1;
+        Assert.assertEquals(expectedRowSize, rowSize, tolerance);
     }
 }
