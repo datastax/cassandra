@@ -44,6 +44,7 @@ import javax.annotation.Nullable;
 import com.google.common.base.Preconditions;
 import com.google.common.cache.CacheLoader;
 import com.google.common.collect.Iterables;
+import io.netty.util.concurrent.FastThreadLocal;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -2376,17 +2377,10 @@ public class StorageProxy implements StorageProxyMBean
         // sensor registration is put specifically here because this method is invoked by the top level
         // read command and hence must create a new RequestSensors object; invoking this from other "read" methods
         // would be wrong as it would override any existing RequestSensors.
-        RequestSensors requestSensors = SensorsFactory.instance.createRequestSensors(Set.of(group.metadata().keyspace));
-        Context context = Context.from(group.metadata());
-        requestSensors.registerSensor(context, Type.READ_BYTES);
-        requestSensors.registerSensor(context, Type.READ_EXECUTION_TIME);
-        requestSensors.registerSensor(context, Type.WRITE_EXECUTION_TIME); // tracks Paxos Prepare + Propose (+ replay Commit) execution time for SERIAL/LOCAL_SERIAL reads
-        requestSensors.registerSensor(context, Type.WRITE_BYTES);          // tracks system.paxos write bytes from Prepare/Propose (+ replay Commit if any) for SERIAL/LOCAL_SERIAL reads
-        Context requestContext = Context.from(requestSensors);
-        requestSensors.registerSensor(requestContext, Type.READ_COST);
-        if (consistencyLevel.isSerialConsistency())
-            requestSensors.registerSensor(requestContext, Type.WRITE_COST); // covers the Paxos write work of SERIAL/LOCAL_SERIAL reads
-        requestSensors.registerSensor(requestContext, Type.TOTAL_COST);
+        // The exception is a read driven by a pager, where SelectStatement shares one RequestSensors across all the
+        // underlying reads (partitions, aggregation sub-pages).
+        RequestSensors shared = sharedReadSensors.get();
+        RequestSensors requestSensors = shared != null ? shared : createReadSensors(group.metadata(), consistencyLevel);
         RequestTracker.instance.set(requestSensors);
         PartitionIterator partitions = read(group, consistencyLevel, clientState, requestTime, readTracker);
         partitions = PartitionIterators.filteredRowTrackingIterator(partitions, readTracker::onFilteredPartition, readTracker::onFilteredRow, readTracker::onFilteredRow);
@@ -2395,13 +2389,67 @@ public class StorageProxy implements StorageProxyMBean
         return PartitionIterators.doOnClose(partitions, () -> {
             try
             {
-                CostCalculator.populateCostSensors(requestSensors);
+                if (shared == null)
+                    CostCalculator.populateCostSensors(requestSensors);
             }
             finally
             {
                 readTracker.onDone();
             }
         });
+    }
+
+    private static final FastThreadLocal<RequestSensors> sharedReadSensors = new FastThreadLocal<>();
+
+    private static RequestSensors createReadSensors(TableMetadata metadata, ConsistencyLevel consistencyLevel)
+    {
+        RequestSensors requestSensors = SensorsFactory.instance.createRequestSensors(Set.of(metadata.keyspace));
+        Context context = Context.from(metadata);
+        requestSensors.registerSensor(context, Type.READ_BYTES);
+        requestSensors.registerSensor(context, Type.READ_EXECUTION_TIME);
+        Context requestContext = Context.from(requestSensors);
+        requestSensors.registerSensor(requestContext, Type.READ_COST);
+        // SERIAL/LOCAL_SERIAL reads go through Paxos, which performs writes: track them
+        if (consistencyLevel.isSerialConsistency())
+        {
+            requestSensors.registerSensor(context, Type.WRITE_EXECUTION_TIME); // tracks Paxos Prepare + Propose (+ replay Commit) execution time
+            requestSensors.registerSensor(context, Type.WRITE_BYTES);          // tracks system.paxos write bytes from Prepare/Propose (+ replay Commit if any)
+            requestSensors.registerSensor(requestContext, Type.WRITE_COST);    // covers the Paxos write work
+        }
+        requestSensors.registerSensor(requestContext, Type.TOTAL_COST);
+        return requestSensors;
+    }
+
+    public static RequestSensors beginSharedReadSensors(TableMetadata metadata, ConsistencyLevel consistencyLevel)
+    {
+        // Sharing is not re-entrant: a nested begin would let the inner query complete and clear the outer one's sensors.
+        // Always log; additionally fail when assertions are enabled (tests), since sensors must never fail a client
+        // request in production.
+        boolean alreadyActive = sharedReadSensors.get() != null;
+        if (alreadyActive)
+            NoSpamLogger.log(logger, NoSpamLogger.Level.WARN, 1, TimeUnit.MINUTES,
+                             "beginSharedReadSensors called while shared read sensors are already active on this thread (table {}.{}); " +
+                             "sensors reported for the outer query may be inaccurate",
+                             metadata.keyspace, metadata.name);
+        assert !alreadyActive : "beginSharedReadSensors called while shared read sensors are already active on this thread";
+        RequestSensors requestSensors = createReadSensors(metadata, consistencyLevel);
+        RequestTracker.instance.set(requestSensors);
+        sharedReadSensors.set(requestSensors);
+        return requestSensors;
+    }
+
+    public static void completeSharedReadSensors()
+    {
+        RequestSensors sensors = sharedReadSensors.get();
+        if (sensors != null)
+        {
+            CostCalculator.populateCostSensors(sensors);
+        }
+    }
+
+    public static void endSharedReadSensors()
+    {
+        sharedReadSensors.remove();
     }
 
     /**
@@ -2944,14 +2992,11 @@ public class StorageProxy implements StorageProxyMBean
                                                                               command.metadata(),
                                                                               command,
                                                                               consistencyLevel);
-        // Request sensors are utilized to track usages from replicas serving a range request
-        RequestSensors sensors = SensorsFactory.instance.createRequestSensors(Set.of(command.metadata().keyspace));
-        Context context = Context.from(command);
-        sensors.registerSensor(context, Type.READ_BYTES);
-        sensors.registerSensor(context, Type.READ_EXECUTION_TIME);
-        Context requestContext = Context.from(sensors);
-        sensors.registerSensor(requestContext, Type.READ_COST);
-        sensors.registerSensor(requestContext, Type.TOTAL_COST);
+        // Request sensors are utilized to track usages from replicas serving a range request.
+        // If SelectStatement shares one RequestSensors across the reads driven by a pager (e.g. aggregation sub-pages),
+        // reuse it instead of overwriting it.
+        RequestSensors shared = sharedReadSensors.get();
+        RequestSensors sensors = shared != null ? shared : createReadSensors(command.metadata(), consistencyLevel);
         RequestTracker.instance.set(sensors);
 
         PartitionIterator partitions = RangeCommands.partitions(command, consistencyLevel, requestTime, readTracker);
@@ -2961,7 +3006,9 @@ public class StorageProxy implements StorageProxyMBean
         return PartitionIterators.doOnClose(partitions, () -> {
             try
             {
-                CostCalculator.populateCostSensors(sensors);
+                // With shared sensors the cost is computed once by SelectStatement, after the last underlying read
+                if (shared == null)
+                    CostCalculator.populateCostSensors(sensors);
             }
             finally
             {
