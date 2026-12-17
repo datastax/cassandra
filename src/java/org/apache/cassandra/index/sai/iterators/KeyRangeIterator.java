@@ -88,6 +88,8 @@ public abstract class KeyRangeIterator extends AbstractGuavaIterator<PrimaryKey>
      * be skipped forwards until finding either:
      *   1) an element equal to or bigger than next
      *   2) the end of the iterator
+     * <p>
+     * See {@link #performSkipTo} for the skips to keys that were already passed.
      *
      * @param nextToken value to skip the iterator forward until matching
      */
@@ -106,8 +108,32 @@ public abstract class KeyRangeIterator extends AbstractGuavaIterator<PrimaryKey>
     /**
      * Skip up to nextKey, but leave the internal state in a position where
      * calling computeNext() will return nextKey or the first one after it.
+     * <p>
+     * Implementations must not move backwards. {@link PrimaryKey#compareTo} finds a key without clustering, such as a
+     * static key, equal to the rows of its partition, and a token only key equal to the keys of its token. A skip to a
+     * key that a computed key covers is ignored: after a row was computed, a skip to the static key of its partition,
+     * and after a key that stands for its whole partition, such as a key of an index on a static column, a skip to one
+     * of the rows of that partition. A skip that isn't past the target of an earlier skip (see
+     * {@link #isPastSkipTarget}) is ignored too, but one that narrows it, from a token only key to a key of its token
+     * or from a static key to a row of its partition, is not.
      */
     protected abstract void performSkipTo(PrimaryKey nextKey);
+
+    /**
+     * Whether a skip to the given key goes past the target of a previous skip. A key without clustering (e.g. a static
+     * key) compares equal to every key of its partition, and a token only key to every key with its token: of two such
+     * equal keys, the more specific one is past the other.
+     */
+    protected static boolean isPastSkipTarget(PrimaryKey key, PrimaryKey previousTarget)
+    {
+        int cmp = key.compareTo(previousTarget);
+        return cmp > 0 || (cmp == 0 && specificity(key) > specificity(previousTarget));
+    }
+
+    private static int specificity(PrimaryKey key)
+    {
+        return key.isTokenOnly() ? 0 : key.hasClustering() ? 2 : 1;
+    }
 
     public static KeyRangeIterator empty()
     {

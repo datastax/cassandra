@@ -113,6 +113,15 @@ New features
 
 Upgrading
 ---------
+    - Queries with OR over static columns, or over static and regular columns together, now return the right rows:
+      before, they could miss rows or return extra ones. Queries with OR over regular or clustering columns no longer
+      return the static row of a partition none of whose rows match, which they did when the partition had deleted
+      rows. Until all nodes are upgraded, such queries may still miss rows or return extra ones when the coordinator,
+      or any replica contacted, runs an older version.
+    - The intersect_filtering_query guardrail no longer takes the branches of an OR for an intersection on mutable
+      columns: at a consistency level that needs reconciliation, a = 1 OR b = 2 ALLOW FILTERING used to warn, or fail
+      with intersect_filtering_query_enabled: false, and now runs. A conjunction inside a branch, or around the OR,
+      still counts.
     - Breaking change in CQL LIKE patterns: every '%' is now a wildcard wherever it appears (previously only the
       leading and trailing ones), '_' is now a single-character wildcard (previously a literal character), and a
       pattern without wildcards matches only equal values. Queries whose pattern contains '_' or an inner '%' may
