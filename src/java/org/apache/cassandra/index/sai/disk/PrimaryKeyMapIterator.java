@@ -19,6 +19,7 @@
 package org.apache.cassandra.index.sai.disk;
 
 import java.io.IOException;
+import javax.annotation.Nullable;
 
 import org.apache.cassandra.db.PartitionPosition;
 import org.apache.cassandra.dht.AbstractBounds;
@@ -55,14 +56,26 @@ public final class PrimaryKeyMapIterator extends KeyRangeIterator
     private final PrimaryKeyMap keys;
     private final KeyFilter filter;
     private long currentRowId;
+    private PrimaryKey lastKey;
+    private PrimaryKey skipTarget;
+    // The key map answers ceiling lookups with forward-only cursors, so a skip is looked up once, when a key is read.
+    private boolean needsSkipping;
 
 
-    private PrimaryKeyMapIterator(PrimaryKeyMap keys, PrimaryKey min, PrimaryKey max, long startRowId, KeyFilter filter)
+    /**
+     * @param start the start of the range, if after the first key: it is the first skip
+     */
+    private PrimaryKeyMapIterator(PrimaryKeyMap keys,
+                                  PrimaryKey min,
+                                  PrimaryKey max,
+                                  @Nullable PrimaryKey start,
+                                  KeyFilter filter)
     {
         super(min, max, keys.count());
         this.keys = keys;
         this.filter = filter;
-        this.currentRowId = startRowId;
+        this.skipTarget = start;
+        this.needsSkipping = start != null;
     }
 
     public static KeyRangeIterator create(SSTableContext ctx, AbstractBounds<PartitionPosition> keyRange) throws IOException
@@ -92,25 +105,42 @@ public final class PrimaryKeyMapIterator extends KeyRangeIterator
         PrimaryKey minKeyBound = pkFactory.createTokenOnly(minToken);
         PrimaryKey sstableMinKey = keys.primaryKeyFromRowId(0);
         PrimaryKey sstableMaxKey = keys.primaryKeyFromRowId(count - 1);
-        // A lookup of a key after the start of the range would move the map past a skip to that start
-        long startRowId = minKeyBound.compareTo(sstableMinKey) > 0 ? keys.ceiling(minKeyBound) : 0;
-        return new PrimaryKeyMapIterator(keys, sstableMinKey, sstableMaxKey, startRowId, filter);
+        PrimaryKey start = minKeyBound.compareTo(sstableMinKey) > 0 ? minKeyBound : null;
+        return new PrimaryKeyMapIterator(keys, sstableMinKey, sstableMaxKey, start, filter);
     }
 
     @Override
     protected void performSkipTo(PrimaryKey nextKey)
     {
-        this.currentRowId = keys.ceiling(nextKey);
+        // past the end
+        if (currentRowId < 0)
+            return;
+        // Never go back: a key without clustering (e.g. a static key) compares equal to every key of its partition.
+        if (lastKey != null && lastKey.compareTo(nextKey) >= 0)
+            return;
+        // Nor back from the target of a previous skip, which can be more specific than an equal key.
+        if (skipTarget != null && !isPastSkipTarget(nextKey, skipTarget))
+            return;
+        skipTarget = nextKey;
+        needsSkipping = true;
     }
 
     @Override
     protected PrimaryKey computeNext()
     {
+        if (needsSkipping)
+        {
+            // On AA the ceiling is the first key of the token, which can be one already read when keys share a token
+            long rowId = keys.ceiling(skipTarget);
+            currentRowId = rowId < 0 ? rowId : Math.max(currentRowId, rowId);
+            needsSkipping = false;
+        }
         while (currentRowId >= 0 && currentRowId < keys.count())
         {
             PrimaryKey key = keys.primaryKeyFromRowId(currentRowId++, getMinimum(), getMaximum());
             if (filter == KeyFilter.KEYS_WITH_CLUSTERING && !key.hasClustering())
                 continue;
+            lastKey = key;
             return key;
         }
         return endOfData();
