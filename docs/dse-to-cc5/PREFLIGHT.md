@@ -257,6 +257,10 @@ cover the other replicas, so make no grant change between the preflight and the 
   the `EXECUTE` grants on `authentication_schemes/...`, so a role DSE keeps out could log in. On DSE, give the roles
   that must log in `EXECUTE` on their scheme, make the others unable to log in (`ALTER ROLE ... WITH LOGIN = false`),
   then `scheme_permissions: false`.
+- **`SYSTEM_KEYSPACES_FILTERING`**, blocking: `system_keyspaces_filtering is true in DSE's cassandra.yaml; HCD 2.0 does
+  not have the setting and does not filter system and system_schema by permissions`. Once no client depends on the
+  filtering, or the upgrade owner accepts its loss, set `system_keyspaces_filtering: false` in DSE's `cassandra.yaml`
+  and restart the DSE nodes one at a time.
 - **`AUTH_SCHEME`**, blocking: `DSE authentication or role management HCD 2.0 does not have: <list>` (LDAP or Kerberos
   schemes, LDAP role management, any other `com.datastax.bdp.` class). Move every role to internal authentication on
   DSE (`default_scheme: internal` without `other_schemes`, `mode: internal`).
@@ -897,8 +901,8 @@ it says: the authentication classes (`AUTH_SCHEME`, `AUTH_CONFIG_CHANGE`, `SCHEM
 `LEGACY_AUTH_TABLES`, `JAVASCRIPT_UDF`, `UDF_LANGUAGE`, `TRIGGER`, `SEARCH_INDEX`, and the access-control and schema
 checks (`PROXY_GRANT`, `DSE_ONLY_PERMISSION`, `DSE_ONLY_RESOURCE`, `NO_ROLE_PERMISSIONS`, `AUTH_REPLICA`,
 `TABLE_EXTENSIONS`; `RESTRICT`, `DELEGATION` and `LONE_WRITE_GRANT` cannot fire: DSE 5.1 has no `RESTRICT`, no
-`AUTHORIZE FOR` and no `UPDATE` or `TRUNCATE` permission). `NODESYNC`, `VECTOR_COLUMN` and the node's `INTERNODE_TLS` do
-not apply to DSE 5.1 and are not run.
+`AUTHORIZE FOR` and no `UPDATE` or `TRUNCATE` permission). `NODESYNC`, `SYSTEM_KEYSPACES_FILTERING`, `VECTOR_COLUMN`
+and the node's `INTERNODE_TLS` do not apply to DSE 5.1 and are not run.
 
 - **`DSE_RELEASE`**, blocking: `system.local records <release>, not DSE 5.1.51`; info `DSE 5.1.51 is accepted`.
   Upgrade every node to DSE 5.1.51 first, following DataStax's procedure (section 1, "Required DSE release").
