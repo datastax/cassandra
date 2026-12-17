@@ -29,7 +29,9 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.NavigableSet;
 import java.util.concurrent.ConcurrentSkipListSet;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.function.BiPredicate;
 import java.util.function.ToIntFunction;
 import javax.annotation.Nullable;
 
@@ -90,8 +92,10 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
     private final LongAdder overwriteCount = new LongAdder();
     private final LongAdder removedCount = new LongAdder();
 
-    private PrimaryKey minimumKey;
-    private PrimaryKey maximumKey;
+    // These keys are used for hybrid queries where we have a WHERE clause that filters keys. The bounds are only
+    // ever expanding. Primary keys for deleted vectors will not be removed from the min/max key references.
+    private final AtomicReference<PrimaryKey> minimumKey = new AtomicReference<>();
+    private final AtomicReference<PrimaryKey> maximumKey = new AtomicReference<>();
 
     private final NavigableSet<PrimaryKey> primaryKeys = new ConcurrentSkipListSet<>();
 
@@ -184,15 +188,26 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
         throw new UnsupportedOperationException("Vector index does not support multi-value updates");
     }
 
-    private void updateKeyBounds(PrimaryKey primaryKey) {
-        if (minimumKey == null)
-            minimumKey = primaryKey;
-        else if (primaryKey.compareTo(minimumKey) < 0)
-            minimumKey = primaryKey;
-        if (maximumKey == null)
-            maximumKey = primaryKey;
-        else if (primaryKey.compareTo(maximumKey) > 0)
-            maximumKey = primaryKey;
+    private void updateKeyBounds(PrimaryKey primaryKey)
+    {
+        expandBound(minimumKey, primaryKey, (key, current) -> key.compareTo(current) < 0);
+        expandBound(maximumKey, primaryKey, (key, current) -> key.compareTo(current) > 0);
+    }
+
+    /**
+     * Replaces the bound with {@code key} if {@code isBeyond} says {@code key} lies outside the current bound.
+     * Reads first and only CASes when the bound actually changes, because most updates fall within the existing bounds.
+     */
+    private static void expandBound(AtomicReference<PrimaryKey> bound, PrimaryKey key, BiPredicate<PrimaryKey, PrimaryKey> isBeyond)
+    {
+        PrimaryKey current;
+        do
+        {
+            current = bound.get();
+            if (current != null && !isBeyond.test(key, current))
+                return;
+        }
+        while (!bound.compareAndSet(current, key));
     }
 
     @Override
@@ -299,8 +314,9 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
     @Override
     public CloseableIterator<PrimaryKeyWithSortKey> orderResultsBy(QueryContext context, List<PrimaryKey> keys, Orderer orderer, int limit)
     {
-        if (minimumKey == null)
-            // This case implies maximumKey is empty too.
+        PrimaryKey minKey = minimumKey.get();
+        PrimaryKey maxKey = maximumKey.get();
+        if (minKey == null || maxKey == null)
             return CloseableIterator.emptyIterator();
 
         assert orderer.isANN() : "Only ANN is supported for vector search, received " + orderer;
@@ -308,7 +324,7 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
         var keysInGraph = new HashSet<PrimaryKey>();
         var relevantOrdinals = new IntHashSet();
 
-        var keysInRange = PrimaryKeyListUtil.getKeysInRange(keys, minimumKey, maximumKey);
+        var keysInRange = PrimaryKeyListUtil.getKeysInRange(keys, minKey, maxKey);
         boolean isStatic = indexContext.getDefinition().isStatic();
 
         keysInRange.forEach(k ->
@@ -561,7 +577,7 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
 
         ReorderingKeyRangeIterator(SortingIterator<PrimaryKey> keyQueue, int expectedSize)
         {
-            super(minimumKey, maximumKey, expectedSize);
+            super(minimumKey.get(), maximumKey.get(), expectedSize);
             this.keyQueue = keyQueue;
         }
 
