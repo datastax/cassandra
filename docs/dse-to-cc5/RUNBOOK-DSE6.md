@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.31)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.32)
 
-> **Version 2.31, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
+> **Version 2.32, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
 > to check it, and when to stop.
 >
 > **Upgrading from DSE 5.1?** This runbook covers the upgrade from DSE 6.8 and 6.9 only. The upgrade from DSE 5.1.51
@@ -484,10 +484,10 @@ aggregate the reports of every node of every data center together, and compare e
 <a id="s1-item1"></a>**1. Security checks** ("Security first"): run `UNRESTRICT` for every
 restriction, `UNRESTRICT ROWS ON <ks>.<table>` on every table restricted to rows and `REVOKE` the row-level grants
 before the first node; then set `authorization_options.allow_row_level_security: false` in `dse.yaml`. With
-`authentication_options.scheme_permissions: true`, give the roles that must log in `EXECUTE` on their scheme, make the
-others unable to log in (`ALTER ROLE … WITH LOGIN = false`), then set it to `false` in `dse.yaml`; and, once step 0b of
-the order of work allows it, set `system_keyspaces_filtering: false` in `cassandra.yaml`. No access-control statement on
-any node during the upgrade.
+`authentication_options.scheme_permissions: true` and authentication enabled, give the roles that must log in
+`EXECUTE` on their scheme, make the others unable to log in (`ALTER ROLE … WITH LOGIN = false`), then set it to
+`false` in `dse.yaml`; and, once step 0b of the order of work allows it, set `system_keyspaces_filtering: false` in
+`cassandra.yaml`. No access-control statement on any node during the upgrade.
 
 <a id="s1-item1b"></a>**1b. Only DSE core: no Search (Solr), Graph, Analytics (Spark, Hive), DSEFS/CFS or Advanced
 Replication.** On DSE: drop every search index (`DROP SEARCH INDEX ON <ks>.<table>`) and delete the `solr.data`

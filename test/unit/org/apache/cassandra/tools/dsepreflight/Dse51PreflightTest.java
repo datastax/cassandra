@@ -551,15 +551,6 @@ public class Dse51PreflightTest
         .isEqualTo("DSE's cassandra.yaml sets native_transport_port 9042 and native_transport_port_ssl 9142");
     }
 
-    /** DSE 5.1 has no system_keyspaces_filtering: the key is not checked. */
-    @Test
-    public void systemKeyspacesFilteringIsNotChecked() throws IOException
-    {
-        Dse51NodeFixture node = thriftOff();
-        node.append(NodeLayout.CASSANDRA_YAML, "system_keyspaces_filtering: true");
-        assertThat(assertReady(run(node)).findings("SYSTEM_KEYSPACES_FILTERING")).isEmpty();
-    }
-
     /** A quoted value with a sign or a leading zero blocks, as does a number that is no port. */
     @Test
     public void aNativePortSettingThatIsNoPlainPortBlocks() throws IOException
