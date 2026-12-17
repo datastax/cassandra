@@ -258,7 +258,7 @@ public class PaxosRepair extends AbstractPaxosRepair
                 return PaxosCommit.commit(latestCommitted, participants, paxosConsistency, commitConsistency(), true,
                                           new CommittingRepair());
             }
-            else if (isAcceptedButNotCommitted && !isPromisedButNotAccepted && !reproposalMayBeRejected)
+            else if (isAcceptedButNotCommitted && !isPromisedButNotAccepted && !reproposalMayBeRejected && !latestAccepted.update.isEmpty())
             {
                 if (logger.isTraceEnabled())
                     logger.trace("PaxosRepair of {} completing {}", partitionKey(), latestAccepted);
@@ -276,6 +276,8 @@ public class PaxosRepair extends AbstractPaxosRepair
             }
             else if (isAcceptedButNotCommitted || isPromisedButNotAccepted || latestWitnessed.compareTo(latestPreviouslyWitnessed) < 0)
             {
+                // An empty accepted update may stand for a proposal accepted before a truncation that a replica yet to
+                // truncate still holds at the same ballot (see PaxosState.Snapshot.removeExpired), so it gets a new ballot
                 Ballot ballot = staleBallotNewerThan(latest(latestWitnessed, latestPreviouslyWitnessed), paxosConsistency);
                 // We need to propose a no-op > latestPromised, to ensure we don't later discover
                 // that latestPromised had already been accepted (by a minority) and repair it
