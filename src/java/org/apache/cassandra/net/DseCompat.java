@@ -82,7 +82,7 @@ public final class DseCompat
 
     /** A {@code dse_version} of DSE 5.1 ({@link #isDse51DseVersion}). */
     private static final Pattern DSE51_DSE_VERSION = Pattern.compile("5\\.1\\.(0|[1-9]\\d?)");
-    /** The DSE version the DSE 5.1 mode gossips: that of the DSE 5.1 nodes, which keeps their version gates. */
+    /** The DSE version the DSE 5.1 mode gossips: a DSE 5.1 release, which keeps the version gates of DSE 5.1 nodes. */
     private static final String DSE51_GOSSIPED_DSE_VERSION = "5.1.51";
 
     /** The {@code compatstatus} key of the refused reads of Thrift clients that DSE 5.1 nodes forward. */
@@ -345,8 +345,8 @@ public final class DseCompat
                (version.hotfix < 0 ? "" : "." + version.hotfix);
     }
 
-    /** True for a {@code dse_version} of DSE 5.1, {@code 5.1.<patch>}, as DSE 5.1 gossips it ({@code 5.1.51}). */
-    static boolean isDse51DseVersion(@Nullable String dseVersion)
+    /** True for a {@code dse_version} of DSE 5.1, {@code 5.1.<patch>}, as DSE 5.1 gossips it (e.g. {@code 5.1.51}). */
+    public static boolean isDse51DseVersion(@Nullable String dseVersion)
     {
         return dseVersion != null && DSE51_DSE_VERSION.matcher(dseVersion).matches();
     }

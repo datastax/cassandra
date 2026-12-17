@@ -14,17 +14,17 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.32)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.33)
 
-> **Version 2.32, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
+> **Version 2.33, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
 > to check it, and when to stop.
 >
-> **Upgrading from DSE 5.1?** This runbook covers the upgrade from DSE 6.8 and 6.9 only. The upgrade from DSE 5.1.51
+> **Upgrading from DSE 5.1?** This runbook covers the upgrade from DSE 6.8 and 6.9 only. The upgrade from DSE 5.1
 > has its own procedure, [`RUNBOOK-DSE51.md`](RUNBOOK-DSE51.md), with other settings, checks and rollback steps.
 
 | | |
 |---|---|
-| From | DataStax Enterprise 6.8 or 6.9 at the latest patch release at the time of the upgrade (at least DSE 6.8.66 or DSE 6.9.26; section 1, "Required DSE release"), DSE core only (the Cassandra workload), one DSE release on every node |
+| From | DataStax Enterprise 6.8 from 6.8.63 or 6.9 from 6.9.19, any later patch release (section 1, "Required DSE release"), DSE core only (the Cassandra workload), one DSE line on every node (6.8 or 6.9) |
 | To | HCD 2.0 with the DSE 6 compatibility mode, `storage_compatibility_mode: DSE_6_8` (from DSE 6.8) or `DSE_6_9` (from DSE 6.9) |
 | Build required | The tarball of the HCD 2.0 release that contains the whole DSE 6 compatibility work, run on a Java version HCD 2.0 supports (section 1, "Build requirement"; section 3, "Staging, before 3a"). |
 | Scope | One or more data centers. Clusters without encrypted (TDE) tables and without a KMIP key provider. |
@@ -42,16 +42,16 @@ fallback. When every node runs HCD 2.0, a rolling restart sets `storage_compatib
 `UPGRADING`* (section 5): the point of no return, each node's first start in `UPGRADING` ending its way back to DSE. A
 later rolling restart sets `NONE`.
 
-1. **Prepare the cluster, on DSE** (section 1, "Security first", appendices B and C): the latest DSE 6.8 or 6.9 patch
-   release on every node; remove what HCD 2.0 does not support (DSE features outside DSE core, `RESTRICT`, row-level
-   access control, scheme permissions, `system_keyspaces_filtering`, materialized views, the `VECTOR` columns of DSE
-   6.9; a second native port removed in a client cutover agreed with the application teams (section 1, "One native
-   port")); pin the drivers, and every `cqlsh` that runs `COPY`, to native protocol V4; turn off the NodeSync flag of
-   every replicated table; note the storage mode of the DSE release (section 2); restart every DSE node once if these
-   changes touched `dse.yaml` or `cassandra.yaml` (step 2 of the order of work), with DSE's legacy TLS port turned on if
-   internode TLS runs on DSE 6.9; `system_auth` with replicas in every data center (three, or as many as the nodes,
-   recommended), with several data centers on `NetworkTopologyStrategy` with the other replicated system keyspaces too,
-   and repaired once changed (item 7).
+1. **Prepare the cluster, on DSE** (section 1, "Security first", appendices B and C): DSE 6.8 (from 6.8.63) on every
+   node, or DSE 6.9 (from 6.9.19) on every node; remove what HCD 2.0 does not support (DSE features outside DSE core,
+   `RESTRICT`, row-level access control, scheme permissions, `system_keyspaces_filtering`, materialized views, the
+   `VECTOR` columns of DSE 6.9; a second native port removed in a client cutover agreed with the application teams
+   (section 1, "One native port")); pin the drivers, and every `cqlsh` that runs `COPY`, to native protocol V4; turn off
+   the NodeSync flag of every replicated table; note the storage mode of the DSE release (section 2); restart every DSE
+   node once if these changes touched `dse.yaml` or `cassandra.yaml` (step 2 of the order of work), with DSE's legacy
+   TLS port turned on if internode TLS runs on DSE 6.9; `system_auth` with replicas in every data center (three, or as
+   many as the nodes, recommended), with several data centers on `NetworkTopologyStrategy` with the other replicated
+   system keyspaces too, and repaired once changed (item 7).
 2. **Run the preflight on every DSE node** until every node and the aggregate are `READY`; record the schema version;
    turn the NodeSync service off; run the full repair right before the first node (section 1, items 0, 3 and 6).
 3. **Upgrade the nodes one at a time** (section 3), one data center at a time, the seeds last in each: stage HCD 2.0
@@ -209,9 +209,10 @@ timed-out request may have run, so retry it only if it is idempotent ([CLIENTS.m
 * **No vector search.** ANN workloads and tables with `VECTOR` columns (DSE 6.9) are not supported by this upgrade:
   remove those columns or tables, or move that data by other means, before section 1 item 0 (appendix B). The preflight
   blocks on them (`VECTOR_COLUMN`).
-* **Only the latest DSE 6.8 or 6.9 patch release** (section 1, "Required DSE release"; `dse -v`). Older releases are out
-  of scope: before DSE 6.8.65 and 6.9.23 DSE has no persistent hint window and its hints for upgraded nodes grow for the
-  whole mixed phase. The preflight does not check the patch release.
+* **Any DSE 6.8 patch release from 6.8.63, or 6.9 from 6.9.19** (section 1, "Required DSE release"; `dse -v`). Earlier
+  releases can deadlock at shutdown while pulling the schema from a node of another release, as in the mixed phase: the
+  preflight blocks on them. Before DSE 6.8.65 and 6.9.23 DSE has no persistent hint window: its hints for upgraded nodes
+  then grow for the whole mixed phase, so watch the free space of the hints directories of the DSE nodes.
 * **No encrypted (TDE) tables, no KMIP key provider: out of scope of this version.** Only clusters without encrypted
   tables, with `transparent_data_encryption_options` disabled and with `system_info_encryption` disabled in `dse.yaml`
   (with it DSE also encrypts the tables `system.batches`, `system.paxos`, `system_backups.backup_configurations` and
@@ -268,25 +269,28 @@ timed-out request may have run, so retry it only if it is idempotent ([CLIENTS.m
 
 ## <a id="s1"></a>1. Before the first node
 
-<a id="s1-release"></a>**Required DSE release.** Every node runs the latest DSE 6.8 or 6.9 patch release at the time of
-the upgrade, at least **DSE 6.8.66 or DSE 6.9.26** (check DataStax's release notes for a newer one). If the cluster runs
-an older release, first upgrade DSE with DSE's own procedure and finish it (`dse -v` gives the same release on every
-node) before anything below. Leave `hint_window_persistent_enabled` unset or `true` in DSE's `cassandra.yaml` (if it is
-`false`, remove the line with the changes of step 2 of the order of work). Leave `hints_compression` unset in DSE's
-`cassandra.yaml`: HCD 2.0 cannot deliver a compressed DSE hints file and leaves it in place (appendix A.10). On every
-node, `grep -nE '^\s*hints_compression:' /etc/dse/cassandra/cassandra.yaml` must print nothing. If it prints a line,
-remove that key and the indented lines below it with the changes of step 2, and, as root, run `touch
-/root/hints-uncompressed-since` on that node between DSE's stop and its start of step 2: DSE then writes its hints
-uncompressed, but the files written before keep their compression. Before item 0, on each such node, with every node up,
-wait until `find <hints_dir> -name '*-v*.hints' ! -name '*-Statistics.hints' ! -newer /root/hints-uncompressed-since`
-prints nothing (DSE delivers those files), then `rm /root/hints-uncompressed-since`; if one stays, report it to the
-upgrade owner. Do not set the key again during the upgrade. DSE 6.8 and 6.9 also encrypt their hints files, through
-their compression, while `dse.yaml` sets `enabled: true` under `system_info_encryption`, a setting section 0 rules out:
-set `enabled: false` there with the same restart, on every node, with DSE's whole `system_key_directory` still in place,
-its `system/system_table_keytab` included (the restart replays the older commit log segments, encrypted too); then, once
-DSE runs with it off on every node, run `nodetool upgradesstables -a system batches paxos` and `nodetool upgradesstables
--a system_backups` on every node (section 0, appendix B), and wait for the older hints files the same way, with that
-directory still in place. The key of `system_info_encryption` is the file
+<a id="s1-release"></a>**Required DSE release.** Every node runs DSE 6.8 from 6.8.63, or every node runs DSE 6.9 from
+6.9.19, any later patch release (`dse -v` gives `6.8.<n>` or `6.9.<n>` on every node): the two lines need different
+storage compatibility modes, and earlier releases can deadlock at shutdown while pulling the schema from a node of
+another release, as in the mixed phase. If the cluster holds DSE 6.8 and DSE 6.9 nodes, or runs an earlier release,
+first upgrade DSE with DSE's own procedure and finish it before anything below. Updating to DSE 6.8.65 or 6.9.26 (the
+release of the cluster's line) or later before the upgrade is recommended (the preflight warns on an earlier one:
+`DSE_RELEASE`, `PEER_RELEASE_OLD`). Leave `hint_window_persistent_enabled` (from DSE 6.8.65 and 6.9.23) unset or `true`
+in DSE's `cassandra.yaml` (if it is `false`, remove the line with the changes of step 2 of the order of work). Leave
+`hints_compression` unset in DSE's `cassandra.yaml`: HCD 2.0 cannot deliver a compressed DSE hints file and leaves it in
+place (appendix A.10). On every node, `grep -nE '^\s*hints_compression:' /etc/dse/cassandra/cassandra.yaml` must print
+nothing. If it prints a line, remove that key and the indented lines below it with the changes of step 2, and, as root,
+run `touch /root/hints-uncompressed-since` on that node between DSE's stop and its start of step 2: DSE then writes its
+hints uncompressed, but the files written before keep their compression. Before item 0, on each such node, with every
+node up, wait until `find <hints_dir> -name '*-v*.hints' ! -name '*-Statistics.hints' ! -newer
+/root/hints-uncompressed-since` prints nothing (DSE delivers those files), then `rm /root/hints-uncompressed-since`; if
+one stays, report it to the upgrade owner. Do not set the key again during the upgrade. DSE 6.8 and 6.9 also encrypt
+their hints files, through their compression, while `dse.yaml` sets `enabled: true` under `system_info_encryption`, a
+setting section 0 rules out: set `enabled: false` there with the same restart, on every node, with DSE's whole
+`system_key_directory` still in place, its `system/system_table_keytab` included (the restart replays the older commit
+log segments, encrypted too); then, once DSE runs with it off on every node, run `nodetool upgradesstables -a system
+batches paxos` and `nodetool upgradesstables -a system_backups` on every node (section 0, appendix B), and wait for the
+older hints files the same way, with that directory still in place. The key of `system_info_encryption` is the file
 `<system_key_directory>/system/system_table_keytab` (its default name), not `system_key`. DSE, not finding that file,
 creates a new key, with no warning, and can no longer decrypt its system tables, commit log and hints files written
 before (for the hints, `Failed to dispatch hints file <file>: file is corrupted`, then `disk_failure_policy: stop`):
@@ -296,9 +300,9 @@ four tables encrypted (DSE not restarted since the setting was turned off, or `s
 while an sstable of `system.batches`, `system.paxos`, `system_backups.backup_configurations` or
 `system_backups.backup_stores` still names an encrypting compressor, or has a CompressionInfo.db that cannot be read,
 and with `HINTS_COMPRESSION` while `hints_compression` is set or a DSE hints file on the node is compressed or
-encrypted, as its header records (naming the files). No tool checks the patch release: check `dse -v` on every node. The
-preflight accepts every DSE 6.8 and 6.9 release with the note `DSE_RELEASE` (for example `DSE 6.8.65 is accepted`): that
-note is no check of this requirement, which stands.
+encrypted, as its header records (naming the files). The preflight accepts these releases with the note `DSE_RELEASE`
+(for example `DSE 6.8.65 is accepted`) and blocks on earlier ones; it blocks on peers of the other line or of an earlier
+release, and warns on peers of another patch release of the same line (`MIXED_RELEASES`).
 
 <a id="s1-build"></a>**Build requirement.** Use the HCD 2.0 release of the header's "Build required" (the required build
 below): every text, check, override and `nodetool compatstatus` line quoted here comes from it. A quick check of a
@@ -315,18 +319,18 @@ server_encryption_options:
     # the other keys of the block unchanged
     enable_legacy_ssl_storage_port: true
 ```
-The key exists from DSE 6.9.7 and is `false` by default; DSE 6.9.26 ships it set to `false` in that block: change that
-line, do not add a second one. It takes effect at the DSE restarts of step 2 of the order of work, before the first
-upgrade; if internode encryption is turned on after step 2, before the first upgrade, set it in that same rolling
-restart. After each restart, and again before each node (section 3a, P3), check on every DSE node that `grep -nE
+The key exists from DSE 6.9.7 and is `false` by default; DSE may ship it set to `false` in that block (6.9.26 does):
+change that line, do not add a second one. It takes effect at the DSE restarts of step 2 of the order of work, before
+the first upgrade; if internode encryption is turned on after step 2, before the first upgrade, set it in that same
+rolling restart. After each restart, and again before each node (section 3a, P3), check on every DSE node that `grep -nE
 '^\s*enable_legacy_ssl_storage_port:' /etc/dse/cassandra/cassandra.yaml` prints exactly one line ending in `true` (write
 `true`, not `yes` or `on`), that `ss -tln '( sport = :7000 or sport = :7001 )'` lists both ports (with the default
 `storage_port` and `ssl_storage_port`), and that `nodetool status` shows every node `UN`. The preflight blocks on DSE
 6.9.7 and later when the key is not set to a value DSE reads as true (`INTERNODE_TLS` `internode_encryption: <x> on DSE
 6.9.<n>, enable_legacy_ssl_storage_port <value>; DSE 6.9.7 and later need it true`: set it as above); it reads the file,
 not the running DSE, so keep the check by hand. Nothing else changes: HCD 2.0 keeps `legacy_ssl_storage_port_enabled:
-false`. Without the setting the upgrade works, but a rollback needs the extra steps T0 to T3 of section 4. DSE 6.8 and
-6.9.0 to 6.9.6 have no such key and refuse it at start: they need none.
+false`. Without the setting the upgrade works, but a rollback needs the extra steps T0 to T3 of section 4. DSE 6.8 has
+no such key and refuses it at start: it needs none; every DSE 6.9 release the upgrade accepts has it.
 
 <a id="s1-tls-fallback"></a>**Internode TLS: no plain-text retry towards DSE nodes** (required, DSE 6.8 and 6.9). An
 upgraded node never retries in plain text a connection that its `server_encryption_options` encrypt to a DSE node, or to
@@ -435,7 +439,8 @@ a blocking finding (with no `Result:` line printed, a Java the launcher refused:
 ready (warnings included), 2 not inspected (fix it and run the tool again). The tool reads the node's files only: the
 live state is checked by hand, on every node, with P1, P2, P4 and P6 of section 3a. Collect every node's report into one
 directory and run `dsepreflight --aggregate <directory>` with the same release of the tool: it exits 1 unless every
-report is ready, with one DSE release, one schema version, one cluster name, one `storage_port`, and a report for every
+report is ready, with one DSE line (different patch releases of the line are a warning), one schema version, one cluster
+name, one `storage_port`, and a report for every
 DSE node of every `nodes/peers`, one per node. The aggregate checks neither the age of the reports nor the tool release
 that wrote them; there is no time limit (collection may take days): use one release of the tool for every report and the
 aggregate, take the reports once the change freeze has begun (no schema, role or permission, topology or configuration
@@ -552,7 +557,7 @@ authentication is on):
      nsoff keyspaces.txt nodesync-before.txt > nodesync-off.cql; wc -l < nodesync-off.cql; cat nodesync-off.cql
      ```
      Each line reads `ALTER TABLE "<keyspace>"."<table>" WITH nodesync = {'enabled': 'false'};`; read the list (user
-     tables and DSE's; 25 of DSE's on a fresh DSE 6.9.26 cluster);
+     tables and DSE's; 25 of DSE's on a fresh DSE 6.9.26 cluster, for instance);
    - run it and check: the first `grep -c` must print `0`, `nodesync-off-output.txt` must hold nothing but `Warnings :`
      blocks (and, with `-p`, cqlsh's password warning, and the line `WARNING: cqlsh was built against <x>, but this
      server is <y>.  All features may not work!` when the `cqlsh` used is not DSE's own (HCD 2.0's, for example); a
@@ -699,9 +704,10 @@ upgraded: the way back of 3b may need it.
   node, the one written down at section 1 item 0 listing exactly the DSE nodes and another listing exactly the upgraded
   nodes; after the last node, one version listing every node (as F1 requires); no `UNREACHABLE` line (a node down, or
   that did not answer in time): stop on one.
-- <a id="s3a-p3"></a>P3. `dse -v` gives the same release on every DSE node of every data center, the required one
-  ([section 1](#s1-release)). With internode TLS on DSE 6.9: on every DSE node, the check by hand of section 1,
-  "Internode TLS on DSE 6.9" (in the mixed phase the only check of the key on the DSE nodes other than the next one).
+- <a id="s3a-p3"></a>P3. `dse -v` gives a release of the same line (6.8 from 6.8.63, or 6.9 from 6.9.19) on every DSE
+  node of every data center ([section 1](#s1-release)). With internode TLS on DSE 6.9: on every DSE node, the check by
+  hand of section 1, "Internode TLS on DSE 6.9" (in the mixed phase the only check of the key on the DSE nodes other
+  than the next one).
 - <a id="s3a-p4"></a>P4. `nodetool nodesyncservice status` says `The NodeSync service is not running`, and DSE's
   `cassandra.yaml` has `enabled: false` under `nodesync:`.
 - <a id="s3a-p5"></a>P5.
@@ -1044,10 +1050,10 @@ seeds of data centers that come earlier in the order to the upgrade owner before
 and count them in `nodetool compatstatus` (`schema pull (answered with no schema)`): a few per DSE node at each node
 start; upgrade large clusters without long pauses. DSE keeps the hints it holds for an upgraded node until that DSE node
 is itself upgraded or the upgraded node is rolled back (a node rolled back keeps, the same way, the hints it holds for
-nodes still on HCD 2.0: section 4), and, with the required releases and DSE's defaults, stops writing hints for it about
-three hours (`max_hint_window_in_ms`) after the oldest it holds, usually from that node's stop for its upgrade; past
-that, a write through a DSE coordinator that times out on that node reaches it only with read repair or F3 (reads at
-`QUORUM` are not affected; at `ONE` or `LOCAL_ONE` served by that node they can miss it). On every DSE node of every
+nodes still on HCD 2.0: section 4), and, from DSE 6.8.65 and 6.9.23 with DSE's defaults, stops writing hints for it
+about three hours (`max_hint_window_in_ms`) after the oldest it holds, usually from that node's stop for its upgrade;
+past that, a write through a DSE coordinator that times out on that node reaches it only with read repair or F3 (reads
+at `QUORUM` are not affected; at `ONE` or `LOCAL_ONE` served by that node they can miss it). On every DSE node of every
 data center, at each gate of step 7 and at the end of a rollback, check the hints directory and its free space, with the
 host id of each upgraded node from `nodetool status`:
 ```
@@ -1121,13 +1127,14 @@ under contention: section 0.
 ## <a id="s4"></a>4. Rolling a node back to DSE
 
 <a id="s4-time"></a>**Time limit.** The node is down from its drain (step 4) until DSE starts: keep that under the hint
-window of the other nodes (3 h by default). If the node ran HCD 2.0 for more than about three hours, the DSE nodes
-already stopped hinting it, and those writes wait for a repair, which is refused during the mixed phase: F3, or, with
-the upgrade abandoned and every node on DSE, the repair on DSE of section 0. After the last rollback (no node left on
-HCD 2.0), repair on DSE as soon as P1 holds on every node after DSE starts (only after the restart of every DSE node at
-the end of this section): `nodetool repair -full -pr` and `nodetool repair -full -pr system_distributed` on every node
-in turn (with several data centers, one data center after the other), with the NodeSync flags still off. Every command
-must exit 0; a failed one is run again, whole, on its node, with P1 on every node.
+window of the other nodes (3 h by default). From DSE 6.8.65 and 6.9.23, if the node ran HCD 2.0 for more than about
+three hours, the DSE nodes already stopped hinting it, and those writes wait for a repair, which is refused during the
+mixed phase: F3, or, with the upgrade abandoned and every node on DSE, the repair on DSE of section 0. After the last
+rollback (no node left on HCD 2.0), repair on DSE as soon as P1 holds on every node after DSE starts (only after the
+restart of every DSE node at the end of this section): `nodetool repair -full -pr` and `nodetool repair -full -pr
+system_distributed` on every node in turn (with several data centers, one data center after the other), with the
+NodeSync flags still off. Every command must exit 0; a failed one is run again, whole, on its node, with P1 on every
+node.
 
 <a id="s4-ways"></a>**Two ways back.** The *rollback in place* is the way back: DSE starts on the files HCD 2.0 left in
 the DSE 6 mode, and nothing is restored. DSE reads the sstables, the system tables (`system.paxos` and `system.batches`
@@ -2290,20 +2297,20 @@ code, and appendix B lists the blocking codes. `EC2_NAMING` (a warning): `ec2_na
 `server_encryption_options` HCD 2.0 accepts and `ssl_storage_port`, keeping `legacy_ssl_storage_port_enabled: false`
 (section 3b step 3); on DSE 6.9.7 and later it blocks when DSE's `enable_legacy_ssl_storage_port` is not set to a value
 DSE reads as true (`…; DSE 6.9.7 and later need it true`: section 1, "Internode TLS on DSE 6.9"); otherwise a warning
-(on DSE 6.8 or 6.9.0 to 6.9.6, remove the key from DSE's file if it is there). `HINTS_COMPRESSION` (blocking:
-`hints_compression` set, or compressed or encrypted DSE hints files left; section 1, "Required DSE release");
-`HINTS_UNREADABLE` (a warning: a DSE hints file whose header cannot be read): run the tool again.
+(on DSE 6.8, remove the key from DSE's file if it is there). `HINTS_COMPRESSION` (blocking: `hints_compression` set, or
+compressed or encrypted DSE hints files left; section 1, "Required DSE release"); `HINTS_UNREADABLE` (a warning: a DSE
+hints file whose header cannot be read): run the tool again.
 
 Aggregate mode (`--aggregate <directory>`): exit 0 ready, 1 not ready, 2 usage error. It blocks unless every report is
-ready (`NODE_BLOCKED`), with one DSE release (`MIXED_RELEASES`), one schema version (`SCHEMA_DISAGREEMENT`), one cluster
-(`CLUSTER_NAMES`), a report for every DSE node of every `nodes/peers` (`MISSING_REPORT`), one report per node
-(`DUPLICATE_REPORT`), readable node reports (`UNREADABLE_REPORT`, `<file> (not a node report of format 2)` among others:
-remove that file, or run the tool again on that node), at least one report (`NO_REPORT`), and one `storage_port`
-(`MIXED_STORAGE_PORTS`, `the DSE nodes differ in their storage_port: …`): make the `cassandra.yaml` of every DSE node
-set the `storage_port` DSE runs with, the same on every node, check DSE's JVM options as below, run the tool again on
-those nodes, and carry that `storage_port` into HCD 2.0 unchanged. `UPGRADED_PEERS` notes the nodes already on HCD 2.0.
-It warns `INTERNODE_TLS` when the DSE nodes differ in `internode_encryption` or, with encryption, in `ssl_storage_port`:
-make them equal on DSE.
+ready (`NODE_BLOCKED`), with one DSE line (`MIXED_RELEASES`, a warning for different patch releases of the line), one
+schema version (`SCHEMA_DISAGREEMENT`), one cluster (`CLUSTER_NAMES`), a report for every DSE node of every
+`nodes/peers` (`MISSING_REPORT`), one report per node (`DUPLICATE_REPORT`), readable node reports (`UNREADABLE_REPORT`,
+`<file> (not a node report of format 2)` among others: remove that file, or run the tool again on that node), at least
+one report (`NO_REPORT`), and one `storage_port` (`MIXED_STORAGE_PORTS`, `the DSE nodes differ in their storage_port:
+…`): make the `cassandra.yaml` of every DSE node set the `storage_port` DSE runs with, the same on every node, check
+DSE's JVM options as below, run the tool again on those nodes, and carry that `storage_port` into HCD 2.0 unchanged.
+`UPGRADED_PEERS` notes the nodes already on HCD 2.0. It warns `INTERNODE_TLS` when the DSE nodes differ in
+`internode_encryption` or, with encryption, in `ssl_storage_port`: make them equal on DSE.
 
 The tool reads `cassandra.yaml` only. So, before the first upgrade, on every DSE node while DSE runs, check by hand: (1)
 DSE's command line: as root, take the pid of DSE's Java process (`ss -Htlnp` lists each listening port with its
@@ -2356,7 +2363,7 @@ Everything below is done on DSE, before section 1 item 0. "Blocks" means the pre
 | Internode TLS on DSE 6.9.7+ without DSE's legacy TLS port | `enable_legacy_ssl_storage_port: true` on every DSE node, at the restarts of step 2 or a rolling restart of its own (section 1, "Internode TLS on DSE 6.9"); in the mixed phase, report to the upgrade owner first (section 3b step 3); check DSE's JVM options by hand (appendix A.11) | blocks [`INTERNODE_TLS`] |
 | `hints_compression` in DSE's `cassandra.yaml`, or DSE hints files written compressed or encrypted | remove the key with the restarts of step 2; with every node up, wait until DSE has delivered the files written before (section 1, "Required DSE release"); for encrypted files, `enabled: false` under `system_info_encryption` in `dse.yaml` with the same restart, then, once DSE runs with it off on every node, `nodetool upgradesstables -a system batches paxos` and `nodetool upgradesstables -a system_backups` on every node (the row above), and the same wait with the whole `system_key_directory` still in place | blocks [`HINTS_COMPRESSION`] |
 | A second native port (`native_transport_port_ssl` set to another port) | the client cutover to the main port in the restarts of step 2 (section 1, "One native port") | not checked: the `grep` of section 1, "One native port" |
-| A DSE release other than 6.8/6.9, or several releases | one DSE 6.8 or 6.9 release on every node (6.9 preferred) | blocks [`DSE_RELEASE`, `MIXED_RELEASES`] |
+| A DSE release other than 6.8/6.9, DSE 6.8 before 6.8.63 or 6.9 before 6.9.19, or both 6.8 and 6.9 | DSE 6.8 from 6.8.63 on every node, or DSE 6.9 from 6.9.19 on every node (6.9 preferred; DSE requires 6.9.23 or later to move from 6.8.64 or later) | blocks [`DSE_RELEASE`, `MIXED_RELEASES`] |
 | DSE nodes that differ in `storage_port` (none set counts as 7000) | the same `storage_port` in every DSE node's `cassandra.yaml`, the one DSE runs with; DSE's JVM options checked by hand (appendix A.11) | blocks [`MIXED_STORAGE_PORTS`] |
 | Proxy login or proxy execution used by applications | make the applications log in as the role they need | warns [`PROXY_GRANT`] |
 | `authentication_options.transitional_mode` | every client logs in with valid credentials; `transitional_mode: disabled` | warns [`TRANSITIONAL_MODE`] |

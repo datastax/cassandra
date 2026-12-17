@@ -24,7 +24,7 @@ output wins. Words used: the *mixed phase* runs from the first node upgraded unt
 `storage_compatibility_mode: UPGRADING`; an *upgraded node* runs HCD 2.0 in a DSE compatibility mode
 (`storage_compatibility_mode: DSE_6_8`, `DSE_6_9` or `DSE_5_1`); `bti` is the trie-based sstable format; `bb` the
 version of `bti` DSE 6.8 and 6.9 write; `me` is the version of the big sstable format DSE 5.1 reads and writes. P0 to P9
-are the checks of runbook section 3a. Parts 1 to 6 below describe the tool on a DSE 6.8 or 6.9 node; on a DSE 5.1.51
+are the checks of runbook section 3a. Parts 1 to 6 below describe the tool on a DSE 6.8 or 6.9 node; on a DSE 5.1
 node it takes another inspection and has one more mode, the rollback check, both in "7. DSE 5.1 nodes", whose procedure
 is [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md).
 
@@ -139,16 +139,15 @@ release the upgrade does not take) and `inputs` (the files and directories read,
 the free space, the commit log segments by version). The aggregate report (`kind` `aggregate`) and the Paxos rollback
 report (`kind` `paxos_rollback`, `format_version` 2) are described in "4. Aggregate mode" and "5. Paxos rollback mode".
 
-**The screen report** of a node prints a header (node, `DSE release: DSE 6.9.26 (release 4.0.0.6926, installation
-6.9.26)` or `unknown`, and `Peers in nodes/peers: <n>` (with ` (some already upgraded)` in the mixed phase), `none (no
-nodes/peers file, see NO_PEERS_FILE)` or `not used (see UNREADABLE_INPUT)`), the result with its counts (`Result: READY
-(0 blocking, 2 warnings, 5 notes)`), the findings by severity (`[<code>] <message>`), and last
-`storage_compatibility_mode to set: DSE_6_9` (`DSE_6_8` on DSE 6.8, `none (release not supported)` otherwise). That
-value turns the DSE 6 compatibility mode on and selects the SAI on-disk version HCD 2.0 writes (runbook section 2),
-unless a selector class is set with `-Dcassandra.sai.version.selector.class`, which takes precedence over the mode
-(runbook section 2 says to leave it unset); nothing checks the mode against the DSE release later, so set the value the
-report gives. The settings to carry into HCD 2.0's configuration are in the runbook (section 3b step 3), not in the
-report.
+**The screen report** of a node prints a header (node, `DSE release: DSE <v> (release <r>, installation <v>)` or
+`unknown`, and `Peers in nodes/peers: <n>` (with ` (some already upgraded)` in the mixed phase), `none (no nodes/peers
+file, see NO_PEERS_FILE)` or `not used (see UNREADABLE_INPUT)`), the result with its counts (`Result: READY (0 blocking,
+2 warnings, 5 notes)`), the findings by severity (`[<code>] <message>`), and last `storage_compatibility_mode to set:
+DSE_6_9` (`DSE_6_8` on DSE 6.8, `none (release not supported)` otherwise). That value turns the DSE 6 compatibility mode
+on and selects the SAI on-disk version HCD 2.0 writes (runbook section 2), unless a selector class is set with
+`-Dcassandra.sai.version.selector.class`, which takes precedence over the mode (runbook section 2 says to leave it
+unset); nothing checks the mode against the DSE release later, so set the value the report gives. The settings to carry
+into HCD 2.0's configuration are in the runbook (section 3b step 3), not in the report.
 
 ## 3. Node mode: every finding
 
@@ -164,22 +163,34 @@ blocking finding of that kind, upgrade no further node and report to the upgrade
 ### Release and build
 
 - **`DSE_RELEASE`**, blocking: `nodes/local records the release <r>, not a DSE 6 release`, `DSE 6.7.8 (release
-  4.0.0.678) is not DSE 6.8 or 6.9`. Info on DSE 6.8 and 6.9: `DSE 6.9.26 is accepted`; the tool does not check the
-  patch release. Run the tool on DSE 6.8 or 6.9 nodes only; upgrade every node to the latest DSE 6.9 (or 6.8) patch
-  release first, with DataStax's procedure (section 1, "Required DSE release").
+  4.0.0.678) is not DSE 6.8 or 6.9`, `DSE <v> is before <first>, the first release of its line the upgrade accepts:
+  earlier releases can deadlock at shutdown while pulling the schema from another release` (DSE 6.8 before 6.8.63, 6.9
+  before 6.9.19). Info on DSE 6.8 and 6.9: `DSE <v> is accepted` (`DSE 6.9.26 is accepted`, for instance), for any later
+  patch release. Warning, with that info: `DSE <v> is older than <recommended>: updating to it or a later release of its
+  line is recommended before the upgrade` (DSE 6.8 before 6.8.65, 6.9 before 6.9.26): update DSE before the upgrade,
+  with DataStax's procedure, unless the upgrade owner accepts the release. Run the tool on DSE 6.8 or 6.9 nodes only; a
+  node of another release, or of an earlier one, is upgraded to DSE 6.9 (or 6.8) first, with DataStax's procedure
+  (section 1, "Required DSE release").
 - **`INSTALLED_RELEASE_MISMATCH`**, blocking: `the DSE installation <home> is <v> but nodes/local records DSE <v'>`.
   Restart DSE so that it runs the installed release, or reinstall the release it runs (P3).
 - **`INSTALLED_RELEASE_UNKNOWN`**, warning: `no ds_version.txt in <home>`, `no DSE installation found (...)`,
-  `cannot read ds_version.txt: <error>`. Pass `--dse-home`, or check with `dse -v` that every node runs the same
-  release.
-- **`MIXED_RELEASES`**, blocking: `this node runs <r>, peers (nodes/peers) <list>`. Bring every DSE node to the same
-  release, 6.9 preferred (P3).
+  `cannot read ds_version.txt: <error>`. Pass `--dse-home`, or check with `dse -v` that every node runs a release of
+  the same line.
+- **`MIXED_RELEASES`**, blocking: `this node runs <r>, peers (nodes/peers) of another DSE line: <list>` (DSE 6.8 beside
+  DSE 6.9, or a DSE 6 release of neither). Bring every DSE node to the same line, 6.9 preferred (P3). Warning: `this
+  node runs <r>, peers (nodes/peers) of other patch releases of the same DSE line: <list>`. The patch releases of one
+  line share the storage compatibility mode: the upgrade goes on. Blocking also: `peers (nodes/peers) of a release
+  before the first of its line the upgrade accepts (6.8.63, 6.9.19), earlier releases can deadlock at shutdown while
+  pulling the schema from another release: <list>`; upgrade those nodes within their line first.
 - **`PEER_RELEASE`**, blocking: `peers recorded with a release that is neither DSE 6 nor HCD 2.0: <list>`. Upgrade
-  those nodes to the cluster's DSE release; a stale entry (a node that left) is removed with `nodetool removenode` on
+  those nodes to the cluster's DSE line; a stale entry (a node that left) is removed with `nodetool removenode` on
   DSE.
 - **`PEER_RELEASE_UNKNOWN`**, warning: `peers whose release nodes/peers does not record or that is not a version:
   <addr>[ (release "<value>")]`. Check their release with `nodetool version` on them (its line `DSE version:
   <release>`; on DSE 5.1, which prints only `ReleaseVersion:`, with `dse -v`), or with their own reports.
+- **`PEER_RELEASE_OLD`**, warning: `peers (nodes/peers) older than the release of their line recommended before the
+  upgrade (6.8.65, 6.9.26): <list>` (`system.peers` and `5.1.51` on DSE 5.1). Each of those nodes warns with
+  `DSE_RELEASE` too; the remedy is the same.
 - **`UPGRADED_PEERS`**, info: `peers already running HCD 2.0 (the cluster is in the mixed phase): <list>`. Expected
   at P0 in the mixed phase; nothing to do.
 - **`MIXED_PHASE_MARKER`**, info: `the upgrade marker <path> exists[ (empty)]`. HCD 2.0 wrote it at its first start in
@@ -420,7 +431,7 @@ On DSE 6.9.7 and later, set `enable_legacy_ssl_storage_port: true` under `server
 and restart each node whose file did not set it, one at a time, as "Stopping a node" says, with P1 between nodes; check
 with `ss -tln` that DSE listens on `ssl_storage_port`. Before the first upgrade, do it at the restarts of step 2 of the
 order of work, or in a rolling restart of its own; once the upgrade has started (`UPGRADED_PEERS`), report to the
-upgrade owner first (section 3b step 3). DSE 6.9.0 to 6.9.6 get the key after their upgrade to the required release.
+upgrade owner first (section 3b step 3). DSE 6.9.0 to 6.9.6 have no such key and need none.
 Why: without it, a node rolled back to DSE listens with TLS on `storage_port` only, while the other DSE nodes dial its
 `ssl_storage_port` and can see it `DN`. The tool reads DSE's file, not what the running DSE uses, and only on the node
 it inspects: keep the runbook's check by hand (section 1, "Internode TLS on DSE 6.9: DSE's legacy TLS port"; P3). The
@@ -544,11 +555,11 @@ settings is checked by the aggregate (section 4).
   file back in place of the file. After that start of DSE, wait until `nodetool status` shows its peers before the next
   run. `cassandra-rackdc.properties`: warning `..., which the snitch <X> reads` (fix it as for a blocking input); info
   `..., which the snitch <X> does not read` or `..., the snitch DSE runs with is not known` (nothing to do).
-- **`NO_PEERS_FILE`**, info: `no nodes/peers in <dir>: this node is counted as a single node` (DSE 6.9.26 writes none
-  on a node that never had a peer; a missing file with a `peers.txn` left is read the same way, one with a `peers.old`
-  left is `UNREADABLE_INPUT`). If `nodetool status` lists other nodes, the file is lost: apply no remedy that changes
-  the replication, restart DSE on this node and wait until `nodetool status` shows its peers (DSE writes the file
-  anew), run the tool again, and if it is still missing report to the upgrade owner.
+- **`NO_PEERS_FILE`**, info: `no nodes/peers in <dir>: this node is counted as a single node` (DSE 6.9.26, for one,
+  writes none on a node that never had a peer; a missing file with a `peers.txn` left is read the same way, one with a
+  `peers.old` left is `UNREADABLE_INPUT`). If `nodetool status` lists other nodes, the file is lost: apply no remedy
+  that changes the replication, restart DSE on this node and wait until `nodetool status` shows its peers (DSE writes
+  the file anew), run the tool again, and if it is still missing report to the upgrade owner.
 - **`NOT_A_DSE_NODE`**, blocking: `no nodes/local in <dir>`. Point the tool at DSE's metadata directory
   (`--metadata-dir`), then run the tool again.
 - **`INSPECTION_ERROR`**, blocking: `the inspection of <part> failed: <error>`; the other parts still ran. Report the
@@ -565,9 +576,10 @@ followed), in the order of their names, and checks the facts that span nodes. It
 no running node. Its result is `READY` (exit 0) when it has no blocking finding, else `BLOCKED` (exit 1).
 
 `READY` needs all of these: every file is a node report of this tool and of format 2; every node report is `READY`;
-every node runs the same DSE release, with one schema version and one cluster name; no node is reported twice; every
-DSE peer a report lists has a report of its own (a peer already on HCD 2.0 needs none); every DSE node has the same
-`storage_port`. It checks neither the age of the reports nor the release of the tool that wrote them.
+every node runs a release of the same DSE line (different patch releases warn), with one schema version and one cluster
+name; no node is reported twice; every DSE peer a report lists has a report of its own (a peer already on HCD 2.0 needs
+none); every DSE node has the same `storage_port`. It checks neither the age of the reports nor the release of the tool
+that wrote them.
 
 **Collecting the reports of a large cluster.** There is no time limit: on a cluster of hundreds of nodes the collection
 can take days. What matters instead:
@@ -592,8 +604,10 @@ can take days. What matters instead:
   the nodes listing it to refresh their `nodes/peers`.
 - **`DUPLICATE_REPORT`**, blocking: `more than one report for the same node: <list>`. Keep the latest report of each
   node.
-- **`MIXED_RELEASES`**, blocking: `the nodes record different release_version: <v> on <nodes>; ...`. Bring every node
-  to the same release, 6.9 preferred (P3).
+- **`MIXED_RELEASES`**, blocking: `the nodes record release_version of different DSE lines: <v> on <nodes>; ...` (DSE
+  5.1, 6.8 and 6.9 are the lines; a release of none is a line of its own; `<v>` is `DSE <dse_version>` for a report
+  without release_version). Bring every node to the same line, 6.9 preferred (P3). Warning: `the nodes record different
+  patch releases of the same DSE line: <v> on <nodes>; ...`: the upgrade goes on.
 - **`SCHEMA_DISAGREEMENT`**, blocking: `the nodes record different schema versions: <v> on <nodes>; ...`. Wait for
   schema agreement (`nodetool describecluster` shows one version), then run the tool on every node again.
 - **`CLUSTER_NAMES`**, blocking: `the reports come from more than one cluster: ...`. Aggregate the reports of one
@@ -844,8 +858,7 @@ The tool sees DSE's files, not the running process, and only one node at a time.
 | No streams (`nodetool netstats`), the DSE hints delivered (the hints directory) | P6, 3b step 0 |
 | DSE's JVM options overriding `storage_port`/`ssl_storage_port`, and the port DSE listens on | Appendix A.11 |
 | Internode TLS on DSE 6.9.7+: that the running DSE uses `enable_legacy_ssl_storage_port` | Section 1; P3 |
-| That every node runs the required DSE patch release (the tool checks 6.8 or 6.9, one release) | Section 1; P3 |
-| `hint_window_persistent_enabled` unset or `true` in DSE's `cassandra.yaml` | Section 1 |
+| `hint_window_persistent_enabled` (from DSE 6.8.65 and 6.9.23) unset or `true` in DSE's `cassandra.yaml` | Section 1 |
 | The seed lists, with several data centers | Section 1, order of work step 4b; section 3b, "Seeds" |
 | The HCD 2.0 tarball, and a Java version HCD 2.0 supports where DSE's is not one, staged on each node | Section 3, "Staging, before 3a" |
 | The per-table NodeSync flag, and the short `gc_grace_seconds` | Section 1 item 6 |
@@ -863,7 +876,7 @@ The tool sees DSE's files, not the running process, and only one node at a time.
 
 ## 7. DSE 5.1 nodes
 
-The procedure of the upgrade from DSE 5.1.51 is [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md); in this section "runbook" means
+The procedure of the upgrade from DSE 5.1 is [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md); in this section "runbook" means
 that file. The tool runs as on a DSE 6 node (from the unpacked HCD 2.0 tarball, with a Java version HCD 2.0 supports, as
 root or as DSE's user; a Java its launcher refuses, the Java 8 of a DSE 5.1 node among them, ends the run with exit 1
 before any report, as section 1 says).
@@ -882,10 +895,10 @@ data, commit log and hints directories; and the metadata directory HCD 2.0 will 
 system_schema` and `nodetool flush system_auth`, one keyspace per command (`SSTABLES_ONLY` names the tables).
 
 **The report.** The header reads `DSE 5.1 preflight inspection for the upgrade to HCD 2.0`, the release line `DSE
-release: DSE 5.1.51 (release 3.11.3.5151, ...)`, the peers line `Peers in system.peers: <n>`, and the last line
-`storage_compatibility_mode to set: DSE_5_1`, or `none (release not supported)` for another release, which
-`DSE_RELEASE` blocks. The JSON is a node report as in section 2, with `source` `DSE 5.1`; its
-`storage_compatibility_mode` is `DSE_5_1` for DSE 5.1.51 only. The settings to carry are in the runbook (section 3b).
+release: DSE 5.1.<n> (release 3.11.3.<build>, ...)`, the peers line `Peers in system.peers: <n>`, and the last line
+`storage_compatibility_mode to set: DSE_5_1`, or `none (release not supported)` for another release, which `DSE_RELEASE`
+blocks. The JSON is a node report as in section 2, with `source` `DSE 5.1`; its `storage_compatibility_mode` is
+`DSE_5_1` for any DSE 5.1 release from 5.1.24. The settings to carry are in the runbook (section 3b).
 
 **In the mixed phase** (`UPGRADED_PEERS`), no schema change is made, as in section 3: upgrade no further node and
 report to the upgrade owner.
@@ -897,15 +910,21 @@ it says: the authentication classes (`AUTH_SCHEME`, `AUTH_CONFIG_CHANGE`, `SCHEM
 `UNSUPPORTED_AUTH_CLASS`), `UNLOADABLE_CLASS` of the partitioner, `CONFIG_ENCRYPTION`, `AUDIT_LOGGING`, `DSEFS`,
 `ADVANCED_REPLICATION`, `TIERED_STORAGE`, `LOW_DISK_SPACE`, `TXN_LOG_UNREADABLE`, `TXN_LOG_INVALID`,
 `SSTABLE_WITHOUT_TOC`, `HINTS_UNREADABLE`, `HINTS`, `COMMITLOG`, `INSTALLED_RELEASE_UNKNOWN`, `PEER_RELEASE_UNKNOWN`,
-`UPGRADED_PEERS`, the schema codes `UNLOADABLE_KEYSPACE`, `UNLOADABLE_TYPE`, `UNLOADABLE_TABLE`, `TDE_TABLE`,
-`LEGACY_AUTH_TABLES`, `JAVASCRIPT_UDF`, `UDF_LANGUAGE`, `TRIGGER`, `SEARCH_INDEX`, and the access-control and schema
-checks (`PROXY_GRANT`, `DSE_ONLY_PERMISSION`, `DSE_ONLY_RESOURCE`, `NO_ROLE_PERMISSIONS`, `AUTH_REPLICA`,
-`TABLE_EXTENSIONS`; `RESTRICT`, `DELEGATION` and `LONE_WRITE_GRANT` cannot fire: DSE 5.1 has no `RESTRICT`, no
-`AUTHORIZE FOR` and no `UPDATE` or `TRUNCATE` permission). `NODESYNC`, `SYSTEM_KEYSPACES_FILTERING`, `VECTOR_COLUMN`
-and the node's `INTERNODE_TLS` do not apply to DSE 5.1 and are not run.
+`PEER_RELEASE_OLD`, `UPGRADED_PEERS`, the schema codes `UNLOADABLE_KEYSPACE`, `UNLOADABLE_TYPE`,
+`UNLOADABLE_TABLE`, `TDE_TABLE`, `LEGACY_AUTH_TABLES`, `JAVASCRIPT_UDF`, `UDF_LANGUAGE`, `TRIGGER`, `SEARCH_INDEX`, and
+the access-control and schema checks (`PROXY_GRANT`, `DSE_ONLY_PERMISSION`, `DSE_ONLY_RESOURCE`, `NO_ROLE_PERMISSIONS`,
+`AUTH_REPLICA`, `TABLE_EXTENSIONS`; `RESTRICT`, `DELEGATION` and `LONE_WRITE_GRANT` cannot fire: DSE 5.1 has no
+`RESTRICT`, no `AUTHORIZE FOR` and no `UPDATE` or `TRUNCATE` permission). `NODESYNC`, `SYSTEM_KEYSPACES_FILTERING`,
+`VECTOR_COLUMN` and the node's `INTERNODE_TLS` do not apply to DSE 5.1 and are not run.
 
-- **`DSE_RELEASE`**, blocking: `system.local records <release>, not DSE 5.1.51`; info `DSE 5.1.51 is accepted`.
-  Upgrade every node to DSE 5.1.51 first, following DataStax's procedure (section 1, "Required DSE release").
+- **`DSE_RELEASE`**, blocking: `system.local records <release>, not DSE 5.1`, `DSE <v> is before 5.1.24, the first
+  release of its line the upgrade accepts: the nodetool scrub of earlier releases can reset the deletion time of
+  tombstones`; info `DSE <v> is accepted` (`DSE 5.1.51 is accepted`, for instance; `DSE 5.1 (release <r>) is accepted`
+  without `dse_version`), for any later DSE 5.1 patch release. Warning, with that info: `DSE <v> is older than
+  <recommended>: updating to it or a later release of its line is recommended before the upgrade` (before 5.1.51):
+  update DSE before the upgrade, with DataStax's procedure, unless the upgrade owner accepts the release. A node of
+  another line is out of scope, one of an earlier release is upgraded within DSE 5.1 first (section 1, "Required DSE
+  release").
 - **`INSTALLED_RELEASE_MISMATCH`**, blocking: `the DSE installation <home> is <v> but system.local records DSE <v'>`.
   Restart DSE so that the node runs the installed release (or reinstall the release it runs).
 - **`NOT_A_DSE_NODE`**, blocking: `no row of system.local in [<dirs>]`. Point the tool at the node's data directories
@@ -917,8 +936,13 @@ and the node's `INTERNODE_TLS` do not apply to DSE 5.1 and are not run.
   `jvm.options` DSE 5.1 starts with. The other inputs: as in section 3.
 - **`NO_PEERS`**, info: `system.peers records no peer: this node is counted as a single node`. None on a single-node
   cluster; otherwise `nodetool flush system` and check that the tool reads this node's data directories.
-- **`MIXED_RELEASES`**, **`PEER_RELEASE`**, blocking: another DSE 5.1 release on a peer; a peer neither DSE 5.1 nor
-  HCD 2.0. Upgrade those nodes to DSE 5.1.51; a stale entry (node gone) is removed on DSE with `nodetool removenode`.
+- **`MIXED_RELEASES`**, **`PEER_RELEASE`**, blocking: a peer neither DSE 5.1 nor HCD 2.0 (`MIXED_RELEASES` `this node
+  runs <r>, peers (system.peers) of another DSE line: <list>` when its `dse_version` says so). Such a node is out of
+  scope; a stale entry (node gone) is removed on DSE with `nodetool removenode`. `MIXED_RELEASES` blocking also: `peers
+  (system.peers) of a release before the first of its line the upgrade accepts (5.1.24), the nodetool scrub of earlier
+  releases can reset the deletion time of tombstones: <list>`; upgrade those nodes within DSE 5.1 first.
+  `MIXED_RELEASES` warning: `this node runs <r>, peers (system.peers) of other patch releases of the same DSE line:
+  <list>`, peers of another DSE 5.1 patch release; the upgrade goes on.
 - **`NON_CORE_WORKLOAD`**, blocking: `this node (system.local) records DSE workloads other than Cassandra: <w>` or `peer
   <addr> (system.peers) ...`. Restart each node as a plain Cassandra node (`dse cassandra` without `-s`, `-k`, `-c`,
   `-g`; package installs: `GRAPH_ENABLED`, `SOLR_ENABLED`, `SPARK_ENABLED` and `CFS_ENABLED` set to 0 in
@@ -953,9 +977,10 @@ and the node's `INTERNODE_TLS` do not apply to DSE 5.1 and are not run.
   `system_key_directory` still in place, run `nodetool upgradesstables -a system batches paxos` on this node, then the
   tool again, before the first node of the cluster is upgraded.
 - **`SSTABLE_FORMAT`**, blocking: `big sstables older than me` (also names before Cassandra 2.2): `nodetool
-  upgradesstables` on DSE 5.1 first (section 1 item 2). `big sstables newer than me`, `trie sstables, which DSE 5.1
-  does not write`, `sstables with a non-numeric id`, unknown names: files DSE 5.1 does not write (another software,
-  or HCD 2.0 outside the DSE 5.1 mode): find out what wrote them; move them out once their data is safe.
+  upgradesstables` on DSE 5.1 first (section 1 item 2); a release that does not write `me` is upgraded within DSE 5.1
+  first, with DataStax's procedure. `big sstables newer than me`, `trie sstables, which DSE 5.1 does not write`,
+  `sstables with a non-numeric id`, unknown names: files DSE 5.1 does not write (another software, or HCD 2.0 outside
+  the DSE 5.1 mode): find out what wrote them; move them out once their data is safe.
 - **`HINTS_COMPRESSION`**, blocking: `hints_compression` set, or DSE 5.1 hints files whose header records any parameter.
   Remove `hints_compression` from DSE's `cassandra.yaml` (and turn `system_info_encryption` off in `dse.yaml`: it is
   what makes DSE 5.1 write encrypted hints files), restart DSE, and wait until the existing hints files are delivered
@@ -986,7 +1011,7 @@ Schema inspection on DSE 5.1 (every change runs on DSE 5.1, before the first nod
   WHERE keyspace_name = '<keyspace>' AND table_name = '<table>'` (and the view's rows of `system_schema.columns` only
   if a `DROP MATERIALIZED VIEW` already ran on it), drain and restart it, check the schema agreement with `nodetool
   describecluster`, then drop the view unless one already ran; then run the tool again. A node already down: runbook
-  section 6. Never `UNRESTRICT ROWS` on a view: on DSE 5.1.51 it fails and leaves this row.
+  section 6. Never `UNRESTRICT ROWS` on a view: on DSE 5.1 it fails and leaves this row.
 - **`MATERIALIZED_VIEW`**, blocking: `DROP MATERIALIZED VIEW` for each (it also removes the view's `rows/` grants);
   beside a `VIEW_TABLE_ROW` row, repair that row first.
 - **`COMPACT_STORAGE`**, blocking: `ALTER TABLE ... DROP COMPACT STORAGE` for each, once every sstable of the table is
@@ -1017,8 +1042,8 @@ Schema inspection on DSE 5.1 (every change runs on DSE 5.1, before the first nod
 ### 7.2 Aggregate of DSE 5.1 reports
 
 The aggregate works as section 4 says, with `system.local` and `system.peers` in place of the nodes files: it takes
-DSE 5.1 reports, and a DSE 5.1 report beside a DSE 6 one is `MIXED_RELEASES` (aggregate one cluster at a time). Each
-node's own report blocks on what concerns that node.
+DSE 5.1 reports, and a DSE 5.1 report beside a DSE 6 one is a blocking `MIXED_RELEASES` (aggregate one cluster at a
+time). Each node's own report blocks on what concerns that node.
 
 ### 7.3 Paxos rollback of a node going back to DSE 5.1
 
@@ -1048,7 +1073,7 @@ Run on the node after the drain of HCD 2.0 in the DSE 5.1 mode (`nodetool drain`
 DSE 5.1 not started (runbook section 4; the tool does not check it): without `--in-place`, for the rollback from the
 snapshot, before the restore of `system` and `system_schema`; with `--in-place`, for the rollback in place, which
 restores nothing. It reads file names, the descriptors and entries of the hints files, the entries of the commit log
-segments (counted, never decoded), with `--in-place` the serialization headers of the sstables of DSE 5.1.51's tables of
+segments (counted, never decoded), with `--in-place` the serialization headers of the sstables of DSE 5.1's tables of
 `system` and `system_schema`, and `system.local`, `system.peers`, `system.batches` and, with `--in-place`,
 `system_schema.columns`, `system_schema.indexes` and `system.paxos` from scratch copies, and writes nothing to the node.
 Its directories come from DSE's `cassandra.yaml`: pass `--commitlog-dir`, `--hints-dir`, `--metadata-dir` and
@@ -1078,14 +1103,14 @@ it with `--in-place`. The findings below are those of both, but where one says i
   still in the `DSE_5_1` mode and before its drain, run `nodetool upgradesstables -a <keyspace> <table>` for each table
   named, then drain it and run the check again; if they come back, look for an incomplete copy or restore, or a damaged
   disk.
-- **`TRANSACTION_LOG`**, blocking: `transaction logs of an operation HCD 2.0 did not finish, which DSE 5.1.51 would
+- **`TRANSACTION_LOG`**, blocking: `transaction logs of an operation HCD 2.0 did not finish, which DSE 5.1 would
   replay: <list>`. Start HCD 2.0 again on this node, in the `DSE_5_1` mode, which completes or undoes the operation at
   its start, then drain it (`nodetool drain` exits 0 and logs `DRAINED`), stop it, and run the check again.
 - **`TXN_LOG_UNREADABLE`**, warning, **`TXN_LOG_INVALID`**, blocking: as in section 3; they come with `TRANSACTION_LOG`,
   whose remedy (start HCD 2.0 again, drain, check again) applies; for `TXN_LOG_INVALID` report to the upgrade owner
   first.
-- **`SAI_FILES`**, warning: `SAI component files, which DSE 5.1.51 ignores: <list>`. Remove them before DSE 5.1
-  starts if you choose to: DSE 5.1.51 removes them with their sstable; the rollback goes on either way.
+- **`SAI_FILES`**, warning: `SAI component files, which DSE 5.1 ignores: <list>`. Remove them before DSE 5.1
+  starts if you choose to: DSE 5.1 removes them with their sstable; the rollback goes on either way.
 - **`SNAPSHOT_MISSING`**, blocking, not with `--in-place`: `no pre-hcd-* snapshot under system or system_schema`, `the
   snapshot <tag> lacks <tables>`. Without `--snapshot`, the snapshot is the only `pre-hcd-*` one under any table of
   `system` or `system_schema`; with several, `SNAPSHOT_AMBIGUOUS` until `--snapshot` names one. Find the snapshot taken
@@ -1097,26 +1122,26 @@ it with `--in-place`. The findings below are those of both, but where one says i
   <tag>`, the snapshot taken on DSE 5.1 right before this upgrade (an incomplete leftover counts too).
 - **`SNAPSHOT`**, info, not with `--in-place`: `the restore of system and system_schema takes the snapshot <tag>`.
 - **`SSTABLE_HEADER`**, blocking, with `--in-place` only: `sstables of system and system_schema whose serialization
-  header DSE 5.1.51's definition of their table does not match: <keyspace>.<table> <file> (<what>)`, where `<what>` is
-  `column <c>, which DSE 5.1.51 does not have`, `column <c> of type <t>, where DSE 5.1.51 has <t'>`, `partition key
-  <types>, where DSE 5.1.51 has <types>`, `clustering <types>, where DSE 5.1.51 has <types>` (`none` for no column,
+  header DSE 5.1's definition of their table does not match: <keyspace>.<table> <file> (<what>)`, where `<what>` is
+  `column <c>, which DSE 5.1 does not have`, `column <c> of type <t>, where DSE 5.1 has <t'>`, `partition key
+  <types>, where DSE 5.1 has <types>`, `clustering <types>, where DSE 5.1 has <types>` (`none` for no column,
   `<type> DESC` for a column in descending order), `no definition of the table in system_schema` or `its serialization
   header cannot be read: <error>`; or `<keyspace>.<table> <directory> (its files cannot be listed: <error>)` for a table
   directory without a transaction log whose files cannot be listed. The definitions are the rows of the node's
-  `system_schema.columns` for DSE 5.1.51's tables of `system` and `system_schema`; an sstable needs that definition's
+  `system_schema.columns` for DSE 5.1's tables of `system` and `system_schema`; an sstable needs that definition's
   partition key and clustering and no column it lacks. A table created or altered in the mode with `allow_ddl` writes
-  `system_schema.tables` with a column DSE 5.1.51 does not have; the other schema changes made with `allow_ddl` (drops,
+  `system_schema.tables` with a column DSE 5.1 does not have; the other schema changes made with `allow_ddl` (drops,
   types, functions, aggregates, keyspaces) are not detected (take the rollback from the snapshot after any of them). The
-  tables DSE 5.1.51 does not have are not checked (`ROLLBACK_REMOVES` lists the files of HCD 2.0's own), nor the
+  tables DSE 5.1 does not have are not checked (`ROLLBACK_REMOVES` lists the files of HCD 2.0's own), nor the
   sstables of snapshots and backups. On this finding the node does not go back in place: take the rollback from the
   snapshot ([RUNBOOK-DSE51.md](RUNBOOK-DSE51.md) section 4), whose restore replaces those tables.
 - **`SCHEMA_DEFINITIONS`**, blocking, with `--in-place` only: `system_schema defines tables of system and system_schema
-  DSE 5.1.51 does not have, so its definitions of these keyspaces were written by this software: <list>`. The sstables
+  DSE 5.1 does not have, so its definitions of these keyspaces were written by this software: <list>`. The sstables
   are then not checked against them. Take the rollback from the snapshot.
 - **`SCHEMA_UNREADABLE`**, blocking, with `--in-place` only: `cannot read system_schema.columns of the data directories:
   <error>`, `cannot read system_schema.indexes of the data directories: <error>`. Run the tool as the user HCD 2.0 runs
   as (or root); if it stays, take the rollback from the snapshot.
-- **`SAI_INDEXES`**, blocking, with `--in-place` only: `SAI indexes in system_schema.indexes, whose class DSE 5.1.51
+- **`SAI_INDEXES`**, blocking, with `--in-place` only: `SAI indexes in system_schema.indexes, whose class DSE 5.1
   does not have: <keyspace>.<table>.<index>, …` (an index whose `class_name` is SAI's class or its alias `sai`, created
   on a node started with `allow_ddl`). Take the rollback from the snapshot, whose restore replaces `system_schema`.
 - **`NODE_DATA_MISSING`**, blocking, with `--in-place` only: `no row of system.local in <directories>, so they do not
@@ -1127,12 +1152,12 @@ it with `--in-place`. The findings below are those of both, but where one says i
 - **`LOCAL_UNREADABLE`**, blocking, with `--in-place` only: `cannot read system.local of the data directories: <error>`.
   As for `SCHEMA_UNREADABLE`.
 - **`RELEASE_VERSION`**, blocking, with `--in-place` only: `system.local records the release version <version>, which
-  DSE 5.1.51 cannot parse at its start` (a version with a build suffix, such as `-<commit>` after its fourth number).
-  DSE 5.1.51 parses that value as the version it upgrades from, and does not start on it. Take the rollback from the
+  DSE 5.1 cannot parse at its start` (a version with a build suffix, such as `-<commit>` after its fourth number).
+  DSE 5.1 parses that value as the version it upgrades from, and does not start on it. Take the rollback from the
   snapshot, whose restore replaces `system.local`.
 - **`PAXOS_WITHOUT_TTL`**, blocking, with `--in-place` only: `system.paxos holds cells written without a TTL, which DSE
-  5.1.51 never purges` (written while `paxos_state_purging` was not `legacy`; the read of `system.paxos` stops at the
-  first such row, and reads the whole table when there is none). DSE 5.1.51 purges `system.paxos` only by the TTL, so
+  5.1 never purges` (written while `paxos_state_purging` was not `legacy`; the read of `system.paxos` stops at the
+  first such row, and reads the whole table when there is none). DSE 5.1 purges `system.paxos` only by the TTL, so
   such a row would stay for good, an accepted proposal of a failed round with it. Take the rollback from the snapshot,
   whose restore replaces `system.paxos`.
 - **`PAXOS_UNREADABLE`**, blocking, with `--in-place` only: `cannot read system.paxos of the data directories:
@@ -1178,34 +1203,35 @@ it with `--in-place`. The findings below are those of both, but where one says i
 - **`HINTS_UNREADABLE`**, blocking: `cannot list the hints directory <dir>`. Run the tool as the user HCD 2.0 runs as
   (or root), or pass `--hints-dir`.
 - **`HINTS_DESCRIPTOR_UNREADABLE`**, blocking: `hints files whose descriptor is empty or cannot be read: <list>`. Move
-  them, with their companions, out of the hints directory before DSE 5.1 starts, and repair the tables they may hold
-  once the cluster runs one release.
-- **`HINTS_VERSION`**, blocking: `hints files of a version DSE 5.1.51 never delivers: <file> (version <v> by its
+  them, with their companions, out of the hints directory before DSE 5.1 starts, and later repair the tables they may
+  hold at F3, or on DSE 5.1 once no node runs HCD 2.0.
+- **`HINTS_VERSION`**, blocking: `hints files of a version DSE 5.1 never delivers: <file> (version <v> by its
   name)|(version N by its descriptor)`. Start HCD 2.0 again on this node and let it deliver them (the targets up, until
-  the files are gone from the hints directory), or remove them with their companions and repair the tables they hold
-  once the cluster runs one release; then drain the node and run the check again.
-- **`HINTS_DAMAGED`**, blocking: `hints files of version 1 DSE 5.1.51 would set aside as corrupt or never deliver:
-  <file> (<reason>)`. DSE 5.1.51 would apply its disk failure policy (`stop` in the `cassandra.yaml` it ships, which
+  the files are gone from the hints directory), then drain and stop it and run the check again; or, with the node
+  stopped, remove them with their companions and run the check again at once, and later repair the tables they held, at
+  F3, or on DSE 5.1 once no node runs HCD 2.0.
+- **`HINTS_DAMAGED`**, blocking: `hints files of version 1 DSE 5.1 would set aside as corrupt or never deliver:
+  <file> (<reason>)`. DSE 5.1 would apply its disk failure policy (`stop` in the `cassandra.yaml` it ships, which
   stops the node's transports): move them, with their companions, out of the hints directory before DSE 5.1 starts,
-  and repair the tables of their targets once the cluster runs one release.
+  and later repair the tables of their targets at F3, or on DSE 5.1 once no node runs HCD 2.0.
 - **`HINTS_UNVERIFIED`**, blocking: `hints files of version 1 this check cannot read to their end: <file> (<reason>)`
   (such as `its descriptor has an encryption parameter, which this check does not read`). Run the tool as the user
   HCD 2.0 runs as (or root), on a host where the compressor of the files loads and with a heap that holds their
   blocks, and run the check again; or move them out as for `HINTS_DAMAGED`.
-- **`HINTS_TRUNCATED`**, warning: `hints files of version 1 of which DSE 5.1.51 drops some hints: <file> (<reason>)`
+- **`HINTS_TRUNCATED`**, warning: `hints files of version 1 of which DSE 5.1 drops some hints: <file> (<reason>)`
   (a partial entry at the end, a hint whose checksum does not match, `the hints after an empty compressed block, at
-  byte N of the file`). DSE 5.1.51 drops those with a warning and delivers the others: the rollback goes on; repair
-  the tables of their targets once the cluster runs one release.
-- **`HINTS`**, info: `hints files of version 1, kept: <host> (<address>, release <r>): n file(s)`. DSE 5.1.51
+  byte N of the file`). DSE 5.1 drops those with a warning and delivers the others: the rollback goes on; repair
+  the tables of their targets at F3, or on DSE 5.1 once no node runs HCD 2.0.
+- **`HINTS`**, info: `hints files of version 1, kept: <host> (<address>, release <r>): n file(s)`. DSE 5.1
   delivers them.
-- **`HINTS_FOR_HCD`**, warning: `hints files for targets system.peers does not show running DSE 5.1, which DSE 5.1.51
-  does not deliver to: <list>`. DSE 5.1.51 delivers only to a peer that gossips its own schema version, which HCD 2.0
+- **`HINTS_FOR_HCD`**, warning: `hints files for targets system.peers does not show running DSE 5.1, which DSE 5.1
+  does not deliver to: <list>`. DSE 5.1 delivers only to a peer that gossips its own schema version, which HCD 2.0
   does not: before the drain, let HCD 2.0 deliver them (the target up, until the hints directory holds no file for it:
   `RUNBOOK-DSE51.md` section 4 step 2); otherwise the rollback goes on and they wait for the target's own rollback, or
-  remove them and repair the tables they hold once the cluster runs one release. DSE 5.1.51 drops at delivery, with no
-  log, a hint older than the smallest `gc_grace_seconds` of its tables: repair those tables if they wait longer.
+  remove them and repair the tables they hold at F3, or on DSE 5.1 once no node runs HCD 2.0. DSE 5.1 drops at delivery,
+  with no log, a hint older than the smallest `gc_grace_seconds` of its tables: repair those tables if they wait longer.
 - **`HINTS_FOR_UNKNOWN_TARGET`**, warning: `hints files for host ids in neither system.local nor system.peers, which
-  DSE 5.1.51 never delivers nor removes: <list>`. Find out which node each host id was (`nodetool status` on another
+  DSE 5.1 never delivers nor removes: <list>`. Find out which node each host id was (`nodetool status` on another
   node); remove the files of a node that left for good, and repair the tables they hold.
 - **`HINTS_TARGETS_UNKNOWN`**, warning: `cannot read system.local and system.peers of the data directories:
   <cause>`. Check by hand (`nodetool status` on another node) that each host id the files name is a node that runs
@@ -1226,7 +1252,7 @@ it with `--in-place`. The findings below are those of both, but where one says i
   2.0 and while this node may be upgraded again; DSE 5.1 does not read it.
 - **`ROLLBACK_REMOVES`**, info: `files the rollback removes before DSE 5.1 starts: <list>` (HCD 2.0's commit log
   segments, `CommitLog-7-*.log`, the saved caches and, with `--in-place`, the files of HCD 2.0's own tables of `system`
-  and `system_schema`, which DSE 5.1.51 does not have, `peers_v2` and `_paxos_repair_state` among them, not those of
+  and `system_schema`, which DSE 5.1 does not have, `peers_v2` and `_paxos_repair_state` among them, not those of
   their snapshots and backups). With `--in-place` it lists every path, as `inputs.to_remove` of the JSON report does;
   without, it lists the first 100 and counts the others, and `inputs.to_remove` lists them all. Remove them before DSE
   5.1 starts.

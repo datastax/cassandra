@@ -223,6 +223,95 @@ public class ClusterAggregateTest
         assertThat(duplicate.codes("BLOCKING")).containsExactly("DUPLICATE_REPORT");
     }
 
+    /** Patch releases of one DSE line warn; another line, or a release of no DSE line, blocks. */
+    @Test
+    public void patchReleasesOfOneLineWarn() throws IOException
+    {
+        Path reports = cluster(3);
+        rewrite(reports.resolve("node1.json"), report -> report.node.releaseVersion = "4.0.0.6864");
+        Aggregate aggregate = aggregate(reports);
+        assertThat(aggregate.exitCode).as(aggregate.out).isEqualTo(DsePreflight.EXIT_READY);
+        assertThat(aggregate.codes("BLOCKING")).isEmpty();
+        assertThat(aggregate.codes("WARNING")).contains("MIXED_RELEASES");
+        assertThat(aggregate.messages("MIXED_RELEASES"))
+        .isEqualTo("the nodes record different patch releases of the same DSE line: 4.0.0.6864 on 10.0.0.1; " +
+                   RELEASE + " on 10.0.0.2, 10.0.0.3");
+
+        // DSE 6.9 patch releases among themselves
+        for (String node : List.of("node1.json", "node2.json", "node3.json"))
+            rewrite(reports.resolve(node), report -> report.node.releaseVersion = "4.0.0.6926");
+        rewrite(reports.resolve("node2.json"), report -> report.node.releaseVersion = "4.0.0.6919");
+        aggregate = aggregate(reports);
+        assertThat(aggregate.codes("BLOCKING")).isEmpty();
+        assertThat(aggregate.codes("WARNING")).contains("MIXED_RELEASES");
+
+        // DSE 5.1 patch releases among themselves; DSE 5.1 beside DSE 6.9 blocks
+        for (String node : List.of("node1.json", "node2.json", "node3.json"))
+            rewrite(reports.resolve(node), report -> report.node.releaseVersion = "3.11.3.5151");
+        rewrite(reports.resolve("node2.json"), report -> report.node.releaseVersion = "3.11.3.5140");
+        aggregate = aggregate(reports);
+        assertThat(aggregate.codes("BLOCKING")).isEmpty();
+        assertThat(aggregate.messages("MIXED_RELEASES"))
+        .isEqualTo("the nodes record different patch releases of the same DSE line: 3.11.3.5140 on 10.0.0.2; " +
+                   "3.11.3.5151 on 10.0.0.1, 10.0.0.3");
+        rewrite(reports.resolve("node3.json"), report -> report.node.releaseVersion = "4.0.0.6926");
+        aggregate = aggregate(reports);
+        assertThat(aggregate.codes("BLOCKING")).containsExactly("MIXED_RELEASES");
+        assertThat(aggregate.messages("MIXED_RELEASES")).startsWith("the nodes record release_version of different DSE lines: ");
+
+        // a release of no DSE line (DSE 6.7) beside DSE 6.8
+        reports = cluster(3);
+        rewrite(reports.resolve("node1.json"), report -> report.node.releaseVersion = "4.0.0.678");
+        aggregate = aggregate(reports);
+        assertThat(aggregate.codes("BLOCKING")).containsExactly("MIXED_RELEASES");
+        assertThat(aggregate.messages("MIXED_RELEASES"))
+        .isEqualTo("the nodes record release_version of different DSE lines: 4.0.0.678 on 10.0.0.1; " + RELEASE +
+                   " on 10.0.0.2, 10.0.0.3");
+
+        // without release_version, the line of the dse_version: DSE 6.9 beside DSE 6.8 blocks
+        reports = cluster(3);
+        rewrite(reports.resolve("node1.json"), report -> {
+            report.node.releaseVersion = null;
+            report.node.dseVersion = "6.9.26";
+        });
+        aggregate = aggregate(reports);
+        assertThat(aggregate.codes("BLOCKING")).containsExactly("MIXED_RELEASES");
+        assertThat(aggregate.messages("MIXED_RELEASES"))
+        .isEqualTo("the nodes record release_version of different DSE lines: " + RELEASE + " on 10.0.0.2, 10.0.0.3; " +
+                   "DSE 6.9.26 on 10.0.0.1");
+        rewrite(reports.resolve("node1.json"), report -> report.node.dseVersion = "6.8.64");
+        aggregate = aggregate(reports);
+        assertThat(aggregate.codes("BLOCKING")).isEmpty();
+        assertThat(aggregate.messages("MIXED_RELEASES"))
+        .isEqualTo("the nodes record different patch releases of the same DSE line: " + RELEASE + " on 10.0.0.2, " +
+                   "10.0.0.3; DSE 6.8.64 on 10.0.0.1");
+
+        // DSE 5.1 reports without release_version that differ in dse_version
+        for (String node : List.of("node1.json", "node2.json", "node3.json"))
+            rewrite(reports.resolve(node), report -> {
+                report.node.releaseVersion = null;
+                report.node.dseVersion = "5.1.51";
+            });
+        rewrite(reports.resolve("node2.json"), report -> report.node.dseVersion = "5.1.40");
+        aggregate = aggregate(reports);
+        assertThat(aggregate.codes("BLOCKING")).isEmpty();
+        assertThat(aggregate.messages("MIXED_RELEASES"))
+        .isEqualTo("the nodes record different patch releases of the same DSE line: DSE 5.1.40 on 10.0.0.2; " +
+                   "DSE 5.1.51 on 10.0.0.1, 10.0.0.3");
+
+        // one DSE 5.1 patch release, recorded with and without its release, then another one
+        for (String node : List.of("node1.json", "node3.json"))
+            rewrite(reports.resolve(node), report -> report.node.releaseVersion = "3.11.3.5151");
+        rewrite(reports.resolve("node2.json"), report -> report.node.dseVersion = "5.1.51");
+        aggregate = aggregate(reports);
+        assertThat(aggregate.codes("BLOCKING")).isEmpty();
+        assertThat(aggregate.codes("WARNING")).doesNotContain("MIXED_RELEASES");
+        rewrite(reports.resolve("node2.json"), report -> report.node.dseVersion = "5.1.40");
+        assertThat(aggregate(reports).messages("MIXED_RELEASES"))
+        .isEqualTo("the nodes record different patch releases of the same DSE line: 3.11.3.5151 on 10.0.0.1, " +
+                   "10.0.0.3; DSE 5.1.40 on 10.0.0.2");
+    }
+
     @Test
     public void releasesSchemaVersionsAndClusterNamesMustAgree() throws IOException
     {
@@ -233,7 +322,7 @@ public class ClusterAggregateTest
         Aggregate aggregate = aggregate(reports);
         assertThat(aggregate.exitCode).isEqualTo(DsePreflight.EXIT_BLOCKED);
         assertThat(aggregate.codes("BLOCKING")).containsExactlyInAnyOrder("MIXED_RELEASES", "SCHEMA_DISAGREEMENT", "CLUSTER_NAMES");
-        assertThat(aggregate.messages("MIXED_RELEASES")).isEqualTo("the nodes record different release_version: " +
+        assertThat(aggregate.messages("MIXED_RELEASES")).isEqualTo("the nodes record release_version of different DSE lines: " +
                                                                    RELEASE + " on 10.0.0.2, 10.0.0.3; 4.0.0.6926 on 10.0.0.1");
         assertThat(aggregate.messages("SCHEMA_DISAGREEMENT")).isEqualTo("the nodes record different schema versions: " +
                                                                         "42be62c3-6cac-39ac-8412-42c8cbd3485c on 10.0.0.2; " +

@@ -345,7 +345,7 @@ public class BtiFormat extends AbstractSSTableFormat<BtiTableReader, BtiTableWri
         //               add incremental NodeSync information to metadata
         //               improved min/max clustering representation
         //               presence marker for partition level deletions
-        // bb (DSE 6.8.5): added hostId of the node from which the sstable originated (DB-4629)
+        // bb (DSE 6.8.7): added hostId of the node from which the sstable originated (DB-4629)
         // ca (DSE-DB aka Stargazer based on OSS 4.0): bb fields without maxColumnValueLengths + all OSS fields
         // cb (OSS 5.0): token space coverage
         // cc : added explicitly frozen tuples in header, non-frozen UDT columns dropping support

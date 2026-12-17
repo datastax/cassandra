@@ -38,15 +38,15 @@ import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JsonUtils;
 
 /**
- * Reads a hints file of version 1 to its end as DSE 5.1.51 frames it, without decoding the mutations. Damaged: DSE
- * 5.1.51 sets the file aside as corrupt or never delivers it: a name other than its descriptor's, a compression it
+ * Reads a hints file of version 1 to its end as DSE 5.1 frames it, without decoding the mutations. Damaged: DSE
+ * 5.1 sets the file aside as corrupt or never delivers it: a name other than its descriptor's, a compression it
  * cannot build, a size whose checksum does not match or negative, zeros after the last entry or block, a compressed
  * block it cannot read. Truncated: it drops some hints (a partial last entry, a hint whose checksum does not match,
  * what follows an empty block). Unverified: this check cannot read the file (an encryption parameter, a compressor of
- * DSE 5.1.51 that encrypts, one that cannot be built here, a block too large).
+ * DSE 5.1 that encrypts, one that cannot be built here, a block too large).
  * <p>
  * It serves the DSE 6 nodes too, for the version-1 files HCD 2.0 writes in the DSE 6 modes
- * ({@link #check(Path, String)}): DSE 6 is assumed to frame and set aside these files as DSE 5.1.51 does, and builds
+ * ({@link #check(Path, String)}): DSE 6 is assumed to frame and set aside these files as DSE 5.1 does, and builds
  * the same compressors.
  */
 public final class Dse51HintsFileCheck
@@ -87,7 +87,7 @@ public final class Dse51HintsFileCheck
         return new Outcome(reason, null, null);
     }
 
-    /** A compressed block DSE 5.1.51 cannot read. */
+    /** A compressed block DSE 5.1 cannot read. */
     private static final class DamagedBlock extends IOException
     {
         DamagedBlock(String message)
@@ -108,16 +108,11 @@ public final class Dse51HintsFileCheck
     /** Reads the file, whose descriptor the caller has read; throws when it cannot be read. */
     public static Outcome check(Path file) throws IOException
     {
-        return check(file, "DSE 5.1.51", "DSE 5.1");
+        return check(file, "DSE 5.1");
     }
 
     /** As {@link #check(Path)}, for the DSE release {@code release} names in the reasons. */
     public static Outcome check(Path file, String release) throws IOException
-    {
-        return check(file, release, release);
-    }
-
-    private static Outcome check(Path file, String release, String compressionRelease) throws IOException
     {
         long fileSize = Files.size(file);
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(file))))
@@ -139,7 +134,7 @@ public final class Dse51HintsFileCheck
             if (params.containsKey("encryption"))
                 return new Outcome(null, "its descriptor has an encryption parameter, which this check does not read",
                                    null);
-            // DSE 5.1.51's descriptor reader fails on a null compression, and the node stops at start
+            // DSE 5.1's descriptor reader fails on a null compression, and the node stops at start
             if (!params.containsKey("compression"))
                 return readEntries(in, null);
             Object compression = params.get("compression");
@@ -154,14 +149,14 @@ public final class Dse51HintsFileCheck
             if (simpleName != null && NodeInspector.isEncryptingCompressor(simpleName))
                 return new Outcome(null, "its compressor " + name + " encrypts, and this software does not have it",
                                    null);
-            // as DSE 5.1.51 reads them: without crc_check_chance, an option without a value at its default
+            // as DSE 5.1 reads them: without crc_check_chance, an option without a value at its default
             Map<String, String> textOptions = new LinkedHashMap<>();
             if (options != null)
                 for (Map.Entry<?, ?> option : ((Map<?, ?>) options).entrySet())
                     textOptions.put(option.getKey() == null ? null : String.valueOf(option.getKey()),
                                     option.getValue() == null ? null : String.valueOf(option.getValue()));
             textOptions.remove(Dse51HintsCompression.CRC_CHECK_CHANCE);
-            String refusal = Dse51HintsCompression.refusal(name, textOptions, compressionRelease);
+            String refusal = Dse51HintsCompression.refusal(name, textOptions, release);
             if (refusal != null)
                 return damaged("its compression " + compression + " is not one " + release + " builds: " + refusal);
             textOptions.values().removeIf(value -> value == null);
@@ -178,7 +173,7 @@ public final class Dse51HintsFileCheck
         }
     }
 
-    /** The entries, as DSE 5.1.51 frames them, through the blocks of a compressed file if not null. */
+    /** The entries, as DSE 5.1 frames them, through the blocks of a compressed file if not null. */
     private static Outcome readEntries(DataInputStream file, @Nullable Blocks blocks) throws IOException
     {
         DataInputStream in = blocks == null ? file : new DataInputStream(blocks);
@@ -249,7 +244,7 @@ public final class Dse51HintsFileCheck
         return count + " hint(s) whose checksum does not match";
     }
 
-    /** The uncompressed bytes of a compressed hints file, block by block, as DSE 5.1.51 reads them. */
+    /** The uncompressed bytes of a compressed hints file, block by block, as DSE 5.1 reads them. */
     private static final class Blocks extends InputStream
     {
         private final DataInputStream file;
@@ -332,7 +327,7 @@ public final class Dse51HintsFileCheck
                 }
                 if (produced == 0)
                 {
-                    // DSE 5.1.51's reader ends the file at an empty block
+                    // DSE 5.1's reader ends the file at an empty block
                     if (filePosition < fileSize)
                         emptyBlockAt = start;
                     return false;

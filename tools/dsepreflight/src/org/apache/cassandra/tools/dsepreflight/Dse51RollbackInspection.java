@@ -72,11 +72,11 @@ import static org.apache.cassandra.tools.dsepreflight.NodeInspector.rootCause;
 
 /**
  * The rollback check ({@code --rollback-check}): whether a drained node of HCD 2.0 in {@code DSE_5_1} mode can go back
- * to DSE 5.1.51 with the files HCD 2.0 left, before the restore of {@code system} and {@code system_schema} from the
+ * to DSE 5.1 with the files HCD 2.0 left, before the restore of {@code system} and {@code system_schema} from the
  * snapshot or, in place ({@code --in-place}), without it: then the snapshot is not checked, the sstables of DSE
- * 5.1.51's tables of {@code system} and {@code system_schema} must be those DSE 5.1.51 reads
+ * 5.1's tables of {@code system} and {@code system_schema} must be those DSE 5.1 reads
  * ({@link #checkLocalSystemTables}), and the files of this software's own tables of these keyspaces are listed for
- * removal ({@link #listOwnTables}). It blocks on what DSE 5.1.51 could not start on, would lose or misread, or what the
+ * removal ({@link #listOwnTables}). It blocks on what DSE 5.1 could not start on, would lose or misread, or what the
  * check cannot tell; it lists what the rollback removes and keeps. It reads file names, hints files
  * ({@link Dse51HintsFileCheck}), commit log entries (counted, only their first table id decoded), the serialization
  * headers of sstables (read from the node's files) and, from scratch copies, {@code system.local}/
@@ -85,12 +85,12 @@ import static org.apache.cassandra.tools.dsepreflight.NodeInspector.rootCause;
  */
 final class Dse51RollbackInspection
 {
-    /** The tables of DSE 5.1.51's {@code system_schema}; the restore takes each from the snapshot. */
+    /** The tables of DSE 5.1's {@code system_schema}; the restore takes each from the snapshot. */
     @VisibleForTesting
     static final List<String> DSE_51_SCHEMA_TABLES = List.of("keyspaces", "tables", "columns", "dropped_columns",
                                                              "triggers", "views", "types", "functions", "aggregates",
                                                              "indexes");
-    /** The tables of DSE 5.1.51's {@code system}, as its {@code system_schema} defines them. */
+    /** The tables of DSE 5.1's {@code system}, as its {@code system_schema} defines them. */
     @VisibleForTesting
     static final Set<String> DSE_51_SYSTEM_TABLES = Set.of("IndexInfo", "available_ranges", "batches", "batchlog",
                                                            "built_views", "compaction_history", "hints", "local",
@@ -98,7 +98,7 @@ final class Dse51RollbackInspection
                                                            "range_xfers", "size_estimates", "sstable_activity",
                                                            "transferred_ranges", "views_builds_in_progress");
     /**
-     * This software's tables of {@code system} and {@code system_schema}, which DSE 5.1.51 does not have, by name (the
+     * This software's tables of {@code system} and {@code system_schema}, which DSE 5.1 does not have, by name (the
      * tool does not load {@code SystemKeyspace}).
      */
     @VisibleForTesting
@@ -111,16 +111,16 @@ final class Dse51RollbackInspection
                                                         SystemKeyspace.TRANSFERRED_RANGES_V2,
                                                         SystemKeyspace.VIEW_BUILDS_IN_PROGRESS,
                                                         SystemKeyspace.REPAIRS, SystemKeyspace.TOP_PARTITIONS);
-    /** This software's tables of {@code system_schema}, which DSE 5.1.51 does not have. */
+    /** This software's tables of {@code system_schema}, which DSE 5.1 does not have. */
     @VisibleForTesting
     static final Set<String> OWN_SCHEMA_TABLES = Set.of(SchemaKeyspaceTables.COLUMN_MASKS);
-    /** The keyspaces whose tables DSE 5.1.51 defines in its code, and writes the definitions of to system_schema. */
+    /** The keyspaces whose tables DSE 5.1 defines in its code, and writes the definitions of to system_schema. */
     private static final List<String> LOCAL_KEYSPACES = List.of(SchemaConstants.SYSTEM_KEYSPACE_NAME,
                                                                 SchemaConstants.SCHEMA_KEYSPACE_NAME);
     private static final String SNAPSHOT_PREFIX = PaxosRollback.SNAPSHOT_PREFIX;
     /** After the type of a clustering column in descending order. */
     private static final String DESC = " DESC";
-    /** DSE 5.1.51's {@code CassandraVersion.pattern} */
+    /** DSE 5.1's {@code CassandraVersion.pattern} */
     private static final Pattern DSE_51_VERSION = Pattern.compile("(\\d+)\\.(\\d+)(?:\\.(\\w+))?(\\-[.\\w]+)?" +
                                                                   "([.+][.\\w]+)?");
     private static final Pattern TRANSACTION_LOG = Pattern.compile(".*_txn_.*\\.log");
@@ -287,9 +287,9 @@ final class Dse51RollbackInspection
                     scanTableFiles(table, transactionLogs, saiFiles);
         if (!transactionLogs.isEmpty())
             findings.add(blocking("TRANSACTION_LOG", "transaction logs of an operation HCD 2.0 did not finish, " +
-                                                     "which DSE 5.1.51 would replay: " + list(transactionLogs)));
+                                                     "which DSE 5.1 would replay: " + list(transactionLogs)));
         if (!saiFiles.isEmpty())
-            findings.add(warning("SAI_FILES", "SAI component files, which DSE 5.1.51 ignores: " + list(saiFiles)));
+            findings.add(warning("SAI_FILES", "SAI component files, which DSE 5.1 ignores: " + list(saiFiles)));
     }
 
     /** The transaction logs and SAI files of a table directory and of its index directories ({@code .<index>}). */
@@ -327,9 +327,9 @@ final class Dse51RollbackInspection
     // ---- the sstables of system and system_schema, in place ----
 
     /**
-     * In place, DSE 5.1.51 starts on this {@code system.local}: it must be there (else the data directories are not
-     * this node's), and its {@code release_version}, which DSE 5.1.51 parses at its start as the version it upgrades
-     * from, must be one DSE 5.1.51 parses. The restore of the snapshot replaces {@code system.local}.
+     * In place, DSE 5.1 starts on this {@code system.local}: it must be there (else the data directories are not
+     * this node's), and its {@code release_version}, which DSE 5.1 parses at its start as the version it upgrades
+     * from, must be one DSE 5.1 parses. The restore of the snapshot replaces {@code system.local}.
      */
     private void checkLocalRow()
     {
@@ -353,14 +353,14 @@ final class Dse51RollbackInspection
         String release = rows.get(0).releaseVersion;
         if (release != null && !isDse51Version(release))
             findings.add(blocking("RELEASE_VERSION", "system.local records the release version " + release +
-                                                     ", which DSE 5.1.51 cannot parse at its start"));
+                                                     ", which DSE 5.1 cannot parse at its start"));
     }
 
     /**
-     * Whether DSE 5.1.51's {@code CassandraVersion} parses {@code version}: without a {@code -SNAPSHOT}, its pattern
+     * Whether DSE 5.1's {@code CassandraVersion} parses {@code version}: without a {@code -SNAPSHOT}, its pattern
      * (major, minor and an optional patch, an optional {@code -} pre-release, an optional {@code .} or {@code +} build)
      * and a number for each of major, minor and patch. A build suffix such as {@code -<sha>} after a fourth number
-     * does not match. DSE 5.1.51 also checks each dot-separated part of the pre-release and build to be a word, which
+     * does not match. DSE 5.1 also checks each dot-separated part of the pre-release and build to be a word, which
      * the pattern already ensures.
      */
     @VisibleForTesting
@@ -391,7 +391,7 @@ final class Dse51RollbackInspection
     {
         final Map<Integer, String> partitionKey = new TreeMap<>();
         final Map<Integer, String> clustering = new TreeMap<>();
-        /** the other columns: neither DSE 5.1.51 nor this software defines a static column in these keyspaces */
+        /** the other columns: neither DSE 5.1 nor this software defines a static column in these keyspaces */
         final Map<String, String> columns = new HashMap<>();
 
         void add(String column, String kind, int position, String type, String clusteringOrder)
@@ -405,7 +405,7 @@ final class Dse51RollbackInspection
         }
     }
 
-    /** Whether {@code keyspace.table} is one of DSE 5.1.51's tables of {@link #LOCAL_KEYSPACES}. */
+    /** Whether {@code keyspace.table} is one of DSE 5.1's tables of {@link #LOCAL_KEYSPACES}. */
     private static boolean isDse51LocalTable(String keyspace, String table)
     {
         return keyspace.equals(SchemaConstants.SYSTEM_KEYSPACE_NAME) ? DSE_51_SYSTEM_TABLES.contains(table)
@@ -413,13 +413,13 @@ final class Dse51RollbackInspection
     }
 
     /**
-     * In place, DSE 5.1.51 reads the sstables of {@code system} and {@code system_schema} as HCD 2.0 left them, and
+     * In place, DSE 5.1 reads the sstables of {@code system} and {@code system_schema} as HCD 2.0 left them, and
      * refuses one whose serialization header names a column its table lacks. The tables of these keyspaces are
      * defined in DSE's code, which writes their definitions to {@code system_schema} at its start and HCD 2.0 keeps in
-     * the mode: each sstable of one of DSE 5.1.51's tables must have that definition's partition key and clustering,
+     * the mode: each sstable of one of DSE 5.1's tables must have that definition's partition key and clustering,
      * with their types and order, and no column the definition lacks, each with the definition's type. Definitions of
-     * a table DSE 5.1.51 does not have mean that this software wrote its own there (outside the mode); the
-     * directories of the tables DSE 5.1.51 does not have are not checked ({@link #listOwnTables}).
+     * a table DSE 5.1 does not have mean that this software wrote its own there (outside the mode); the
+     * directories of the tables DSE 5.1 does not have are not checked ({@link #listOwnTables}).
      */
     private void checkLocalSystemTables()
     {
@@ -459,7 +459,7 @@ final class Dse51RollbackInspection
         {
             // the sstables cannot be checked against such definitions
             findings.add(blocking("SCHEMA_DEFINITIONS", "system_schema defines tables of system and system_schema " +
-                                                        "DSE 5.1.51 does not have, so its definitions of these " +
+                                                        "DSE 5.1 does not have, so its definitions of these " +
                                                         "keyspaces were written by this software: " + list(foreign)));
             return;
         }
@@ -470,13 +470,13 @@ final class Dse51RollbackInspection
                     checkTableHeaders(keyspace, tableDirectory, definitions, mismatches);
         if (!mismatches.isEmpty())
             findings.add(blocking("SSTABLE_HEADER", "sstables of system and system_schema whose serialization " +
-                                                    "header DSE 5.1.51's definition of their table does not match: " +
+                                                    "header DSE 5.1's definition of their table does not match: " +
                                                     list(mismatches)));
     }
 
     /**
-     * In place, DSE 5.1.51 loads the indexes of {@code system_schema.indexes} as the node left them: an SAI index,
-     * which a node started with {@code allow_ddl} does not refuse, names a class DSE 5.1.51 does not have. The restore
+     * In place, DSE 5.1 loads the indexes of {@code system_schema.indexes} as the node left them: an SAI index,
+     * which a node started with {@code allow_ddl} does not refuse, names a class DSE 5.1 does not have. The restore
      * of the snapshot replaces {@code system_schema}.
      */
     private void checkIndexes()
@@ -502,12 +502,12 @@ final class Dse51RollbackInspection
             return;
         }
         if (!sai.isEmpty())
-            findings.add(blocking("SAI_INDEXES", "SAI indexes in system_schema.indexes, whose class DSE 5.1.51 does " +
+            findings.add(blocking("SAI_INDEXES", "SAI indexes in system_schema.indexes, whose class DSE 5.1 does " +
                                                  "not have: " + list(sai)));
     }
 
     /**
-     * In place, DSE 5.1.51 keeps the rows of {@code system.paxos} as the node left them and purges them only by their
+     * In place, DSE 5.1 keeps the rows of {@code system.paxos} as the node left them and purges them only by their
      * TTL: a cell written without one ({@code paxos_state_purging} other than {@code legacy}) stays for good, and an
      * accepted proposal of a failed round could be completed on the next lightweight transaction on its key. The
      * restore of the snapshot replaces {@code system.paxos}. The read, of live cells only, stops at the first such row.
@@ -526,7 +526,7 @@ final class Dse51RollbackInspection
         catch (WithoutTtl e)
         {
             findings.add(blocking("PAXOS_WITHOUT_TTL", "system.paxos holds cells written without a TTL, which DSE " +
-                                                       "5.1.51 never purges"));
+                                                       "5.1 never purges"));
         }
         catch (IOException | RuntimeException e)
         {
@@ -620,12 +620,12 @@ final class Dse51RollbackInspection
         String keyTypes = cql(keyComponents);
         String definedKey = String.join(", ", definition.partitionKey.values());
         if (!keyTypes.equals(definedKey))
-            return "partition key " + keyTypes + ", where DSE 5.1.51 has " + (definedKey.isEmpty() ? "none"
+            return "partition key " + keyTypes + ", where DSE 5.1 has " + (definedKey.isEmpty() ? "none"
                                                                                                   : definedKey);
         String clusteringTypes = cql(header.getClusteringTypes());
         String definedClustering = String.join(", ", definition.clustering.values());
         if (!clusteringTypes.equals(definedClustering))
-            return "clustering " + (clusteringTypes.isEmpty() ? "none" : clusteringTypes) + ", where DSE 5.1.51 has " +
+            return "clustering " + (clusteringTypes.isEmpty() ? "none" : clusteringTypes) + ", where DSE 5.1 has " +
                    (definedClustering.isEmpty() ? "none" : definedClustering);
         String mismatch = mismatch(header.getStaticColumns(), definition.columns);
         return mismatch != null ? mismatch : mismatch(header.getRegularColumns(), definition.columns);
@@ -641,9 +641,9 @@ final class Dse51RollbackInspection
             String type = column.getValue().asCQL3Type().toString();
             String definedType = defined.get(name);
             if (definedType == null)
-                return "column " + name + ", which DSE 5.1.51 does not have";
+                return "column " + name + ", which DSE 5.1 does not have";
             if (!definedType.equals(type))
-                return "column " + name + " of type " + type + ", where DSE 5.1.51 has " + definedType;
+                return "column " + name + " of type " + type + ", where DSE 5.1 has " + definedType;
         }
         return null;
     }
@@ -659,12 +659,12 @@ final class Dse51RollbackInspection
 
     /**
      * In place, the files of this software's own tables of {@code system} and {@code system_schema}
-     * ({@link #OWN_SYSTEM_TABLES}, {@link #OWN_SCHEMA_TABLES}), written in the mode, which DSE 5.1.51 does not load. A
+     * ({@link #OWN_SYSTEM_TABLES}, {@link #OWN_SCHEMA_TABLES}), written in the mode, which DSE 5.1 does not load. A
      * later upgrade of the node that found them would take them as they are, though DSE 5.1 changed its own tables
      * meanwhile: {@code peers_v2} is filled from {@code system.peers} only while empty, and the record of
      * {@code _paxos_repair_state} is rebuilt only when missing, while DSE 5.1 accepts Paxos proposals without updating
      * it. The rollback from the snapshot moves them out with the rest of these keyspaces. The directories of other
-     * tables DSE 5.1.51 does not have (those of its legacy schema tables) are left as they are.
+     * tables DSE 5.1 does not have (those of its legacy schema tables) are left as they are.
      */
     private void listOwnTables()
     {
@@ -702,7 +702,7 @@ final class Dse51RollbackInspection
      * The batches of {@code system.batches} in the data directories: a drain does not replay the batchlog. The restore
      * of {@code system} replaces the table with the snapshot's, so a batch HCD 2.0 still holds (as coordinator, or for
      * another one) would not be replayed; in place, a batch left is one the replay before the drain did not take (or
-     * one the node keeps), which the check does not hand to DSE 5.1.51.
+     * one the node keeps), which the check does not hand to DSE 5.1.
      */
     private void checkBatches()
     {
@@ -1015,22 +1015,22 @@ final class Dse51RollbackInspection
             findings.add(blocking("HINTS_DESCRIPTOR_UNREADABLE", "hints files whose descriptor is empty or cannot " +
                                                                  "be read: " + list(unreadableDescriptors)));
         if (!otherVersions.isEmpty())
-            findings.add(blocking("HINTS_VERSION", "hints files of a version DSE 5.1.51 never delivers: " +
+            findings.add(blocking("HINTS_VERSION", "hints files of a version DSE 5.1 never delivers: " +
                                                    list(otherVersions)));
         if (!damaged.isEmpty())
-            findings.add(blocking("HINTS_DAMAGED", "hints files of version 1 DSE 5.1.51 would set aside as corrupt " +
+            findings.add(blocking("HINTS_DAMAGED", "hints files of version 1 DSE 5.1 would set aside as corrupt " +
                                                    "or never deliver: " + list(damaged)));
         if (!unverified.isEmpty())
             findings.add(blocking("HINTS_UNVERIFIED", "hints files of version 1 this check cannot read to their " +
                                                       "end: " + list(unverified)));
         if (!truncated.isEmpty())
-            findings.add(warning("HINTS_TRUNCATED", "hints files of version 1 of which DSE 5.1.51 drops some " +
+            findings.add(warning("HINTS_TRUNCATED", "hints files of version 1 of which DSE 5.1 drops some " +
                                                     "hints: " + list(truncated)));
         if (!byHostId.isEmpty())
             listHints(directory, byHostId);
     }
 
-    /** Lists the version-1 hints files by target, all kept, and warns about those DSE 5.1.51 does not deliver. */
+    /** Lists the version-1 hints files by target, all kept, and warns about those DSE 5.1 does not deliver. */
     private void listHints(File directory, Map<String, List<String>> byHostId)
     {
         Map<String, String> targets = targets();
@@ -1058,13 +1058,13 @@ final class Dse51RollbackInspection
         }
         findings.add(info("HINTS", "hints files of version " + NodeInspector.DSE51_HINTS_VERSION + ", kept: " +
                                    list(items)));
-        // DSE 5.1.51 delivers only to a peer that gossips its own schema version, which HCD 2.0 does not
+        // DSE 5.1 delivers only to a peer that gossips its own schema version, which HCD 2.0 does not
         if (!forHcd.isEmpty())
             findings.add(warning("HINTS_FOR_HCD", "hints files for targets system.peers does not show running " +
-                                                  "DSE 5.1, which DSE 5.1.51 does not deliver to: " + list(forHcd)));
+                                                  "DSE 5.1, which DSE 5.1 does not deliver to: " + list(forHcd)));
         if (!unknown.isEmpty())
             findings.add(warning("HINTS_FOR_UNKNOWN_TARGET", "hints files for host ids in neither system.local nor " +
-                                                             "system.peers, which DSE 5.1.51 never delivers nor " +
+                                                             "system.peers, which DSE 5.1 never delivers nor " +
                                                              "removes: " + list(unknown)));
     }
 

@@ -14,15 +14,15 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1.51 to HCD 2.0 (version 1.21)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1 to HCD 2.0 (version 1.22)
 
-> **Version 1.21, not for production.** It is the operator's text for the upgrade from DSE 5.1.51; the upgrade from DSE
+> **Version 1.22, not for production.** It is the operator's text for the upgrade from DSE 5.1; the upgrade from DSE
 > 6.8 or 6.9 is [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md), which this file follows in its structure and cites where a step is
 > the same.
 
 | | |
 |---|---|
-| From | DataStax Enterprise 5.1.51, DSE core only (the Cassandra workload), the same release on every node, every sstable at the newest format DSE 5.1 writes (`me`) |
+| From | DataStax Enterprise 5.1 from 5.1.24, any later patch release (section 1, "Required DSE release"), DSE core only (the Cassandra workload), DSE 5.1 on every node, every sstable at the newest format DSE 5.1 writes (`me`) |
 | To | HCD 2.0 with the DSE 5.1 compatibility mode, `storage_compatibility_mode: DSE_5_1` |
 | Build required | The tarball of the HCD 2.0 release that contains the whole DSE compatibility work, its DSE 5.1 part included, run on a Java version HCD 2.0 supports (section 1, "Build requirement"; section 3, "Staging, before 3a"). |
 | Scope | One or more data centers, single-node clusters and data centers of one node included. Clusters without encrypted tables (appendix B). |
@@ -39,7 +39,7 @@ When every node runs HCD 2.0, a rolling restart sets `storage_compatibility_mode
 start in `UPGRADING` (`dse51-resource-index-fill-owed` stays, section 5, F2), and that start, which writes commit log
 segments of version 110, is the node's point of no return. A later rolling restart sets `NONE`.
 
-1. **Prepare the cluster, on DSE 5.1** (section 1, "Security first", appendices B and C): DSE 5.1.51 on every node, on a
+1. **Prepare the cluster, on DSE 5.1** (section 1, "Security first", appendices B and C): DSE 5.1 on every node, on a
    Java 8 build that reads file times to the millisecond; `system_auth` and `dse_security` with replicas in every data
    center; the materialized views dropped, then `nodetool upgradesstables` so that every sstable is at `me`, and
    `nodetool scrub --reinsert-overflowed-ttl`; remove what HCD 2.0 does not support (DSE features outside DSE core,
@@ -113,7 +113,7 @@ flowchart TD
   HCD 2.0's `PAGING set to OFF`). If such a query typed in `cqlsh` times out, run it again without `PAGING OFF;`: in a
   terminal, `cqlsh` pages with `---MORE---` through every row.
 
-Words used: *DSE 5.1 node* = a node running DSE 5.1.51; *upgraded node* = a node running HCD 2.0 with
+Words used: *DSE 5.1 node* = a node running DSE 5.1; *upgraded node* = a node running HCD 2.0 with
 `storage_compatibility_mode: DSE_5_1` (*the DSE 5.1 mode*); *mixed phase* = from the first node upgraded until the last
 node restarts with `storage_compatibility_mode: UPGRADING`; *the upgrade owner* = the person who decides for the upgrade
 and to whom deviations are reported.
@@ -142,8 +142,8 @@ fast on them:
    `GRANT`, `REVOKE` and the role statements (`CREATE`, `ALTER`, `DROP` `ROLE` or `USER`) with
    `storage_compatibility_mode DSE_5_1 refuses role or permission change: it is not available while the upgrade from
    DSE is in progress`, unless started with `-Dcassandra.storage_compatibility_mode.allow_ddl=true`; DSE 5.1 nodes do
-   not refuse them. **Never run `UNRESTRICT ROWS` on a view**, before or during the upgrade: on DSE 5.1.51 it fails and
-   leaves a row in `system_schema.tables` with which neither DSE 5.1.51 nor HCD 2.0 starts the node (section 6).
+   not refuse them. **Never run `UNRESTRICT ROWS` on a view**, before or during the upgrade: on DSE 5.1 it fails and
+   leaves a row in `system_schema.tables` with which neither DSE 5.1 nor HCD 2.0 starts the node (section 6).
 5. While both products run, each node enforces its own rules: a request may be allowed by one coordinator and refused
    by another.
 6. Internode TLS: an upgraded node never retries in plain text a connection it encrypts to a DSE 5.1 node, or to a node
@@ -152,7 +152,7 @@ fast on them:
    `ssl_storage_port`, the only port on which DSE 5.1 accepts TLS. DSE 5.1 runs on Java 8 and HCD 2.0 on a newer Java,
    which may not enable some older protocols and cipher suites, and the preflight does not check the TLS settings:
    before the first node, check that the two negotiate, internode and client TLS. With the shipped protocol and cipher
-   suite settings on both sides (on DSE 5.1.51, the protocol `TLS` and the JVM's default cipher suites), they negotiate
+   suite settings on both sides (on DSE 5.1, the protocol `TLS` and the JVM's default cipher suites), they negotiate
    TLSv1.3 or TLSv1.2, depending on the update of DSE 5.1's Java 8. The truststore: section 3b, "The truststore, with
    internode TLS". With `require_client_auth: true` and `internode_encryption: rack` or `dc`, HCD 2.0 warns at each
    start that a peer claiming its rack or data center bypasses the certificate check: where mutual internode TLS is
@@ -172,9 +172,11 @@ off (section 1 item 3) there is no Thrift port to close.
 * **Benchmark first.** Before the upgrade, benchmark the cluster's workload on HCD 2.0 with the settings that stay after
   the switch (`paxos_variant: v1`, `uuid_sstable_identifiers_enabled: false`, `sstable: selected_format: big`, section
   5): from F2 on there is no way back to DSE 5.1.
-* **Only DSE 5.1.51.** Another DSE 5.1 release is upgraded to 5.1.51 with DSE's own procedure first; the preflight
-  blocks on any other release; an upgraded node does not check the release of its DSE 5.1 peers. DSE 5.0 and earlier,
-  and clusters that hold DSE 5.1 and DSE 6 nodes at once, are out of scope.
+* **Any DSE 5.1 release from 5.1.24** (section 1, "Required DSE release"): the procedure scrubs every node (section 1
+  item 2), and the `nodetool scrub` of earlier releases can reset the deletion time of tombstones; an earlier release is
+  upgraded within DSE 5.1 first. The preflight blocks on an earlier release or one of another line and warns when the
+  nodes run different 5.1 patch releases; an upgraded node does not check the release of its DSE 5.1 peers. DSE 5.0 and
+  earlier, and clusters that hold DSE 5.1 and DSE 6 nodes at once, are out of scope.
 * **Only DSE core.** No DSE Search, Graph, Analytics, DSEFS/CFS, Advanced Replication, tiered storage or in-memory
   tables (appendix B).
 * **No materialized views.** The in-place upgrade does not support them: drop every view on DSE 5.1 (section 1 item 2);
@@ -215,14 +217,18 @@ off (section 1 item 3) there is no Thrift port to close.
 
 ## <a id="s1"></a>1. Before the first node
 
-<a id="s1-release"></a>**Required DSE release.** Every node runs DSE 5.1.51 (`dse -v` prints `5.1.51`;
-`nodetool version` prints `ReleaseVersion: 3.11.3.5151`). The preflight blocks on any other release, on the node and in
-`system.peers` (`DSE_RELEASE`, `MIXED_RELEASES`, `PEER_RELEASE`). **Java of the DSE 5.1 nodes:** DSE 5.1 runs on Java 8
-only; every DSE 5.1 node must run a Java 8 build that reads the modification times of files to the millisecond (the fix
-of JDK-8177809): after a rollback, DSE 5.1 compares the times of the transaction logs HCD 2.0 wrote, in milliseconds,
-with what its JVM reads from the files. No tool checks it (the preflight runs on another Java and does not see DSE's):
-check the build of each node by hand against its vendor's release notes. This version does not name the first update
-of each vendor that carries the fix.
+<a id="s1-release"></a>**Required DSE release.** Every node runs DSE 5.1 from 5.1.24, any later patch release (`dse -v`
+prints `5.1.<n>`; `nodetool version` prints `ReleaseVersion: 3.11.3.<build>`): item 2 scrubs every node, and the
+`nodetool scrub` of earlier releases can reset the deletion time of tombstones. The preflight blocks on an earlier
+release or one of another line, on the node and in `system.peers` (`DSE_RELEASE`, `MIXED_RELEASES`, `PEER_RELEASE`), and
+warns with `MIXED_RELEASES` when peers run another DSE 5.1 patch release than the node. Upgrade an earlier release
+within DSE 5.1 first, with DSE's own procedure. Updating to DSE 5.1.51 or later before the upgrade is recommended (the
+preflight warns on an earlier release: `DSE_RELEASE`, `PEER_RELEASE_OLD`). **Java of the DSE 5.1 nodes:** DSE 5.1 runs
+on Java 8 only; every DSE 5.1 node must run a Java 8 build that reads the modification times of files to the millisecond
+(the fix of JDK-8177809): after a rollback, DSE 5.1 compares the times of the transaction logs HCD 2.0 wrote, in
+milliseconds, with what its JVM reads from the files. No tool checks it (the preflight runs on another Java and does not
+see DSE's): check the build of each node by hand against its vendor's release notes. This version does not name the
+first update of each vendor that carries the fix.
 
 <a id="s1-build"></a>**Build requirement.** Use the HCD 2.0 release of the header. A quick check of a tarball: the
 output of `tools/bin/dsepreflight --help` lists `--rollback-check` and `--jvm-options`, the options of the DSE 5.1 path
@@ -230,10 +236,10 @@ output of `tools/bin/dsepreflight --help` lists `--rollback-check` and `--jvm-op
 
 <a id="s1-order"></a>**Order of work.** The items keep their numbers, which are not the order in which they are done:
 
-**Step 0.** The required DSE release and Java, above, on every node. If bringing a node to DSE 5.1.51 or to its Java
-build needs a restart, and every node runs the same release, do step 1 (item 7) first: while `system_auth` has one
-replica, a restart fails the requests of open sessions (item 7). Otherwise those restarts can fail such requests: do
-them when few clients are connected, then step 1 at once.
+**Step 0.** The required DSE release and Java, above, on every node. If bringing a node to its Java build needs a
+restart, do step 1 (item 7) first: while `system_auth` has one replica, a restart fails the requests of open sessions
+(item 7). The restarts of an upgrade within DSE 5.1 (a node before 5.1.24) come before step 1, as DSE's procedure makes
+no schema change while it runs, and can fail such requests: do them when few clients are connected, then step 1 at once.
 
 **Step 0b.** Appendix C: give [CLIENTS.md](CLIENTS.md) to the application teams. Make the schema changes of its section
 3.6 only once each team has confirmed it is ready for them. With a second native port, start step 4 only once each team
@@ -241,7 +247,7 @@ has confirmed that its clients of that port are ready for the cutover of item 4 
 only once each team has confirmed its section 3.7 (P7).
 
 **Step 1.** Item 7: the replication of `system_auth` and `dse_security` (schema changes and their repair, before item 0
-and before any other restart of this section, except step 0's when the nodes run different releases).
+and before any other restart of this section, except those of an upgrade within DSE 5.1 in step 0).
 
 **Step 2.** Item 2, first part: repair any leftover row beside a view (section 6), drop every materialized view, then
 `nodetool upgradesstables` on every node, until every sstable is at `me`, then `nodetool scrub
@@ -291,18 +297,19 @@ each `-Dcassandra.storage_port=` or `-Dcassandra.ssl_storage_port=` equal to the
 `-Dcassandra.native_transport_port=` is the main port DSE serves, carried as HCD 2.0's `native_transport_port`, and the
 file then sets no `native_transport_port_ssl` (item 4). Collect every node's report into one directory and run
 `dsepreflight --aggregate <directory>` with the same release of the tool: it exits 1 unless every report can be read and
-is ready, the reports come from one cluster, with one report per node, one release (5.1.51), one schema version and one
-`storage_port`, and there is a report for every DSE node of `system.peers`. The aggregate checks neither the age of the
-reports nor the tool release that wrote them; there is no time limit (collection may take days): use one release of the
-tool for every report and the aggregate, take the reports once the change freeze has begun (no schema, role or
-permission, topology or configuration change and no `TRUNCATE` from the first report to the end of the upgrade), take a
-node's report again if it was restarted with a changed configuration or if the schema, permissions or topology changed
-after it, keep one file per node named by its address, and run the aggregate on the complete set just before the first
-node is upgraded ([PREFLIGHT.md](PREFLIGHT.md), "Collecting the reports of a large cluster"; the aggregate on a partial
-set lists the nodes still missing as `MISSING_REPORT`). Write down that schema version. Do not start the upgrade while
-any node or the aggregate reports a blocking finding: resolve each as [PREFLIGHT.md](PREFLIGHT.md) section 7 says for
-its code (the tool prints the code and the values found, no remedy). The report names the setting to use
-(`storage_compatibility_mode to set: DSE_5_1`); the other settings to carry into HCD 2.0 are those of section 3b step 3.
+is ready, the reports come from one cluster, with one report per node, DSE 5.1 on every node (different 5.1 patch
+releases are a warning), one schema version and one `storage_port`, and there is a report for every DSE node of
+`system.peers`. The aggregate checks neither the age of the reports nor the tool release that wrote them; there is no
+time limit (collection may take days): use one release of the tool for every report and the aggregate, take the reports
+once the change freeze has begun (no schema, role or permission, topology or configuration change and no `TRUNCATE` from
+the first report to the end of the upgrade), take a node's report again if it was restarted with a changed configuration
+or if the schema, permissions or topology changed after it, keep one file per node named by its address, and run the
+aggregate on the complete set just before the first node is upgraded ([PREFLIGHT.md](PREFLIGHT.md), "Collecting the
+reports of a large cluster"; the aggregate on a partial set lists the nodes still missing as `MISSING_REPORT`). Write
+down that schema version. Do not start the upgrade while any node or the aggregate reports a blocking finding: resolve
+each as [PREFLIGHT.md](PREFLIGHT.md) section 7 says for its code (the tool prints the code and the values found, no
+remedy). The report names the setting to use (`storage_compatibility_mode to set: DSE_5_1`); the other settings to carry
+into HCD 2.0 are those of section 3b step 3.
 
 <a id="s1-item1"></a>**1. Row-level access control, on DSE 5.1.** An upgraded node refuses to start while a table is
 restricted to rows (`DSE_RLACA` in its `extensions`) or a `rows/…` grant exists, whether row-level access control is
@@ -377,13 +384,13 @@ Then, on DSE 5.1:
      [PREFLIGHT.md](PREFLIGHT.md) section 7 says (its secondary indexes first), or its table for a column of the primary
      key; an upgraded node refuses to start on it (appendix A.3).
 
-<a id="s1-item3"></a>**3. Thrift off.** HCD 2.0 has no Thrift. DSE 5.1.51's installed `cassandra.yaml` has `start_rpc:
+<a id="s1-item3"></a>**3. Thrift off.** HCD 2.0 has no Thrift. DSE 5.1's installed `cassandra.yaml` has `start_rpc:
 true`, so nearly every node needs `start_rpc: false` (and no `-Dcassandra.start_rpc=true` among its JVM options), with
 step 4's restart (or `nodetool disablethrift` at once, the setting for the next start); move every Thrift client to CQL
 before it. The preflight blocks while Thrift is on at start (`THRIFT`); it does not see the Thrift clients still
 connected: check on every node, before the restart, that the JMX gauge `connectedThriftClients` is 0.
 
-<a id="s1-item4"></a>**4. One native port.** DSE 5.1.51 announces no native port per node, so drivers use one port for
+<a id="s1-item4"></a>**4. One native port.** DSE 5.1 announces no native port per node, so drivers use one port for
 every node, and every upgraded node must keep the `native_transport_port` of the DSE 5.1 nodes until the switch to
 `UPGRADING`. A cluster with a second port (`native_transport_port_ssl`) moves to a single port on DSE 5.1 before the
 first node; the preflight blocks while `cassandra.yaml` sets `native_transport_port_ssl` to a port other than its
@@ -391,7 +398,7 @@ first node; the preflight blocks while `cassandra.yaml` sets `native_transport_p
 command line, that value is the main port and a `native_transport_port_ssl` equal to the file's `native_transport_port`
 is a second port the tool does not see, as [RUNBOOK-DSE6.md section 1, "One native
 port"](RUNBOOK-DSE6.md#s1-native-port) says; remove it, and carry that value as HCD 2.0's `native_transport_port`. DSE
-5.1.51 serves the two ports as DSE 6 does, so the move is the client cutover of [RUNBOOK-DSE6.md section 1, "One native
+5.1 serves the two ports as DSE 6 does, so the move is the client cutover of [RUNBOOK-DSE6.md section 1, "One native
 port"](RUNBOOK-DSE6.md#s1-native-port), done in the restarts of step 4 of the order of work: the teams confirm that the
 clients of the second port, with TLS or not, are ready to connect to the main port (the
 `-Dcassandra.native_transport_port=` value when DSE's command line sets one, otherwise `native_transport_port`) (step
@@ -414,7 +421,7 @@ written down at item 0 (3a).
 `gc_grace_seconds` 0 or very short take no deletes, or the value is raised on DSE 5.1 before item 0. Right before the
 first node, on every node in turn (with several data centers, one data center after the other): `nodetool repair -full
 -pr`, then `nodetool repair -full -pr system_distributed` (a repair without a keyspace leaves it out), saving each
-output; DSE 5.1.51's default is a full repair only for tables never repaired incrementally; `-full` makes it full for
+output; DSE 5.1's default is a full repair only for tables never repaired incrementally; `-full` makes it full for
 every table. From the start of that repair, the whole mixed phase, the switch to `UPGRADING` and F3 must finish within
 the smallest `gc_grace_seconds` of the tables that take deletes. Past it, a delete an upgraded node missed can come
 back: if the deadline is going to be missed, stop and report to the upgrade owner. Every command must exit 0; a failed
@@ -429,7 +436,7 @@ every other role). With `system_auth` at one replica, while the node holding a r
 that role's open sessions through a DSE 5.1 node fail once the caches expire (`Cannot achieve consistency level
 LOCAL_ONE`, `QUORUM` for the role `cassandra`, whose rows DSE 5.1 reads at `QUORUM`; DSE logs the ERROR `Unexpected
 exception during request`); with `system_auth` or `dse_security` at one replica, its new logins fail too: do this item
-before any other restart of this section, except step 0's when the nodes run different releases (item 1b's restarts and
+before any other restart of this section, except those of an upgrade within DSE 5.1 in step 0 (item 1b's restarts and
 snitch move, and the order of work's restart of the `dse.yaml` and `cassandra.yaml` changes); `dse_security` follows the
 same rule, with one data center too; the preflight does not check it. The preflight blocks while a data center has no
 replica of `system_auth` or fewer nodes than its `LOCAL_QUORUM` needs (`SYSTEM_AUTH_REPLICATION`). The rule and the
@@ -480,15 +487,15 @@ is upgraded.
   written down at section 1 item 0 listing exactly the DSE 5.1 nodes and another listing exactly the upgraded nodes;
   after the last node, one version listing every node (as F1 requires); no `UNREACHABLE` line (a node down, or that did
   not answer in time): stop on one.
-- <a id="s3a-p3"></a>P3. `dse -v` gives 5.1.51 on every DSE 5.1 node.
+- <a id="s3a-p3"></a>P3. `dse -v` gives a 5.1 release from 5.1.24 (`5.1.<n>`) on every node not yet upgraded.
 - <a id="s3a-p4"></a>P4. On the next node,
   `find <data_dir> -name '*-Data.db' -not -path '*/snapshots/*' -not -path '*/backups/*' | grep -v '/me-'` prints
   nothing.
 - <a id="s3a-p5"></a>P5. `nodetool compactionstats` shows no Validation or Anticompaction, and `nodetool netstats` says
   `Not sending any streams`.
 - <a id="s3a-p6"></a>P6. `nodetool compatstatus` on every upgraded node: `Storage compatibility mode   : DSE_5_1`, and
-  under `DSE peers` one line per DSE 5.1 node, `<address>:<port> release 3.11.3.5151, NET_VERSION 11`, followed by `,
-  DSE 5.1.51` when the node gossips its DSE version; `NET_VERSION unknown`, with possibly `release unknown` and no `,
+  under `DSE peers` one line per DSE 5.1 node, `<address>:<port> release 3.11.3.<build>, NET_VERSION 11`, followed by `,
+  DSE 5.1.<n>` when the node gossips its DSE version; `NET_VERSION unknown`, with possibly `release unknown` and no `,
   DSE …` part, for a DSE 5.1 node whose gossip has not reached this node yet: check again; no `schema push (ignored)`
   line under `Requests refused (upgrade)`.
 - <a id="s3a-p7"></a>P7. Every driver pins native protocol V4, and `cqlsh` too, as the application teams confirmed
@@ -609,8 +616,9 @@ system tables HCD 2.0 does not have, such as `schema_keyspaces`, `schema_columnf
 <a id="s3b-step5"></a>**5.** While a DSE 5.1 node remains, on a DSE 5.1 node: `nodetool gossipinfo` shows the upgraded
 node with a DSE state (`X_11_PADDING`, the name DSE 5.1's nodetool gives it) holding `"dse_version":"5.1.51"`, and
 `SELECT peer, dse_version FROM system.peers WHERE peer = '<upgraded node address>'` shows `5.1.51`: expected. The
-upgraded node gossips the release DSE 5.1 nodes run, so that their version gates stay as in a cluster of DSE 5.1 nodes;
-a start with the system property `cassandra.storage_compatibility_mode.dse_version` set is refused (appendix A.1).
+upgraded node gossips this DSE 5.1 release, whatever the patch release of the DSE 5.1 nodes, so that their version gates
+stay as in a cluster of DSE 5.1 nodes; a start with the system property
+`cassandra.storage_compatibility_mode.dse_version` set is refused (appendix A.1).
 
 <a id="s3b-step6"></a>**6.** After a DSE 5.1 node restarts, wait until every upgraded node shows it `UN` before the next
 step.
@@ -734,20 +742,20 @@ the snapshot.
    `SNAPSHOT_MISSING` or `SNAPSHOT_AMBIGUOUS`). `PENDING_BATCHES` reads `batches in system.batches, which the drain does
    not replay: <n>`, and `COMMITLOG_UNFLUSHED` `commit log segments holding mutations the rollback would lose (count),
    so the node was not drained after they were written: <list>`, with the remedies of step 4. It checks each sstable of
-   DSE 5.1.51's tables of `system` and `system_schema` against the definition of its table in the node's
+   DSE 5.1's tables of `system` and `system_schema` against the definition of its table in the node's
    `system_schema.columns`, and the indexes of `system_schema.indexes`: on `SSTABLE_HEADER` (`sstables of system and
-   system_schema whose serialization header DSE 5.1.51's definition of their table does not match: <keyspace>.<table>
+   system_schema whose serialization header DSE 5.1's definition of their table does not match: <keyspace>.<table>
    <file> (<what differs>), …`; a table created or altered in the mode with `allow_ddl` leaves such an sstable of
-   `system_schema.tables`), `SCHEMA_DEFINITIONS` (`system_schema defines tables of system and system_schema DSE 5.1.51
+   `system_schema.tables`), `SCHEMA_DEFINITIONS` (`system_schema defines tables of system and system_schema DSE 5.1
    does not have, so its definitions of these keyspaces were written by this software: <list>`) or `SAI_INDEXES` (`SAI
-   indexes in system_schema.indexes, whose class DSE 5.1.51 does not have: <list>`), take the rollback from the snapshot
+   indexes in system_schema.indexes, whose class DSE 5.1 does not have: <list>`), take the rollback from the snapshot
    from its step 4 (steps 0 to 3 are done); on `SCHEMA_UNREADABLE` (`cannot read system_schema.columns of the data
    directories: <error>`, or `system_schema.indexes`) or `OWN_TABLES_UNREADABLE` (`cannot list the directories of this
    software's own tables, whose files the rollback removes: <list>`), run the check again as root or as DSE's OS user;
    if `SCHEMA_UNREADABLE` stays, take the rollback from the snapshot from its step 4, and if `OWN_TABLES_UNREADABLE`
    stays, stop and report it to the upgrade owner. It also reads `system.local` and `system.paxos`: on `RELEASE_VERSION`
-   (`system.local records the release version <version>, which DSE 5.1.51 cannot parse at its start`) or
-   `PAXOS_WITHOUT_TTL` (`system.paxos holds cells written without a TTL, which DSE 5.1.51 never purges`, after a run of
+   (`system.local records the release version <version>, which DSE 5.1 cannot parse at its start`) or
+   `PAXOS_WITHOUT_TTL` (`system.paxos holds cells written without a TTL, which DSE 5.1 never purges`, after a run of
    the node with `paxos_state_purging` other than `legacy`), take the rollback from the snapshot from its step 4; on
    `LOCAL_UNREADABLE` or `PAXOS_UNREADABLE` (`cannot read system.local of the data directories: <error>`, the same for
    `system.paxos`), as for `SCHEMA_UNREADABLE`; on `NODE_DATA_MISSING` (`no row of system.local in <directories>, so
@@ -757,20 +765,20 @@ the snapshot.
    finding remains (the one exception: `MARKER_NOT_FOUND`, as step 4 says).
 3. <a id="s4-ip3"></a>Remove every path the check's `ROLLBACK_REMOVES` note lists (in place it lists every path, as
    `inputs.to_remove` of its JSON report does): HCD 2.0's commit log segments (`CommitLog-7-*.log`), its saved caches
-   (`saved_caches/*`), and the files of HCD 2.0's own tables of `system` and `system_schema`, those DSE 5.1.51 does not
+   (`saved_caches/*`), and the files of HCD 2.0's own tables of `system` and `system_schema`, those DSE 5.1 does not
    have (`peers_v2`, `_paxos_repair_state` and the others; their directories, snapshots and backups stay): DSE 5.1 does
    not load them, and a later upgrade of the node would take them as they are, though DSE 5.1 changes its own tables
    meanwhile (its peers, its Paxos proposals). Keep everything else (its `ROLLBACK_KEEPS` note lists part of it):
    `<metadata_directory>/dse-upgrade-in-progress` and `dse51-resource-index-fill-owed` (as step 6 says), the hints files
    of version 1 with their `.crc32` and `-Statistics.hints` companions, DSE 5.1's own commit log segments
-   (`CommitLog-6-*.log`), which DSE 5.1 replays, the `me` sstables, and DSE 5.1.51's tables of `system` and
+   (`CommitLog-6-*.log`), which DSE 5.1 replays, the `me` sstables, and DSE 5.1's tables of `system` and
    `system_schema` as they are; the `SAI+` component files as step 6 says. Then the drop-in `rolled-back.conf`, DSE's
    configuration, the start of DSE 5.1 and the checks after it as the paragraph after the list of step 6 says, without
    `/tmp/paxos-reads-after-start.cql` (in place there are no Paxos reads).
 4. <a id="s4-ip4"></a><a id="s4-logs"></a>What to expect in the logs at the start of DSE 5.1: the INFO `Detected version
-   upgrade from <version> to 3.11.3.5151, snapshotting system keyspace`, where `<version>` is the `release_version` HCD
-   2.0 recorded in `system.local`, with which DSE 5.1 takes a snapshot of the `system` tables, tagged
-   `<timestamp>-upgrade-<version>-3.11.3.5151` (`nodetool clearsnapshot -t <tag>` removes it once it is no longer
+   upgrade from <version> to 3.11.3.<build>, snapshotting system keyspace`, where `<version>` is the `release_version`
+   HCD 2.0 recorded in `system.local`, with which DSE 5.1 takes a snapshot of the `system` tables, tagged
+   `<timestamp>-upgrade-<version>-3.11.3.<build>` (`nodetool clearsnapshot -t <tag>` removes it once it is no longer
    wanted); the WARN `Could not retrieve last known DSE version from system.local.`, after which DSE 5.1 goes on with
    its start. The node can be upgraded again later with section 3: its marker stays, and its section 3b step 1 takes a
    new `pre-hcd-*` snapshot, so remove the one of this upgrade first (`nodetool clearsnapshot -t pre-hcd-<UTC
@@ -856,7 +864,7 @@ count, whatever its exit):
      and keeps exit 1): the Paxos state of the upgrade of those partitions is lost at the rollback, and an open proposal
      of the snapshot can replay over newer data; accept that, or do not roll back. The remedy of each problem it reports
      is in [PREFLIGHT.md](PREFLIGHT.md) section 7.
-   * `--rollback-check` exits 0 when DSE 5.1.51 can start on the files left without losing what they hold (warnings
+   * `--rollback-check` exits 0 when DSE 5.1 can start on the files left without losing what they hold (warnings
      allowed), 1 on a blocking finding, 2 on a usage or inspection error. It reads DSE's `cassandra.yaml`; pass
      `--commitlog-dir`, `--hints-dir`, `--metadata-dir` or `--saved-caches-dir` when HCD 2.0's `cassandra.yaml` sets
      other directories than DSE's, and `--snapshot <tag>` (without it the check takes the only `pre-hcd-*` snapshot, as
@@ -1056,8 +1064,8 @@ one more rolling restart sets `NONE` (below).
 
 ### <a id="s6-view-row"></a>The row a failed `UNRESTRICT ROWS` on a view leaves
 
-On DSE 5.1.51, `UNRESTRICT ROWS` on a view fails and leaves, on the node that ran it, a row of `system_schema.tables`
-named after the view; neither DSE 5.1.51 nor HCD 2.0 starts that node again with it. The preflight reports it
+On DSE 5.1, `UNRESTRICT ROWS` on a view fails and leaves, on the node that ran it, a row of `system_schema.tables`
+named after the view; neither DSE 5.1 nor HCD 2.0 starts that node again with it. The preflight reports it
 (`VIEW_TABLE_ROW`), and an upgraded node fails to load the schema with it. The repair ends with the drop of the view, as
 every view is dropped (section 1 item 2).
 
@@ -1330,7 +1338,8 @@ brackets); "refuses" means an upgraded node also refuses to start, "fails" that 
 
 | Feature or setting | What to do on DSE 5.1 | Check |
 |---|---|---|
-| A release other than 5.1.51 | DSE's own upgrade to 5.1.51 on every node | blocks [`DSE_RELEASE`, `MIXED_RELEASES`, `PEER_RELEASE`] |
+| A release of another line than DSE 5.1 (DSE 5.0 and earlier, DSE 6) | out of scope | blocks [`DSE_RELEASE`, `MIXED_RELEASES`, `PEER_RELEASE`] |
+| DSE 5.1 before 5.1.24 | upgrade within DSE 5.1 (section 1, "Required DSE release") | blocks [`DSE_RELEASE`, `MIXED_RELEASES`] |
 | sstables below `me` | `nodetool upgradesstables` (section 1 item 2) | blocks [`SSTABLE_FORMAT`] |
 | Expiration times past 2038 that an earlier release overflowed | `nodetool scrub --reinsert-overflowed-ttl` on every node (section 1 item 2) | not checked |
 | `COMPACT STORAGE` tables | `ALTER TABLE … DROP COMPACT STORAGE`, after `upgradesstables`; the data stays, but CQL then shows the columns `COMPACT STORAGE` hid (such as `column1` and `value`) and may show regular columns as static: adapt the applications to the table's new columns first, or instead move the data on DSE to a new table without `COMPACT STORAGE` | blocks [`COMPACT_STORAGE`] |

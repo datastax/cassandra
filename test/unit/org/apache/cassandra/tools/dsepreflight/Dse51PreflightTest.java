@@ -438,24 +438,85 @@ public class Dse51PreflightTest
         .isEqualTo("system.peers records no peer: this node is counted as a single node");
     }
 
+    /**
+     * DSE 5.1 from 5.1.24 is accepted, in DSE_5_1, and peers of another patch release of 5.1 warn; an earlier release
+     * blocks, on the node and as a peer, read from its dse_version or else from its release. A release older than
+     * 5.1.51, the one recommended before the upgrade, warns, on the node and as a peer.
+     */
     @Test
-    public void anotherReleaseBlocks() throws IOException
+    public void dse51BeforeTheFirstAcceptedReleaseBlocks() throws IOException
     {
         Dse51NodeFixture node = thriftOff();
         node.writeRows("system", "local", List.of("key"), List.of(),
-                       row("local").with("release_version", "3.11.3.5150").with("dse_version", "5.1.50"));
+                       row("local").with("release_version", "3.11.3.5124").with("dse_version", "5.1.24"));
+        Files.writeString(node.dseHome.resolve("ds_version.txt"), "DSVersion=5.1.24\n");
+        DsePreflightTest.Run run = assertReady(run(node));
+        assertThat(run.messages("DSE_RELEASE"))
+        .isEqualTo("DSE 5.1.24 is older than 5.1.51: updating to it or a later release of its line is recommended " +
+                   "before the upgrade\n" +
+                   "DSE 5.1.24 is accepted");
+        assertThat(run.report.storageCompatibilityMode).isEqualTo("DSE_5_1");
+        assertThat(run.out).contains("storage_compatibility_mode to set: DSE_5_1");
+        assertThat(run.findings("MIXED_RELEASES")).extracting(f -> f.severity)
+                                                  .containsExactly(Finding.Severity.WARNING);
+        assertThat(run.messages("MIXED_RELEASES"))
+        .isEqualTo("this node runs 3.11.3.5124, peers (system.peers) of other patch releases of the same DSE line: " +
+                   "127.0.51.12 3.11.3.5151 (DSE 5.1.51), 127.0.51.13 3.11.3.5151 (DSE 5.1.51)");
+
+        String why = "the nodetool scrub of earlier releases can reset the deletion time of tombstones";
+        Dse51NodeFixture earlier = thriftOff();
+        earlier.writeRows("system", "local", List.of("key"), List.of(),
+                          row("local").with("release_version", "3.11.3.5123").with("dse_version", "5.1.23"));
+        Files.writeString(earlier.dseHome.resolve("ds_version.txt"), "DSVersion=5.1.23\n");
+        DsePreflightTest.Run blocked = assertBlocked(run(earlier), "DSE_RELEASE");
+        assertThat(blocked.messages("DSE_RELEASE"))
+        .isEqualTo("DSE 5.1.23 is before 5.1.24, the first release of its line the upgrade accepts: " + why);
+        assertThat(blocked.report.storageCompatibilityMode).isNull();
+
+        Dse51NodeFixture withPeers = thriftOff();
+        withPeers.writeRows("system", "peers", List.of("peer"), List.of(),
+                            row(InetAddress.getByName("127.0.51.14")).with("dse_version", "5.1.23"),
+                            row(InetAddress.getByName("127.0.51.15")).with("release_version", "3.11.3.5123"),
+                            row(InetAddress.getByName("127.0.51.16")).with("release_version", "3.11.3.5124"),
+                            row(InetAddress.getByName("127.0.51.17")).with("release_version", "3.11.3.5150"));
+        DsePreflightTest.Run peers = assertBlocked(run(withPeers), "MIXED_RELEASES");
+        assertThat(peers.messages("MIXED_RELEASES"))
+        .startsWith("peers (system.peers) of a release before the first of its line the upgrade accepts (5.1.24), " +
+                    why + ": 127.0.51.14 (DSE 5.1.23), 127.0.51.15 3.11.3.5123\n" +
+                    "this node runs 3.11.3.5151, peers (system.peers) of other patch releases of the same DSE line: ")
+        .contains("127.0.51.16 3.11.3.5124").contains("127.0.51.17 3.11.3.5150");
+        assertThat(peers.messages("PEER_RELEASE_OLD"))
+        .startsWith("peers (system.peers) older than the release of their line recommended before the upgrade " +
+                    "(5.1.51): ")
+        .contains("127.0.51.16 3.11.3.5124").contains("127.0.51.17 3.11.3.5150");
+        assertThat(peers.findings("DSE_RELEASE")).extracting(f -> f.severity).containsExactly(Finding.Severity.INFO);
+    }
+
+    /** Without dse_version, a DSE 5.1 node is named by its release. */
+    @Test
+    public void aDse51NodeWithoutItsDseVersionIsNamedByItsRelease() throws IOException
+    {
+        Dse51NodeFixture node = thriftOff();
+        // a null value is a tombstone, newer than DSE's cell
+        node.writeRows("system", "local", List.of("key"), List.of(), row("local").with("dse_version", null));
+        DsePreflightTest.Run run = run(node);
+        assertThat(run.report.node.dseVersion).isNull();
+        assertThat(run.messages("DSE_RELEASE")).isEqualTo("DSE 5.1 (release 3.11.3.5151) is accepted");
+        assertThat(run.report.storageCompatibilityMode).isEqualTo("DSE_5_1");
+    }
+
+    /** A release that is not DSE 5.1's blocks, DSE 5.0's here. */
+    @Test
+    public void aReleaseOtherThanDse51Blocks() throws IOException
+    {
+        Dse51NodeFixture node = thriftOff();
+        node.writeRows("system", "local", List.of("key"), List.of(),
+                       row("local").with("release_version", "3.0.15.5015").with("dse_version", "5.0.15"));
         DsePreflightTest.Run run = assertBlocked(run(node), "DSE_RELEASE");
-        assertThat(run.messages("DSE_RELEASE")).isEqualTo("system.local records the release 3.11.3.5150 and " +
-                                                          "dse_version 5.1.50, not DSE 5.1.51");
+        assertThat(run.messages("DSE_RELEASE")).isEqualTo("system.local records the release 3.0.15.5015 and " +
+                                                          "dse_version 5.0.15, not DSE 5.1");
         assertThat(run.report.storageCompatibilityMode).isNull();
         assertBlocked(run, "INSTALLED_RELEASE_MISMATCH");
-
-        assertThat(NodeInspector.isDse51551("3.11.3.5151", "5.1.51")).isTrue();
-        assertThat(NodeInspector.isDse51551(null, "5.1.51")).isTrue();
-        assertThat(NodeInspector.isDse51551("3.11.3.5151", null)).isTrue();
-        assertThat(NodeInspector.isDse51551(null, null)).isFalse();
-        assertThat(NodeInspector.isDse51551("3.11.3.5151", "5.1.50")).isFalse();
-        assertThat(NodeInspector.isDse51551("4.0.0.6926", "6.9.26")).isFalse();
     }
 
     @Test
@@ -472,18 +533,38 @@ public class Dse51PreflightTest
                        // dse_version alone: another DSE 5.1 release, and one that cannot be told
                        row(InetAddress.getByName("127.0.51.15")).with("dse_version", "5.1.50"),
                        row(InetAddress.getByName("127.0.51.16")).with("data_center", "Cassandra"),
+                       // a release that is not a version, beside a dse_version of DSE 5.1
+                       row(InetAddress.getByName("127.0.51.21")).with("release_version", "not a version")
+                                                                .with("dse_version", "5.1.51"),
                        row(InetAddress.getByName("127.0.51.17")).with("release_version", Dse51Fixtures.RELEASE_VERSION)
-                                                                .with("workloads", Set.of("Search")));
+                                                                .with("workloads", Set.of("Search")),
+                       // another line: DSE 5.0 by its dse_version alone; a synthetic pair, a release of DSE 5.1's
+                       // form with DSE 5.0's dse_version, for the check of the dse_version; DSE 5.0's own release
+                       row(InetAddress.getByName("127.0.51.18")).with("dse_version", "5.0.15"),
+                       row(InetAddress.getByName("127.0.51.19")).with("release_version", "3.11.3.5015")
+                                                                .with("dse_version", "5.0.15"),
+                       row(InetAddress.getByName("127.0.51.20")).with("release_version", "3.0.15.5015")
+                                                                .with("dse_version", "5.0.15"));
         DsePreflightTest.Run run = assertBlocked(run(node), "MIXED_RELEASES");
+        assertThat(run.findings("MIXED_RELEASES")).extracting(f -> f.severity)
+                                                  .containsExactlyInAnyOrder(Finding.Severity.BLOCKING,
+                                                                             Finding.Severity.WARNING);
         assertThat(run.messages("MIXED_RELEASES"))
-        .isEqualTo("this node runs 3.11.3.5151, peers (system.peers) 127.0.51.12 3.11.3.5150 (DSE 5.1.50), " +
-                   "127.0.51.15 (DSE 5.1.50)");
-        assertThat(run.messages("PEER_RELEASE_UNKNOWN")).endsWith(": 127.0.51.16");
+        .isEqualTo("this node runs 3.11.3.5151, peers (system.peers) of another DSE line: 127.0.51.18 (DSE 5.0.15), " +
+                   "127.0.51.19 3.11.3.5015 (DSE 5.0.15)\n" +
+                   "this node runs 3.11.3.5151, peers (system.peers) of other patch releases of the same DSE line: " +
+                   "127.0.51.12 3.11.3.5150 (DSE 5.1.50), 127.0.51.15 (DSE 5.1.50)");
+        assertThat(run.messages("PEER_RELEASE_UNKNOWN")).contains("127.0.51.16")
+                                                        .contains("127.0.51.21 (release \"not a version\")");
+        assertThat(run.findings("PEER_RELEASE_OLD")).extracting(f -> f.severity)
+                                                    .containsExactly(Finding.Severity.WARNING);
+        assertThat(run.messages("PEER_RELEASE_OLD")).contains("127.0.51.12 3.11.3.5150")
+                                                    .contains("127.0.51.15 (DSE 5.1.50)");
         assertThat(run.messages("NON_CORE_WORKLOAD"))
         .isEqualTo("peer 127.0.51.17 (system.peers) records DSE workloads other than Cassandra: workloads [Search]");
         assertThat(run.messages("PEER_RELEASE"))
-        .isEqualTo("peers recorded with a release that is neither DSE 5.1 nor HCD 2.0: 127.0.51.13 (release " +
-                   "4.0.0.6926)");
+        .isEqualTo("peers recorded with a release that is neither DSE 5.1 nor HCD 2.0: 127.0.51.20 (release " +
+                   "3.0.15.5015), 127.0.51.13 (release 4.0.0.6926)");
         assertThat(run.messages("UPGRADED_PEERS")).contains("127.0.51.14 (release " + release + ')');
         assertThat(run.report.peers).filteredOn(p -> p.upgraded)
                                     .extracting(p -> p.address)
@@ -910,7 +991,12 @@ public class Dse51PreflightTest
 
         DseNodeFixture dse6 = DseNodeFixture.create(temporaryFolder.newFolder().toPath());
         DsePreflightTest.run(reports.resolve("dse6.json"), dse6.args());
-        assertThat(ClusterAggregate.aggregate(reports).findings).extracting(f -> f.code).contains("MIXED_RELEASES");
+        List<Finding> mixed = new ArrayList<>(ClusterAggregate.aggregate(reports).findings);
+        mixed.removeIf(f -> !f.code.equals("MIXED_RELEASES"));
+        assertThat(mixed).hasSize(1);
+        assertThat(mixed.get(0).severity).isEqualTo(Finding.Severity.BLOCKING);
+        assertThat(mixed.get(0).message).startsWith("the nodes record release_version of different DSE lines: ")
+                                        .contains("3.11.3.5151 on ");
     }
 
     /**
