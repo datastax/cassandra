@@ -575,6 +575,8 @@ public class StorageProxy implements StorageProxyMBean
         sensors.registerSensor(requestContext, Type.READ_COST);
         sensors.registerSensor(requestContext, Type.WRITE_COST);
         sensors.registerSensor(requestContext, Type.TOTAL_COST);
+        sensors.registerSensor(requestContext, Type.TOTAL_COST_BYTES);
+        sensors.registerSensor(requestContext, Type.TOTAL_COST_TIME);
         RequestTracker.instance.set(sensors);
         try
         {
@@ -1304,6 +1306,8 @@ public class StorageProxy implements StorageProxyMBean
         Context requestContext = Context.from(sensors);
         sensors.registerSensor(requestContext, Type.WRITE_COST);
         sensors.registerSensor(requestContext, Type.TOTAL_COST);
+        sensors.registerSensor(requestContext, Type.TOTAL_COST_BYTES);
+        sensors.registerSensor(requestContext, Type.TOTAL_COST_TIME);
         try
         {
             for (IMutation mutation : mutations)
@@ -1667,6 +1671,8 @@ public class StorageProxy implements StorageProxyMBean
         Context requestContext = Context.from(sensors);
         sensors.registerSensor(requestContext, Type.WRITE_COST);
         sensors.registerSensor(requestContext, Type.TOTAL_COST);
+        sensors.registerSensor(requestContext, Type.TOTAL_COST_BYTES);
+        sensors.registerSensor(requestContext, Type.TOTAL_COST_TIME);
         for (Mutation mutation : mutations)
         {
             for (PartitionUpdate pu : mutation.getPartitionUpdates())
@@ -2387,6 +2393,8 @@ public class StorageProxy implements StorageProxyMBean
         if (consistencyLevel.isSerialConsistency())
             requestSensors.registerSensor(requestContext, Type.WRITE_COST); // covers the Paxos write work of SERIAL/LOCAL_SERIAL reads
         requestSensors.registerSensor(requestContext, Type.TOTAL_COST);
+        requestSensors.registerSensor(requestContext, Type.TOTAL_COST_BYTES);
+        requestSensors.registerSensor(requestContext, Type.TOTAL_COST_TIME);
         RequestTracker.instance.set(requestSensors);
         PartitionIterator partitions = read(group, consistencyLevel, clientState, requestTime, readTracker);
         partitions = PartitionIterators.filteredRowTrackingIterator(partitions, readTracker::onFilteredPartition, readTracker::onFilteredRow, readTracker::onFilteredRow);
@@ -2952,6 +2960,8 @@ public class StorageProxy implements StorageProxyMBean
         Context requestContext = Context.from(sensors);
         sensors.registerSensor(requestContext, Type.READ_COST);
         sensors.registerSensor(requestContext, Type.TOTAL_COST);
+        sensors.registerSensor(requestContext, Type.TOTAL_COST_BYTES);
+        sensors.registerSensor(requestContext, Type.TOTAL_COST_TIME);
         RequestTracker.instance.set(sensors);
 
         PartitionIterator partitions = RangeCommands.partitions(command, consistencyLevel, requestTime, readTracker);

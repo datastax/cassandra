@@ -64,5 +64,15 @@ public enum Type
      * the combined cost of all read and write operations within a single request (as a request might have multiple
      * "cost sensors", i.e. a batch across different tables, each with their own "cost sensor").
      */
-    TOTAL_COST;
+    TOTAL_COST,
+
+    /**
+     * Portion of the total request cost contributed by byte counts (read, write, and index write bytes).
+     */
+    TOTAL_COST_BYTES,
+
+    /**
+     * Portion of the total request cost contributed by execution time (read and write execution time).
+     */
+    TOTAL_COST_TIME;
 }

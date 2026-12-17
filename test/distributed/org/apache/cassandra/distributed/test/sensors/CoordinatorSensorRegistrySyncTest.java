@@ -340,12 +340,16 @@ public class CoordinatorSensorRegistrySyncTest extends TestBaseImpl
             double readCostBefore = registryValueOnNode(null, Type.READ_COST);
             double writeCostBefore = registryValueOnNode(null, Type.WRITE_COST);
             double totalCostBefore = registryValueOnNode(null, Type.TOTAL_COST);
+            double totalCostBytesBefore = registryValueOnNode(null, Type.TOTAL_COST_BYTES);
+            double totalCostTimeBefore = registryValueOnNode(null, Type.TOTAL_COST_TIME);
             ResultMessage<?> result = executeWithResultSerial(withKeyspace("SELECT * FROM %s." + tbl + " WHERE pk = 1"), serialCL);
             if (!(result instanceof ResultMessage.Rows))
                 throw new AssertionError("SELECT expected ResultMessage.Rows but got: " + result);
             r.set(new double[]{ registryValueOnNode(null, Type.READ_COST) - readCostBefore,
                                 registryValueOnNode(null, Type.WRITE_COST) - writeCostBefore,
-                                registryValueOnNode(null, Type.TOTAL_COST) - totalCostBefore });
+                                registryValueOnNode(null, Type.TOTAL_COST) - totalCostBefore,
+                                registryValueOnNode(null, Type.TOTAL_COST_BYTES) - totalCostBytesBefore,
+                                registryValueOnNode(null, Type.TOTAL_COST_TIME) - totalCostTimeBefore });
         }).accept(coordinatorRef);
 
         double[] delta = coordinatorRef.get();
@@ -359,6 +363,15 @@ public class CoordinatorSensorRegistrySyncTest extends TestBaseImpl
         Assertions.assertThat(delta[2])
                   .describedAs("%s read must increase coordinator TOTAL_COST by READ_COST + WRITE_COST", serialCL)
                   .isEqualTo(delta[0] + delta[1]);
+        Assertions.assertThat(delta[3])
+                  .describedAs("%s read must increase coordinator TOTAL_COST_BYTES by READ_COST + WRITE_COST", serialCL)
+                  .isEqualTo(delta[0] + delta[1]);
+        Assertions.assertThat(delta[4])
+                  .describedAs("%s read must have 0 coordinator TOTAL_COST_TIME", serialCL)
+                  .isEqualTo(0D);
+        Assertions.assertThat(delta[2])
+                  .describedAs("%s read TOTAL_COST must equal TOTAL_COST_BYTES + TOTAL_COST_TIME", serialCL)
+                  .isEqualTo(delta[3] + delta[4]);
     }
 
     // -------------------------------------------------------------------------

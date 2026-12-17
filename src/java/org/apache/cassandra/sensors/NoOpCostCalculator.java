@@ -29,20 +29,14 @@ public class NoOpCostCalculator implements CostCalculator
     }
 
     @Override
-    public double computeReadCost(RequestSensors sensors)
+    public Cost computeReadCost(RequestSensors sensors)
     {
-        return 0;
+        return new Cost(0.0, 0.0, 0.0);
     }
 
     @Override
-    public double computeWriteCost(RequestSensors sensors)
+    public Cost computeWriteCost(RequestSensors sensors)
     {
-        return 0;
-    }
-
-    @Override
-    public double computeTotalCost(RequestSensors sensors)
-    {
-        return 0;
+        return new Cost(0.0, 0.0, 0.0);
     }
 }

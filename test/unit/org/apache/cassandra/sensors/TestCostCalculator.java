@@ -29,37 +29,41 @@ package org.apache.cassandra.sensors;
  */
 public class TestCostCalculator implements CostCalculator
 {
+    public static volatile double timeMultiplier = 0.0;
+
     @Override
-    public double computeReadCost(RequestSensors sensors)
+    public Cost computeReadCost(RequestSensors sensors)
     {
         if (sensors == null)
-            return 0.0;
+            return new Cost(0.0, 0.0, 0.0);
 
-        return sensors.getSensors(s -> s.getType() == Type.READ_BYTES && !s.getContext().isRequestContext())
-                      .stream()
-                      .mapToDouble(Sensor::getValue)
-                      .sum();
+        double bytes = sensors.getSensors(s -> s.getType() == Type.READ_BYTES && !s.getContext().isRequestContext())
+                              .stream()
+                              .mapToDouble(Sensor::getValue)
+                              .sum();
+        double time = timeMultiplier == 0.0 ? 0.0
+                                            : timeMultiplier * sensors.getSensors(s -> s.getType() == Type.READ_EXECUTION_TIME && !s.getContext().isRequestContext())
+                                                                      .stream()
+                                                                      .mapToDouble(Sensor::getValue)
+                                                                      .sum();
+        return new Cost(bytes + time, bytes, time);
     }
 
     @Override
-    public double computeWriteCost(RequestSensors sensors)
+    public Cost computeWriteCost(RequestSensors sensors)
     {
         if (sensors == null)
-            return 0.0;
+            return new Cost(0.0, 0.0, 0.0);
 
-        return sensors.getSensors(s -> (s.getType() == Type.WRITE_BYTES || s.getType() == Type.INDEX_WRITE_BYTES) && !s.getContext().isRequestContext())
-                      .stream()
-                      .mapToDouble(Sensor::getValue)
-                      .sum();
-    }
-
-    @Override
-    public double computeTotalCost(RequestSensors sensors)
-    {
-        if (sensors == null)
-            return 0.0;
-
-        return sensors.getSensor(Context.from(sensors), Type.READ_COST).map(Sensor::getValue).orElse(0.0)
-               + sensors.getSensor(Context.from(sensors), Type.WRITE_COST).map(Sensor::getValue).orElse(0.0);
+        double bytes = sensors.getSensors(s -> (s.getType() == Type.WRITE_BYTES || s.getType() == Type.INDEX_WRITE_BYTES) && !s.getContext().isRequestContext())
+                              .stream()
+                              .mapToDouble(Sensor::getValue)
+                              .sum();
+        double time = timeMultiplier == 0.0 ? 0.0
+                                            : timeMultiplier * sensors.getSensors(s -> s.getType() == Type.WRITE_EXECUTION_TIME && !s.getContext().isRequestContext())
+                                                                      .stream()
+                                                                      .mapToDouble(Sensor::getValue)
+                                                                      .sum();
+        return new Cost(bytes + time, bytes, time);
     }
 }

@@ -124,6 +124,7 @@ public class CoordinatorCostSensorsTest
     @After
     public void after()
     {
+        TestCostCalculator.timeMultiplier = 0.0;
         store.truncateBlocking();
         counterStore.truncateBlocking();
         RequestTracker.instance.set(null);
@@ -150,8 +151,15 @@ public class CoordinatorCostSensorsTest
         double readCost = sensors.getSensor(Context.from(sensors), Type.READ_COST).get().getValue();
         assertThat(readCost).as("READ_COST must equal READ_BYTES").isEqualTo(readBytes);
 
+        double totalCostBytes = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST_BYTES).get().getValue();
+        assertThat(totalCostBytes).as("TOTAL_COST_BYTES must equal READ_COST for a pure read").isEqualTo(readCost);
+
+        double totalCostTime = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST_TIME).get().getValue();
+        assertThat(totalCostTime).as("TOTAL_COST_TIME must be 0 for a pure read").isEqualTo(0.0);
+
         double totalCost = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST).get().getValue();
         assertThat(totalCost).as("TOTAL_COST must equal READ_COST for a pure read").isEqualTo(readCost);
+        assertThat(totalCost).as("TOTAL_COST must equal TOTAL_COST_BYTES + TOTAL_COST_TIME").isEqualTo(totalCostBytes + totalCostTime);
 
         // Cost sensors must also be reflected in the global registry
         assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.READ_COST))
@@ -160,6 +168,12 @@ public class CoordinatorCostSensorsTest
         assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST))
                 .isPresent()
                 .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(totalCost));
+        assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST_BYTES))
+                .isPresent()
+                .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(totalCostBytes));
+        assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST_TIME))
+                .as("Zero-valued TOTAL_COST_TIME is not synced to global registry")
+                .isEmpty();
     }
 
     // ── Single-partition SELECT ────────────────────────────────────────────────────
@@ -182,8 +196,15 @@ public class CoordinatorCostSensorsTest
         double readCost = sensors.getSensor(Context.from(sensors), Type.READ_COST).get().getValue();
         assertThat(readCost).as("READ_COST must equal READ_BYTES").isEqualTo(readBytes);
 
+        double totalCostBytes = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST_BYTES).get().getValue();
+        assertThat(totalCostBytes).as("TOTAL_COST_BYTES must equal READ_COST for a pure read").isEqualTo(readCost);
+
+        double totalCostTime = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST_TIME).get().getValue();
+        assertThat(totalCostTime).as("TOTAL_COST_TIME must be 0 for a pure read").isEqualTo(0.0);
+
         double totalCost = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST).get().getValue();
         assertThat(totalCost).as("TOTAL_COST must equal READ_COST for a pure read").isEqualTo(readCost);
+        assertThat(totalCost).as("TOTAL_COST must equal TOTAL_COST_BYTES + TOTAL_COST_TIME").isEqualTo(totalCostBytes + totalCostTime);
 
         assertThat(sensors.getSensor(Context.from(sensors), Type.WRITE_COST))
                 .as("WRITE_COST must not be registered for a non-SERIAL read")
@@ -195,6 +216,12 @@ public class CoordinatorCostSensorsTest
         assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST))
                 .isPresent()
                 .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(totalCost));
+        assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST_BYTES))
+                .isPresent()
+                .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(totalCostBytes));
+        assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST_TIME))
+                .as("Zero-valued TOTAL_COST_TIME is not synced to global registry")
+                .isEmpty();
     }
 
     // ── SERIAL read ───────────────────────────────────────────────────────────────
@@ -255,8 +282,15 @@ public class CoordinatorCostSensorsTest
         double writeCost = sensors.getSensor(Context.from(sensors), Type.WRITE_COST).get().getValue();
         assertThat(writeCost).as("WRITE_COST must equal WRITE_BYTES for %s read", serialCL).isEqualTo(writeBytes);
 
+        double totalCostBytes = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST_BYTES).get().getValue();
+        assertThat(totalCostBytes).as("TOTAL_COST_BYTES must equal READ_COST + WRITE_COST for %s read", serialCL).isEqualTo(readCost + writeCost);
+
+        double totalCostTime = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST_TIME).get().getValue();
+        assertThat(totalCostTime).as("TOTAL_COST_TIME must be 0 for %s read", serialCL).isEqualTo(0.0);
+
         double totalCost = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST).get().getValue();
         assertThat(totalCost).as("TOTAL_COST must equal READ_COST + WRITE_COST for %s read", serialCL).isEqualTo(readCost + writeCost);
+        assertThat(totalCost).as("TOTAL_COST must equal TOTAL_COST_BYTES + TOTAL_COST_TIME").isEqualTo(totalCostBytes + totalCostTime);
 
         assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.READ_COST))
                 .isPresent()
@@ -267,6 +301,12 @@ public class CoordinatorCostSensorsTest
         assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST))
                 .isPresent()
                 .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(totalCost));
+        assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST_BYTES))
+                .isPresent()
+                .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(totalCostBytes));
+        assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST_TIME))
+                .as("Zero-valued TOTAL_COST_TIME is not synced to global registry")
+                .isEmpty();
     }
 
     // ── INSERT ────────────────────────────────────────────────────────────────────
@@ -290,8 +330,15 @@ public class CoordinatorCostSensorsTest
         assertThat(writeCost).as("WRITE_COST must equal WRITE_BYTES + INDEX_WRITE_BYTES")
                              .isEqualTo(writeBytes); // no secondary index, so index bytes = 0
 
+        double totalCostBytes = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST_BYTES).get().getValue();
+        assertThat(totalCostBytes).as("TOTAL_COST_BYTES must equal WRITE_COST for a pure write").isEqualTo(writeCost);
+
+        double totalCostTime = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST_TIME).get().getValue();
+        assertThat(totalCostTime).as("TOTAL_COST_TIME must be 0 for a pure write").isEqualTo(0.0);
+
         double totalCost = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST).get().getValue();
         assertThat(totalCost).as("TOTAL_COST must equal WRITE_COST for a pure write").isEqualTo(writeCost);
+        assertThat(totalCost).as("TOTAL_COST must equal TOTAL_COST_BYTES + TOTAL_COST_TIME").isEqualTo(totalCostBytes + totalCostTime);
 
         assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.WRITE_COST))
                 .isPresent()
@@ -299,6 +346,12 @@ public class CoordinatorCostSensorsTest
         assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST))
                 .isPresent()
                 .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(totalCost));
+        assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST_BYTES))
+                .isPresent()
+                .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(totalCostBytes));
+        assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST_TIME))
+                .as("Zero-valued TOTAL_COST_TIME is not synced to global registry")
+                .isEmpty();
     }
 
     // ── Unlogged batch INSERT ──────────────────────────────────────────────────────
@@ -324,12 +377,28 @@ public class CoordinatorCostSensorsTest
         double writeCost = sensors.getSensor(Context.from(sensors), Type.WRITE_COST).get().getValue();
         assertThat(writeCost).as("WRITE_COST must equal WRITE_BYTES for unlogged batch").isEqualTo(writeBytes);
 
+        double totalCostBytes = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST_BYTES).get().getValue();
+        assertThat(totalCostBytes).as("TOTAL_COST_BYTES must equal WRITE_COST for a pure write").isEqualTo(writeCost);
+
+        double totalCostTime = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST_TIME).get().getValue();
+        assertThat(totalCostTime).as("TOTAL_COST_TIME must be 0 for a pure write").isEqualTo(0.0);
+
         double totalCost = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST).get().getValue();
         assertThat(totalCost).as("TOTAL_COST must equal WRITE_COST for a pure write").isEqualTo(writeCost);
+        assertThat(totalCost).as("TOTAL_COST must equal TOTAL_COST_BYTES + TOTAL_COST_TIME").isEqualTo(totalCostBytes + totalCostTime);
 
         assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.WRITE_COST))
                 .isPresent()
                 .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(writeCost));
+        assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST))
+                .isPresent()
+                .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(totalCost));
+        assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST_BYTES))
+                .isPresent()
+                .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(totalCostBytes));
+        assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST_TIME))
+                .as("Zero-valued TOTAL_COST_TIME is not synced to global registry")
+                .isEmpty();
     }
 
     // ── Logged batch INSERT ────────────────────────────────────────────────────────
@@ -355,8 +424,15 @@ public class CoordinatorCostSensorsTest
         double writeCost = sensors.getSensor(Context.from(sensors), Type.WRITE_COST).get().getValue();
         assertThat(writeCost).as("WRITE_COST must equal WRITE_BYTES for logged batch").isEqualTo(writeBytes);
 
+        double totalCostBytes = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST_BYTES).get().getValue();
+        assertThat(totalCostBytes).as("TOTAL_COST_BYTES must equal WRITE_COST for a pure write").isEqualTo(writeCost);
+
+        double totalCostTime = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST_TIME).get().getValue();
+        assertThat(totalCostTime).as("TOTAL_COST_TIME must be 0 for a pure write").isEqualTo(0.0);
+
         double totalCost = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST).get().getValue();
         assertThat(totalCost).as("TOTAL_COST must equal WRITE_COST for a pure write").isEqualTo(writeCost);
+        assertThat(totalCost).as("TOTAL_COST must equal TOTAL_COST_BYTES + TOTAL_COST_TIME").isEqualTo(totalCostBytes + totalCostTime);
 
         assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.WRITE_COST))
                 .isPresent()
@@ -364,6 +440,12 @@ public class CoordinatorCostSensorsTest
         assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST))
                 .isPresent()
                 .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(totalCost));
+        assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST_BYTES))
+                .isPresent()
+                .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(totalCostBytes));
+        assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST_TIME))
+                .as("Zero-valued TOTAL_COST_TIME is not synced to global registry")
+                .isEmpty();
     }
 
     // ── Counter update ────────────────────────────────────────────────────────────
@@ -387,8 +469,15 @@ public class CoordinatorCostSensorsTest
         double writeCost = sensors.getSensor(Context.from(sensors), Type.WRITE_COST).get().getValue();
         assertThat(writeCost).as("WRITE_COST must equal WRITE_BYTES for counter update").isEqualTo(writeBytes);
 
+        double totalCostBytes = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST_BYTES).get().getValue();
+        assertThat(totalCostBytes).as("TOTAL_COST_BYTES must equal WRITE_COST for a counter update").isEqualTo(writeCost);
+
+        double totalCostTime = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST_TIME).get().getValue();
+        assertThat(totalCostTime).as("TOTAL_COST_TIME must be 0 for a counter update").isEqualTo(0.0);
+
         double totalCost = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST).get().getValue();
         assertThat(totalCost).as("TOTAL_COST must equal WRITE_COST for a counter update").isEqualTo(writeCost);
+        assertThat(totalCost).as("TOTAL_COST must equal TOTAL_COST_BYTES + TOTAL_COST_TIME").isEqualTo(totalCostBytes + totalCostTime);
 
         assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.WRITE_COST))
                 .isPresent()
@@ -396,6 +485,12 @@ public class CoordinatorCostSensorsTest
         assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST))
                 .isPresent()
                 .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(totalCost));
+        assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST_BYTES))
+                .isPresent()
+                .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(totalCostBytes));
+        assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST_TIME))
+                .as("Zero-valued TOTAL_COST_TIME is not synced to global registry")
+                .isEmpty();
     }
 
     // ── CAS (INSERT IF NOT EXISTS) ─────────────────────────────────────────────────
@@ -430,8 +525,15 @@ public class CoordinatorCostSensorsTest
         double writeCost = sensors.getSensor(Context.from(sensors), Type.WRITE_COST).get().getValue();
         assertThat(writeCost).as("WRITE_COST must equal WRITE_BYTES").isEqualTo(writeBytes);
 
+        double totalCostBytes = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST_BYTES).get().getValue();
+        assertThat(totalCostBytes).as("TOTAL_COST_BYTES must equal READ_COST + WRITE_COST").isEqualTo(readCost + writeCost);
+
+        double totalCostTime = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST_TIME).get().getValue();
+        assertThat(totalCostTime).as("TOTAL_COST_TIME must be 0 for CAS").isEqualTo(0.0);
+
         double totalCost = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST).get().getValue();
         assertThat(totalCost).as("TOTAL_COST must equal READ_COST + WRITE_COST").isEqualTo(readCost + writeCost);
+        assertThat(totalCost).as("TOTAL_COST must equal TOTAL_COST_BYTES + TOTAL_COST_TIME").isEqualTo(totalCostBytes + totalCostTime);
 
         if (readBytes > 0)
         {
@@ -445,6 +547,51 @@ public class CoordinatorCostSensorsTest
         assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST))
                 .isPresent()
                 .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(totalCost));
+        assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST_BYTES))
+                .isPresent()
+                .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(totalCostBytes));
+        assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST_TIME))
+                .as("Zero-valued TOTAL_COST_TIME is not synced to global registry")
+                .isEmpty();
+    }
+
+    @Test
+    public void testCoordinatorAddsTimeCostWhenConfigured()
+    {
+        try
+        {
+            TestCostCalculator.timeMultiplier = 1.0;
+            QueryProcessor.Prepared prepared = QueryProcessor.prepareInternal(
+                    String.format("INSERT INTO %s.%s (key, val) VALUES ('k_time', 'v_time')", KEYSPACE, TABLE));
+            UpdateStatement statement = (UpdateStatement) prepared.statement;
+            statement.execute(QueryState.forInternalCalls(), queryOptions(null), Dispatcher.RequestTime.forImmediateExecution());
+
+            RequestSensors sensors = RequestTracker.instance.get();
+            assertThat(sensors).isNotNull();
+
+            double totalCostBytes = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST_BYTES).get().getValue();
+            assertThat(totalCostBytes).as("TOTAL_COST_BYTES must be > 0").isGreaterThan(0.0);
+
+            double totalCostTime = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST_TIME).get().getValue();
+            assertThat(totalCostTime).as("TOTAL_COST_TIME must be > 0 when timeMultiplier > 0").isGreaterThan(0.0);
+
+            double totalCost = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST).get().getValue();
+            assertThat(totalCost).as("TOTAL_COST must equal TOTAL_COST_BYTES + TOTAL_COST_TIME").isEqualTo(totalCostBytes + totalCostTime);
+
+            assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST_BYTES))
+                    .isPresent()
+                    .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(totalCostBytes));
+            assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST_TIME))
+                    .isPresent()
+                    .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(totalCostTime));
+            assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST))
+                    .isPresent()
+                    .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(totalCost));
+        }
+        finally
+        {
+            TestCostCalculator.timeMultiplier = 0.0;
+        }
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────────
