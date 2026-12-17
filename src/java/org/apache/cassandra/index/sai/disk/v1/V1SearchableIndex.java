@@ -105,9 +105,12 @@ public class V1SearchableIndex implements SearchableIndex
             this.minKey = metadatas.get(0).minKey.partitionKey();
             this.maxKey = metadatas.get(metadatas.size() - 1).maxKey.partitionKey();
 
+            // Segment min/max terms are computed with TypeUtil.min/max, so combine them with the same functions. The
+            // order is the column's own type (reversed for DESC clustering columns). See SearchableIndex#minTerm.
             var version = perIndexComponents.version();
-            this.minTerm = metadatas.stream().map(m -> m.minTerm).min(TypeUtil.comparator(indexContext.getValidator(), version)).orElse(null);
-            this.maxTerm = metadatas.stream().map(m -> m.maxTerm).max(TypeUtil.comparator(indexContext.getValidator(), version)).orElse(null);
+            var validator = indexContext.getValidator();
+            this.minTerm = metadatas.stream().map(m -> m.minTerm).reduce((a, b) -> TypeUtil.min(a, b, validator, version)).orElse(null);
+            this.maxTerm = metadatas.stream().map(m -> m.maxTerm).reduce((a, b) -> TypeUtil.max(a, b, validator, version)).orElse(null);
 
             this.numRows = metadatas.stream().mapToLong(m -> m.numRows).sum();
 
