@@ -623,6 +623,10 @@ final class NodeInspector
         String rlac = "authorization_options.allow_row_level_security is true in dse.yaml";
         if (isTrue(get(dse, "authorization_options", "allow_row_level_security")))
             findings.add(dse51 ? warning("ROW_LEVEL_ACCESS", rlac) : blocking("ROW_LEVEL_ACCESS", rlac));
+        if (!dse51 && isTrue(get(yaml, "system_keyspaces_filtering")))
+            findings.add(blocking("SYSTEM_KEYSPACES_FILTERING",
+                                  "system_keyspaces_filtering is true in DSE's cassandra.yaml; HCD 2.0 does not have " +
+                                  "the setting and does not filter system and system_schema by permissions"));
         checkSnitch(yaml, dse);
         if (dse51)
             checkNativePorts(yaml);

@@ -1732,6 +1732,17 @@ public class DsePreflightTest
     }
 
     @Test
+    public void systemKeyspacesFilteringBlocks() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.editYaml("cassandra.yaml", yaml -> yaml.put("system_keyspaces_filtering", true));
+        Run run = assertBlocked(run(node), "SYSTEM_KEYSPACES_FILTERING");
+        assertThat(run.messages("SYSTEM_KEYSPACES_FILTERING"))
+        .isEqualTo("system_keyspaces_filtering is true in DSE's cassandra.yaml; HCD 2.0 does not have the setting and " +
+                   "does not filter system and system_schema by permissions");
+    }
+
+    @Test
     public void anEncryptedCommitLogBlocks() throws IOException
     {
         DseNodeFixture node = node();
