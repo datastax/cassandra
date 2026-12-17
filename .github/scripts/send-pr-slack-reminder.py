@@ -141,8 +141,7 @@ def build_slack_message(repo: str, prs: list[dict]) -> str:
             author_login = author_info.get("login", "")
             author_name = author_info.get("name", "")
             author_display = get_display_name(author_login, author_name)
-            url = pr["url"]
-            lines.append(f"• #{num} {title} (by {author_display}) - {url}")
+            lines.append(f"• #{num} {title} (by {author_display})")
 
     return "\n".join(lines)
 
