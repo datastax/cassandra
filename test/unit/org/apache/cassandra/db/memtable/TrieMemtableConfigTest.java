@@ -19,6 +19,7 @@
 package org.apache.cassandra.db.memtable;
 
 import java.io.IOException;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.management.Attribute;
 import javax.management.AttributeNotFoundException;
 import javax.management.InstanceNotFoundException;
@@ -32,10 +33,16 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.db.commitlog.CommitLogPosition;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.concurrent.OpOrder;
 
 import static org.apache.cassandra.db.memtable.TrieMemtable.TRIE_MEMTABLE_CONFIG_OBJECT_NAME;
 import static org.junit.Assert.assertEquals;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 public class TrieMemtableConfigTest extends CQLTester
 {
@@ -57,7 +64,15 @@ public class TrieMemtableConfigTest extends CQLTester
     public void testAutoShardCount() throws MalformedObjectNameException, ReflectionException, AttributeNotFoundException, InstanceNotFoundException, MBeanException, IOException, InvalidAttributeValueException
     {
         jmxConnection.setAttribute(new ObjectName(TRIE_MEMTABLE_CONFIG_OBJECT_NAME), new Attribute("ShardCount", "auto"));
-        assertEquals(4 * FBUtilities.getAvailableProcessors(), Integer.parseInt(new TrieMemtable.TrieMemtableConfig().getDefaultShardCount()));
+        assertEquals(8 * FBUtilities.getAvailableProcessors(), Integer.parseInt(new TrieMemtable.TrieMemtableConfig().getDefaultShardCount()));
+        assertEquals(4 * FBUtilities.getAvailableProcessors(), AbstractShardedMemtable.getDefaultShardCount());
+
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        Memtable.Owner owner = mock(Memtable.Owner.class);
+        when(owner.localRangeSplits(anyInt())).thenReturn(ShardBoundaries.NONE);
+        when(owner.readOrdering()).thenReturn(new OpOrder());
+        TrieMemtableFactory.INSTANCE.create(new AtomicReference<>(CommitLogPosition.NONE), getCurrentColumnFamilyStore().metadata, owner);
+        verify(owner).localRangeSplits(8 * FBUtilities.getAvailableProcessors());
     }
 
     @Test

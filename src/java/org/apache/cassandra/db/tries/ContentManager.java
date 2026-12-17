@@ -69,6 +69,28 @@ public interface ContentManager<T> extends MemoryManager
     /// should return ~idx where idx is the index of the object slot used to store the object.
     int cellOrObjectSlotUsed(int id);
 
+    /// Returns true if the content with the given id can share its cell with a chain node leading to it, i.e. if its
+    /// cell has room after the content for a chain node of at least one transition and its pointer.
+    default boolean canShareCell(int id)
+    {
+        return false;
+    }
+
+    /// Returns the number of bytes the content with the given id uses at the start of its cell, which a chain node
+    /// sharing the cell must not overlap.
+    default int sizeInCell(int id)
+    {
+        return InMemoryReadTrie.CELL_SIZE;
+    }
+
+    /// Returns an id for the given content that doesn't share its cell with a chain node, copying the content to a new
+    /// cell if it does. Content must not share a cell when it is referenced from anywhere other than the last node of
+    /// that chain.
+    default int unshare(int id) throws TrieSpaceExhaustedException
+    {
+        return id;
+    }
+
     /// Release all recycled content references, including the ones waiting in still incomplete recycling lists.
     /// This is a test method and can cause null pointer exceptions if used on a live trie.
     ///

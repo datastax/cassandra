@@ -44,6 +44,10 @@ class ContentManagerBytes<T> implements ContentManager<T>
     static final int SIGN = 0x80000000;
     static final int MASK_ID_TO_CELL = 0x7FFFFFE0;
 
+    /// Content must be smaller than this to share its cell with the chain node leading to it, which takes at least one
+    /// transition byte and the child pointer at the end of the cell.
+    static final int SHARED_CELL_CONTENT_LIMIT = InMemoryReadTrie.LAST_POINTER_OFFSET;
+
     static
     {
         assert offset(specialToContent(0)) == OFFSET_SPECIAL
@@ -119,6 +123,52 @@ class ContentManagerBytes<T> implements ContentManager<T>
         return cell | offset | SIGN;
     }
 
+    /// Returns the pointer stored at the end of the cell of the given content, which is the content's own id if a chain
+    /// node leading to it shares the cell.
+    private int lastPointer(int id)
+    {
+        int cell = id & MASK_ID_TO_CELL;
+        return bufferManager.getBuffer(cell).getIntVolatile(bufferManager.inBufferOffset(cell) + InMemoryReadTrie.LAST_POINTER_OFFSET);
+    }
+
+    private boolean sharesCell(int id, int offset)
+    {
+        return serializer.contentSize(offset) < SHARED_CELL_CONTENT_LIMIT && lastPointer(id) == id;
+    }
+
+    @Override
+    public boolean canShareCell(int id)
+    {
+        int offset = offset(id);
+        return offset != OFFSET_SPECIAL
+               && serializer.contentSize(offset) < SHARED_CELL_CONTENT_LIMIT
+               && lastPointer(id) == InMemoryReadTrie.NONE;
+    }
+
+    @Override
+    public int sizeInCell(int id)
+    {
+        int offset = offset(id);
+        return offset == OFFSET_SPECIAL ? InMemoryReadTrie.CELL_SIZE : serializer.contentSize(offset);
+    }
+
+    @Override
+    public int unshare(int id) throws TrieSpaceExhaustedException
+    {
+        assert InMemoryReadTrie.isLeaf(id) : "Not a content id: " + id;
+        int offset = offset(id);
+        if (offset == OFFSET_SPECIAL || !sharesCell(id, offset))
+            return id;
+        int cell = id & MASK_ID_TO_CELL;
+        int copy = bufferManager.allocateCell();
+        bufferManager.getBuffer(copy).putBytes(bufferManager.inBufferOffset(copy),
+                                               bufferManager.getBuffer(cell),
+                                               bufferManager.inBufferOffset(cell),
+                                               serializer.contentSize(offset));
+        // The cell stays with the chain node; any external data now belongs to the copy.
+        return copy | offset | SIGN;
+    }
+
     @Override
     public int setContent(int id, T value) throws TrieSpaceExhaustedException
     {
@@ -134,6 +184,12 @@ class ContentManagerBytes<T> implements ContentManager<T>
 
         // Check if we need to switch to a special
         boolean afterBranch = serializer.shouldPresentAfterBranch(offset);
+        if (sharesCell(id, offset))
+        {
+            // The new value may not fit before the chain node.
+            releaseContent(id);
+            return addContent(value, afterBranch);
+        }
         int special = serializer.idIfSpecial(value, afterBranch);
         int cell = id & MASK_ID_TO_CELL;
         if (special >= 0)
@@ -145,6 +201,13 @@ class ContentManagerBytes<T> implements ContentManager<T>
         }
 
         int newOffset = serializer.updateInPlace(bufferManager.getBuffer(cell), bufferManager.inBufferOffset(cell), offset, value);
+        // Bytes the old content left at the end of the cell could look like the new content's id.
+        if (serializer.contentSize(offset) >= SHARED_CELL_CONTENT_LIMIT
+            && serializer.contentSize(newOffset) < SHARED_CELL_CONTENT_LIMIT)
+        {
+            bufferManager.getBuffer(cell).putInt(bufferManager.inBufferOffset(cell) + InMemoryReadTrie.LAST_POINTER_OFFSET,
+                                                 InMemoryReadTrie.NONE);
+        }
         return cell | SIGN | newOffset;
     }
 
@@ -162,7 +225,9 @@ class ContentManagerBytes<T> implements ContentManager<T>
         int cell = id & MASK_ID_TO_CELL;
         if (serializer.releaseNeeded(offset))
             serializer.release(bufferManager.getBuffer(cell), bufferManager.inBufferOffset(cell), offset);
-        bufferManager.recycleCell(cell);
+        // A cell shared with a chain node is recycled with the chain node.
+        if (!sharesCell(id, offset))
+            bufferManager.recycleCell(cell);
     }
 
     @Override

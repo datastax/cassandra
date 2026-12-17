@@ -49,6 +49,9 @@ public class TriePartitionUpdater
     /// Holds a reference to the current partition's statistics, used to update them when merging data.
     protected PartitionData currentPartition;
 
+    /// A lower bound of the timestamps in the update being merged.
+    private long incomingMinTimestamp;
+
     public TriePartitionUpdater(TrieMemtable.MemtableShard owner,
                                 InMemoryDeletionAwareTrie<Object, TrieTombstoneMarker> data)
     {
@@ -61,11 +64,22 @@ public class TriePartitionUpdater
                                     TrieMemtable.FORCE_COPY_PARTITION_BOUNDARY,
                                     x -> { throw new AssertionError("Force copy should already be in effect for all range tries"); },
                                     this::dropLevelMarker);
+        this.mutator.setExistingDeletionsCheck(this::existingDeletionsMayDeleteIncoming);
+    }
+
+    /// Existing deletions can only delete incoming data if a timestamp in the update is lower than or equal to one of
+    /// theirs.
+    private boolean existingDeletionsMayDeleteIncoming()
+    {
+        return currentPartition == null || currentPartition.maxDeletionTimestamp() >= incomingMinTimestamp;
     }
 
     /// Merge the given update into the data trie.
-    public void mergeUpdate(DeletionAwareTrie<Object, TrieTombstoneMarker> update) throws TrieSpaceExhaustedException
+    ///
+    /// @param minTimestamp a lower bound of the timestamps in the update, or `Long.MIN_VALUE` if none is known.
+    public void mergeUpdate(DeletionAwareTrie<Object, TrieTombstoneMarker> update, long minTimestamp) throws TrieSpaceExhaustedException
     {
+        this.incomingMinTimestamp = minTimestamp;
         this.currentPartition = null;
         this.partitionsAdded = 0;
         this.dataSize = 0;
@@ -114,6 +128,9 @@ public class TriePartitionUpdater
     /// covered by an incoming range.
     TrieTombstoneMarker mergeMarkers(@Nullable TrieTombstoneMarker existing, TrieTombstoneMarker update)
     {
+        currentPartition.raiseMaxDeletionTimestamp(update.leftDeletion());
+        currentPartition.raiseMaxDeletionTimestamp(update.rightDeletion());
+        currentPartition.raiseMaxDeletionTimestamp(update.pointDeletion());
         if (existing == null)
         {
             // We are adding a new tombstone. We are counting tombstones on the row level, so ones that introduce
