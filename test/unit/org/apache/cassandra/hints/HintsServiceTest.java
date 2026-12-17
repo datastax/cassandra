@@ -71,6 +71,7 @@ import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.locator.AbstractNetworkTopologySnitch;
 import org.apache.cassandra.locator.IEndpointSnitch;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.locator.ReplicaLayout;
 import org.apache.cassandra.locator.TokenMetadata;
 import org.apache.cassandra.metrics.HintsServiceMetrics;
 import org.apache.cassandra.schema.TableMetadata;
@@ -1090,8 +1091,15 @@ public class HintsServiceTest
         HintsService.instance.pauseDispatch();
         try
         {
-            tokens.updateNormalToken(silent.key().getToken(), peer);
+            // the peer takes the token of each key: this node's own token is random, and a key in its range would be
+            // written locally and never hinted
+            tokens.updateNormalTokens(List.of(acknowledged.key().getToken(), silent.key().getToken()), peer);
             tokens.updateHostId(peerHostId, peer);
+            for (Mutation mutation : List.of(acknowledged, silent))
+                assertEquals(mutation.key().toString(), Collections.singleton(peer),
+                             ReplicaLayout.forTokenWriteLiveAndDown(Keyspace.open(KEYSPACE), mutation.key().getToken())
+                                          .all()
+                                          .endpoints());
             Gossiper.instance.initializeNodeUnsafe(peer, peerHostId, 1);
             assertTrue(IFailureDetector.instance.isAlive(peer));
             // the replica acknowledges the first mutation and never answers for the second, whose callback does not
