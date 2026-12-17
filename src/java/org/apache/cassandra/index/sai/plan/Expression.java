@@ -216,11 +216,15 @@ public class Expression
      * <p>
      * That is the case for the non-literal types of the reversed (DESC clustering) columns, whose terms are encoded
      * by {@code ReversedType}. It is not for the literal types: their terms are the raw bytes of the values at any
-     * clustering order, so the bounds of a range of values are the bounds of the range of terms.
+     * clustering order, so the bounds of a range of values are the bounds of the range of terms. It is neither for
+     * inet, varint and decimal, whose terms are their own fixed-length encodings (see
+     * {@link TypeUtil#hasNaturalOrderTerms}).
      */
     private boolean isReversedTerms()
     {
-        return context.getDefinition().isReversedType() && !TypeUtil.isLiteral(validator);
+        return context.getDefinition().isReversedType()
+               && !TypeUtil.isLiteral(validator)
+               && !TypeUtil.hasNaturalOrderTerms(validator);
     }
 
     /**
