@@ -140,9 +140,10 @@ public final class DseUpgradeGuards
 
     /**
      * Refuses {@code TRUNCATE} of a table of a replicated keyspace while the schema is frozen in the DSE 5.1 mode: a
-     * node rolled back to DSE 5.1 has its truncation records of before the upgrade again, so it applies the hints and
-     * batch replays from before the truncation that others held for it. The DSE 6 modes allow it: they keep DSE 6's
-     * truncation records ({@link org.apache.cassandra.nodes.Dse6TruncationRecords}).
+     * node rolled back to DSE 5.1 has its truncation records of before the upgrade again, so it applies the hints
+     * from before the truncation that others held for it, and replays the batches from before it that its own system
+     * tables hold to every replica. The DSE 6 modes allow it: they keep DSE 6's truncation records
+     * ({@link org.apache.cassandra.nodes.Dse6TruncationRecords}).
      */
     public static void refuseTruncate(String keyspace, String table) throws InvalidRequestException
     {
