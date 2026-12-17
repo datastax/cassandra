@@ -13,92 +13,16 @@ jobs:
   send-pr-reminder:
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
       - name: Fetch PRs and Post to Slack Workflow
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_PR_REMINDER_WEBHOOK_URL }}
-        run: |
-          set -euo pipefail
-
-          # Team member logins (lowercase)
-          TEAM_MEMBERS='["weideng1","pkolaczk","k-rus","adelapena","ekaterinadimitrova2","galarcel"]'
-
-          # Fetch open, non-draft PRs and filter by:
-          # 1. Author is on the query team
-          # 2. Reviewer requested is on the query team or team handle
-          # 3. Assignee is on the query team
-          # 4. Label matches query-team or query-db-team
-          PRS_JSON=$(gh pr list \
-            --repo "${{ github.repository }}" \
-            --state open \
-            --limit 100 \
-            --json number,title,url,author,reviewRequests,assignees,labels,updatedAt,isDraft | \
-            jq --argjson members "$TEAM_MEMBERS" '
-              [ .[] |
-                select(.isDraft | not) |
-                . as $pr |
-                select(
-                  # Author is on the query team
-                  ($members | index($pr.author.login | ascii_downcase) != null) or
-                  # Requested reviewer is on the team or matches team handle
-                  ([$pr.reviewRequests[]? | (.slug // .name // .login // "") | ascii_downcase] | any(IN("query-team", "query-db-team", $members[]))) or
-                  # Assignee is on the query team
-                  ([$pr.assignees[]? | .login | ascii_downcase] | any(IN("query-team", "query-db-team", $members[]))) or
-                  # Label matches query-team or query-db-team
-                  ([$pr.labels[]? | .name | ascii_downcase] | any(. == "query-team" or . == "query-db-team"))
-                )
-              ]
-            ')
-
-          COUNT=$(echo "$PRS_JSON" | jq 'length')
-          echo "Found $COUNT open PR(s)."
-
-          # Format clean single-line message with URL at the end of each line.
-          # Webhooks cannot inject formatted text into variable, so we have to pass URLs as plain text.
-          
-          if [ "$COUNT" -eq 0 ]; then
-            MESSAGE="🎉 No pending PRs for Query Team in ${{ github.repository }}!"
-          else
-            MESSAGE=$(echo "$PRS_JSON" | jq -r \
-              --arg repo "${{ github.repository }}" \
-              --arg count "$COUNT" '
-                "📬 Pending PRs for Query Team (\($count)) in \($repo):\n" +
-                (
-                  [ .[] |
-                    "• #" + (.number | tostring) + " " + .title + " (@" + .author.login + (
-                      if (.reviewRequests | length) > 0 then
-                        " → " + ([.reviewRequests[].login // .reviewRequests[].name] | map("@" + .) | join(", "))
-                      else
-                        ""
-                      end
-                    ) + ") - " + .url
-                  ] | join("\n")
-                )
-              ')
-          fi
-
-          # Include message, text, and body keys
-          PAYLOAD=$(jq -n --arg msg "$MESSAGE" '{
-            "message": $msg,
-            "text": $msg,
-            "body": $msg
-          }')
-
-          # Send to Slack Workflow Webhook and output response for debugging
-          RESPONSE=$(curl -s -w "\nHTTP_STATUS:%{http_code}" -X POST \
-            -H 'Content-type: application/json' \
-            --data "$PAYLOAD" \
-            "$SLACK_WEBHOOK_URL")
-
-          HTTP_STATUS=$(echo "$RESPONSE" | grep "HTTP_STATUS:" | cut -d':' -f2)
-          BODY=$(echo "$RESPONSE" | grep -v "HTTP_STATUS:")
-
-          echo "Slack Response: $BODY"
-          echo "HTTP Status: $HTTP_STATUS"
-
-          if [ "$HTTP_STATUS" -ge 200 ] && [ "$HTTP_STATUS" -lt 300 ]; then
-            echo "Successfully sent reminder to Slack."
-          else
-            echo "Failed to send to Slack."
-            exit 1
-          fi
+        run: python3 .github/scripts/send-pr-slack-reminder.py
