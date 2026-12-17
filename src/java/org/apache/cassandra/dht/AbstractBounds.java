@@ -30,6 +30,7 @@ import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.utils.Pair;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 public abstract class AbstractBounds<T extends RingPosition<T>> implements Serializable
 {
@@ -124,16 +125,16 @@ public abstract class AbstractBounds<T extends RingPosition<T>> implements Seria
 
     public abstract List<? extends AbstractBounds<T>> unwrap();
 
-    public String getString(AbstractType<?> keyValidator)
+    public String getString(AbstractType<?> keyValidator, Redaction redaction)
     {
-        return getOpeningString() + format(left, keyValidator) + ", " + format(right, keyValidator) + getClosingString();
+        return getOpeningString() + format(left, keyValidator, redaction) + ", " + format(right, keyValidator, redaction) + getClosingString();
     }
 
-    private String format(T value, AbstractType<?> keyValidator)
+    private String format(T value, AbstractType<?> keyValidator, Redaction redaction)
     {
         if (value instanceof DecoratedKey)
         {
-            return keyValidator.getString(((DecoratedKey)value).getKey());
+            return keyValidator.getString(((DecoratedKey)value).getKey(), redaction);
         }
         else
         {

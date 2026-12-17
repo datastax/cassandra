@@ -27,6 +27,8 @@ import org.apache.cassandra.exceptions.RequestExecutionException;
 import org.apache.cassandra.exceptions.RequestValidationException;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.transport.Dispatcher;
+import org.apache.cassandra.utils.redaction.Redactable;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * Perform a query, paging it by page of a given size.
@@ -47,7 +49,7 @@ import org.apache.cassandra.transport.Dispatcher;
  * trigger a query so in some (fairly rare) case we might not know the paging
  * is done even though it is.
  */
-public interface QueryPager
+public interface QueryPager extends Redactable
 {
     QueryPager EMPTY = new QueryPager()
     {
@@ -84,6 +86,18 @@ public interface QueryPager
         public QueryPager withUpdatedLimit(DataLimits newLimits)
         {
             throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public String toString(Redaction redaction)
+        {
+            return "EmptyQueryPager";
+        }
+
+        @Override
+        public String toString()
+        {
+            return toString(Redaction.REDACT);
         }
     };
 

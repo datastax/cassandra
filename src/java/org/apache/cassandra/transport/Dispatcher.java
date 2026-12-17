@@ -37,7 +37,6 @@ import org.apache.cassandra.concurrent.ExecutorPlus;
 import org.apache.cassandra.concurrent.LocalAwareExecutorPlus;
 import org.apache.cassandra.concurrent.Stage;
 import org.apache.cassandra.config.DatabaseDescriptor;
-import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.exceptions.OverloadedException;
 import org.apache.cassandra.metrics.ClientMetrics;
 import org.apache.cassandra.net.FrameEncoder;
@@ -56,6 +55,7 @@ import org.apache.cassandra.utils.MonotonicClock;
 import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.concurrent.Future;
 import org.apache.cassandra.utils.concurrent.ImmediateFuture;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 import static org.apache.cassandra.concurrent.SharedExecutorPool.SHARED;
 
@@ -328,7 +328,8 @@ public class Dispatcher implements CQLMessageHandler.MessageConsumer<Message.Req
         @Override
         public String description()
         {
-            return request.toString();
+            // this is exposed to authorized users through the queries virtual table, not written to logs
+            return request.toString(Redaction.NONE);
         }
 
         @Override

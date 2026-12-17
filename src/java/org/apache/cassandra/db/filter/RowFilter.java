@@ -67,7 +67,6 @@ import org.apache.cassandra.db.marshal.InetAddressType;
 import org.apache.cassandra.db.marshal.ListType;
 import org.apache.cassandra.db.marshal.LongType;
 import org.apache.cassandra.db.marshal.MapType;
-import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.marshal.VectorType;
 import org.apache.cassandra.db.partitions.PartitionIterator;
@@ -97,6 +96,8 @@ import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.Pair;
+import org.apache.cassandra.utils.redaction.Redactable;
+import org.apache.cassandra.utils.redaction.Redaction;
 import org.apache.lucene.util.SloppyMath;
 
 import static org.apache.cassandra.cql3.statements.RequestValidations.checkBindValueSet;
@@ -111,7 +112,7 @@ import static org.apache.cassandra.cql3.statements.RequestValidations.checkNotNu
  * be handled by a 2ndary index, and the rest is simply filtered out from the
  * result set (the later can only happen if the query was using ALLOW FILTERING).
  */
-public class RowFilter
+public class RowFilter implements Redactable
 {
     private static final Logger logger = LoggerFactory.getLogger(RowFilter.class);
 
@@ -530,9 +531,15 @@ public class RowFilter
     }
 
     @Override
-    public String toString()
+    public final String toString()
     {
-        return toString(false);
+        return toString(Redaction.REDACT);
+    }
+
+    @Override
+    public String toString(Redaction redaction)
+    {
+        return root.toCQLString(redaction);
     }
 
     /**
@@ -543,11 +550,6 @@ public class RowFilter
     public String toCQLString(Redaction redaction)
     {
         return root.toCQLString(redaction);
-    }
-
-    public String toString(boolean cql)
-    {
-        return root.toString(cql);
     }
 
     public static Builder builder(boolean needsReconciliation)
@@ -853,7 +855,7 @@ public class RowFilter
         }
     }
 
-    public static class FilterElement
+    public static class FilterElement implements Redactable
     {
         public static final Serializer serializer = new Serializer();
 
@@ -1048,9 +1050,16 @@ public class RowFilter
             return result;
         }
 
-        public String toString(boolean cql)
+        @Override
+        public final String toString()
         {
-            return toCQLString(Redaction.NONE);
+            return toString(Redaction.REDACT);
+        }
+
+        @Override
+        public String toString(Redaction redaction)
+        {
+            return toCQLString(redaction);
         }
 
         public String toCQLString(Redaction redaction)
@@ -1348,7 +1357,7 @@ public class RowFilter
         }
     }
 
-    public static abstract class Expression
+    public abstract static class Expression implements Redactable
     {
         public static final Serializer serializer = new Serializer();
 
@@ -1575,9 +1584,15 @@ public class RowFilter
         }
 
         @Override
-        public String toString()
+        public final String toString()
         {
-            return toCQLString(Redaction.NONE);
+            return toString(Redaction.REDACT);
+        }
+
+        @Override
+        public String toString(Redaction redaction)
+        {
+            return toCQLString(redaction);
         }
 
         /**
@@ -1953,7 +1968,8 @@ public class RowFilter
             return String.format("%s LIKE %s%s", column.name.toCQLString(), truncateValue(stringValue), escape);
         }
 
-        private static String truncateValue(String value)
+        @VisibleForTesting
+        public static String truncateValue(String value)
         {
             return value.length() > 9 ? value.substring(0, 6) + "..." : value;
         }

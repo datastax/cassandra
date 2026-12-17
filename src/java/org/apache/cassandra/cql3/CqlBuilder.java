@@ -29,7 +29,7 @@ import com.google.common.annotations.VisibleForTesting;
 import org.apache.cassandra.cql3.functions.FunctionName;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.marshal.AbstractType;
-import org.apache.cassandra.db.marshal.Redaction;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * Utility class to facilitate the creation of the CQL representation of {@code SchemaElements}.

@@ -34,6 +34,7 @@ import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.transport.ProtocolVersion;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 @NotThreadSafe
 abstract class AbstractQueryPager<T extends ReadQuery> implements QueryPager
@@ -333,13 +334,19 @@ abstract class AbstractQueryPager<T extends ReadQuery> implements QueryPager
     protected abstract boolean isPreviouslyReturnedPartition(DecoratedKey key);
 
     @Override
-    public String toString()
+    public final String toString()
+    {
+        return toString(Redaction.REDACT);
+    }
+
+    @Override
+    public String toString(Redaction redaction)
     {
         return new StringJoiner(", ", AbstractQueryPager.class.getSimpleName() + "[", "]")
-               .add("limits=" + limits)
+               .add("limits=" + limits.toString(redaction))
                .add("remaining=" + remaining)
                .add("lastCounter=" + lastCounter)
-               .add("lastKey=" + lastKey)
+               .add("lastKey=" + (lastKey != null ? lastKey.toString(redaction) : null))
                .add("remainingInPartition=" + remainingInPartition)
                .add("exhausted=" + exhausted)
                .toString();

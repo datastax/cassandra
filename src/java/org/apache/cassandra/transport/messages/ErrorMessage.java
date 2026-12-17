@@ -33,11 +33,11 @@ import org.slf4j.LoggerFactory;
 import org.apache.cassandra.cql3.functions.FunctionName;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.WriteType;
-import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.exceptions.*;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.transport.*;
 import org.apache.cassandra.utils.MD5Digest;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * Message to indicate an error to the client.
@@ -362,7 +362,8 @@ public class ErrorMessage extends Message.Response
                     return new WriteTimeoutException(wfe.writeType, wfe.consistency, wfe.received, wfe.blockFor);
                 case FUNCTION_FAILURE:
                 case CDC_WRITE_FAILURE:
-                    return new InvalidRequestException(msg.toString());
+                    // this exception is only sent to the client and never logged, so the message is not redacted
+                    return new InvalidRequestException(msg.toString(Redaction.NONE));
             }
         }
 

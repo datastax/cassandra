@@ -20,6 +20,7 @@ package org.apache.cassandra.db;
 import java.util.Objects;
 
 import org.apache.cassandra.db.rows.RangeTombstoneMarker;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * A range tombstone is a tombstone that covers a slice/range of rows.
@@ -60,9 +61,9 @@ public class RangeTombstone
         return deletion;
     }
 
-    public String toString(ClusteringComparator comparator)
+    public String toString(ClusteringComparator comparator, Redaction redaction)
     {
-        return slice.toString(comparator) + '@' + deletion;
+        return slice.toString(comparator, redaction) + '@' + deletion;
     }
 
     @Override

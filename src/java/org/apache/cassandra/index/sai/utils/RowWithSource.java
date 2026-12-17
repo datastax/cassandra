@@ -47,6 +47,7 @@ import org.apache.cassandra.utils.BiLongAccumulator;
 import org.apache.cassandra.utils.LongAccumulator;
 import org.apache.cassandra.utils.ObjectSizes;
 import org.apache.cassandra.utils.memory.Cloner;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * A Row wrapper that has a {@link CellSourceIdentifier} that gets added to cell as part of the
@@ -137,12 +138,6 @@ public class RowWithSource implements Row
     public boolean isEmptyAfterDeletion()
     {
         return row.isEmptyAfterDeletion();
-    }
-
-    @Override
-    public String toString(TableMetadata metadata)
-    {
-        return row.toString(metadata);
     }
 
     @Override
@@ -287,15 +282,9 @@ public class RowWithSource implements Row
     }
 
     @Override
-    public String toString(TableMetadata metadata, boolean fullDetails)
+    public String toString(TableMetadata metadata, boolean includeClusterKeys, boolean fullDetails, Redaction redaction)
     {
-        return row.toString(metadata, fullDetails);
-    }
-
-    @Override
-    public String toString(TableMetadata metadata, boolean includeClusterKeys, boolean fullDetails)
-    {
-        return row.toString(metadata, includeClusterKeys, fullDetails);
+        return row.toString(metadata, includeClusterKeys, fullDetails, redaction);
     }
 
     @Override

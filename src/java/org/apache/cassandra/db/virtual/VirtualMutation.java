@@ -32,6 +32,8 @@ import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.service.ClientState;
+import org.apache.cassandra.utils.redaction.Redactable;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * A specialised IMutation implementation for virtual keyspaces.
@@ -93,17 +95,23 @@ public final class VirtualMutation implements IMutation
     }
 
     @Override
-    public String toString(boolean shallow)
+    public String toString()
+    {
+        return toString(Redaction.REDACT);
+    }
+
+    @Override
+    public String toString(Redaction redaction, boolean shallow)
     {
         MoreObjects.ToStringHelper helper =
             MoreObjects.toStringHelper(this)
                        .add("keyspace", keyspaceName)
-                       .add("partition key", partitionKey);
+                       .add("partition key", partitionKey.toString(redaction));
 
         if (shallow)
             helper.add("tables", getTableIds());
         else
-            helper.add("modifications", getPartitionUpdates());
+            helper.add("modifications", Redactable.toString(redaction, getPartitionUpdates()));
 
         return helper.toString();
     }

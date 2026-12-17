@@ -20,7 +20,6 @@ package org.apache.cassandra.db.filter;
 import java.io.IOException;
 
 import org.apache.cassandra.cql3.CqlBuilder;
-import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.db.*;
 import org.apache.cassandra.db.partitions.CachedPartition;
@@ -29,6 +28,7 @@ import org.apache.cassandra.db.rows.*;
 import org.apache.cassandra.db.transform.Transformation;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * A filter over a single partition.
@@ -141,9 +141,10 @@ public class ClusteringIndexSliceFilter extends AbstractClusteringIndexFilter
         return slices.intersects(slice);
     }
 
-    public String toString(TableMetadata metadata)
+    @Override
+    public String toString(TableMetadata metadata, Redaction redaction)
     {
-        return String.format("slice(slices=%s, reversed=%b)", slices, reversed);
+        return String.format("slice(slices=%s, reversed=%b)", slices.toString(redaction), reversed);
     }
 
     @Override

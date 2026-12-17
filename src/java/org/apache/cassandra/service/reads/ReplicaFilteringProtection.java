@@ -48,7 +48,6 @@ import org.apache.cassandra.db.filter.ClusteringIndexFilter;
 import org.apache.cassandra.db.filter.ClusteringIndexNamesFilter;
 import org.apache.cassandra.db.filter.DataLimits;
 import org.apache.cassandra.db.filter.RowFilter;
-import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.partitions.PartitionIterator;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterators;
@@ -81,6 +80,7 @@ import org.apache.cassandra.tracing.Tracing;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.utils.NoSpamLogger;
 import org.apache.cassandra.utils.btree.BTreeSet;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * Helper in charge of collecting additional queries to be done on the coordinator to protect against invalid results
@@ -345,11 +345,11 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
             // of cached rows we have had during the query.
             if (!hitFailureThreshold && maxRowsCached > cachedRowsWarnThreshold)
             {
-                String sensitiveMessage = cachedRowsWarnMessage(Redaction.NONE);
-                String redactedMessage = cachedRowsWarnMessage(Redaction.REDACT);
-                ClientWarn.instance.warn(sensitiveMessage);
-                oneMinuteLogger.warn(redactedMessage);
-                Tracing.traceSensitive(sensitiveMessage, redactedMessage);
+                ClientWarn.instance.warn(cachedRowsWarnMessage(Redaction.NONE));
+                oneMinuteLogger.warn(cachedRowsWarnMessage(Redaction.REDACT));
+
+                if (Tracing.isTracing())
+                    Tracing.trace(this::cachedRowsWarnMessage);
             }
         }
 
@@ -401,11 +401,13 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
         if (currentRowsCached == cachedRowsFailThreshold + 1)
         {
             hitFailureThreshold = true;
-            String sensitiveMessage = cachedRowsFailMessage(Redaction.NONE);
             String redactedMessage = cachedRowsFailMessage(Redaction.REDACT);
 
             logger.error(redactedMessage);
-            Tracing.traceSensitive(sensitiveMessage, redactedMessage);
+
+            if (Tracing.isTracing())
+                Tracing.trace(this::cachedRowsFailMessage);
+
             throw new OverloadedException(redactedMessage);
         }
     }

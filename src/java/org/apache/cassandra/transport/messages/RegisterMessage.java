@@ -22,11 +22,11 @@ import java.util.List;
 
 import io.netty.buffer.ByteBuf;
 
-import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.service.QueryState;
 import org.apache.cassandra.transport.*;
 import org.apache.cassandra.utils.concurrent.Future;
 import org.apache.cassandra.utils.concurrent.ImmediateFuture;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 public class RegisterMessage extends Message.Request
 {

@@ -83,6 +83,8 @@ import org.apache.cassandra.utils.OutputHandler;
 import org.apache.cassandra.utils.TimeUUID;
 import org.apache.cassandra.utils.concurrent.Refs;
 import org.apache.cassandra.utils.memory.HeapCloner;
+import org.apache.cassandra.utils.redaction.Redaction;
+import org.apache.cassandra.utils.redaction.RedactionUtil;
 
 import static org.apache.cassandra.utils.TimeUUID.Generator.nextTimeUUID;
 
@@ -296,21 +298,23 @@ public abstract class SortedTableScrubber<R extends SSTableReaderWithFilter> imp
 
     protected String keyString(DecoratedKey key)
     {
-        return keyString(realm.metadata(), key);
+        return keyString(realm.metadata(), key, outputHandler.redaction());
     }
 
-    private static String keyString(TableMetadata metadata, DecoratedKey key)
+    private static String keyString(TableMetadata metadata, DecoratedKey key, Redaction redaction)
     {
         if (key == null)
             return "(unknown)";
 
         try
         {
-            return metadata.partitionKeyType.getString(key.getKey());
+            return metadata.partitionKeyType.getString(key.getKey(), redaction);
         }
         catch (Exception e)
         {
-            return String.format("(corrupted; hex value: %s)", ByteBufferUtil.bytesToHex(key.getKey()));
+            return redaction.shouldRedact()
+                   ? String.format("(corrupted; %s)", RedactionUtil.redact(key.getKey(), false))
+                   : String.format("(corrupted; hex value: %s)", ByteBufferUtil.bytesToHex(key.getKey()));
         }
     }
 
@@ -586,7 +590,8 @@ public abstract class SortedTableScrubber<R extends SSTableReaderWithFilter> imp
 
                 if (!logged)
                 {
-                    output.warn("Duplicate row detected in %s.%s: %s %s", metadata().keyspace, metadata().name, keyString(metadata(), partitionKey()), row.clustering().toString(metadata()));
+                    Redaction redaction = output.redaction();
+                    output.warn("Duplicate row detected in %s.%s: %s %s", metadata().keyspace, metadata().name, keyString(metadata(), partitionKey(), redaction), row.clustering().toString(metadata(), redaction));
                     logged = true;
                 }
             }
@@ -598,8 +603,9 @@ public abstract class SortedTableScrubber<R extends SSTableReaderWithFilter> imp
              // If the row has overflowed let rows skip them unless we need to keep them for the overflow policy
              if (hasOverflowedLocalExpirationTimeRow(next) && !reinsertOverflowedTTLRows)
              {
+                 Redaction redaction = output.redaction();
                  output.debug("Dropping row with overflowed local expiration time in %s.%s: %s %s",
-                              metadata().keyspace, metadata().name, keyString(metadata(), partitionKey()), next.clustering().toString(metadata()));
+                              metadata().keyspace, metadata().name, keyString(metadata(), partitionKey(), redaction), next.clustering().toString(metadata(), redaction));
                  droppedRows++;
                  return null;
              }
@@ -752,7 +758,7 @@ public abstract class SortedTableScrubber<R extends SSTableReaderWithFilter> imp
 
             if (hasNegativeLocalExpirationTime((Row) next))
             {
-                outputHandler.debug("Found row with negative local expiration time: %s", next.toString(metadata(), false));
+                outputHandler.debug("Found row with negative local expiration time: %s", next.toString(metadata(), true, false, outputHandler.redaction()));
                 negativeLocalExpirationTimeMetrics.fixedRows++;
                 return fixNegativeLocalExpirationTime((Row) next);
             }
@@ -889,7 +895,7 @@ public abstract class SortedTableScrubber<R extends SSTableReaderWithFilter> imp
 
             if (ttlWasOverwritten)
             {
-                outputHandler.debug(String.format("Found row with TTL to remove: %s", row.toString(metadata, false)));
+                outputHandler.debug(String.format("Found row with TTL to remove: %s", row.toString(metadata, true, false, outputHandler.redaction())));
                 overwrittenTTLInfoMetrics.incrementNoTTLOverwrittenRows();
             }
 

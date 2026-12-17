@@ -22,7 +22,6 @@ import java.util.*;
 
 import org.apache.cassandra.cql3.CqlBuilder;
 import org.apache.cassandra.db.*;
-import org.apache.cassandra.db.marshal.Redaction;
 import org.apache.cassandra.db.partitions.*;
 import org.apache.cassandra.db.rows.*;
 import org.apache.cassandra.db.transform.Transformation;
@@ -32,6 +31,7 @@ import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.btree.BTree;
 import org.apache.cassandra.utils.btree.BTreeSet;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * A filter selecting rows given their clustering value.
@@ -159,13 +159,14 @@ public class ClusteringIndexNamesFilter extends AbstractClusteringIndexFilter
         return false;
     }
 
-    public String toString(TableMetadata metadata)
+    @Override
+    public String toString(TableMetadata metadata, Redaction redaction)
     {
         StringBuilder sb = new StringBuilder();
         sb.append("names(");
         int i = 0;
         for (Clustering<?> clustering : clusterings)
-            sb.append(i++ == 0 ? "" : ", ").append(clustering.toString(metadata));
+            sb.append(i++ == 0 ? "" : ", ").append(clustering.toString(metadata, redaction));
         if (reversed)
             sb.append(", reversed");
         return sb.append(')').toString();

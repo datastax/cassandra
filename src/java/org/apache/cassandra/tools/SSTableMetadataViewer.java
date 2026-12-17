@@ -63,6 +63,7 @@ import org.apache.cassandra.schema.TableMetadataRef;
 import org.apache.cassandra.tools.Util.TermHistogram;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.Pair;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 import static org.apache.cassandra.tools.Util.BLUE;
 import static org.apache.cassandra.tools.Util.CYAN;
@@ -357,7 +358,7 @@ public class SSTableMetadataViewer
             if (header != null)
             {
                 ClusteringComparator comparator = new ClusteringComparator(header.getClusteringTypes());
-                field("Covered clusterings", stats.coveredClustering.toString(comparator));
+                field("Covered clusterings", stats.coveredClustering.toString(comparator, Redaction.NONE));
             }
             field("Estimated droppable tombstones",
                   stats.getEstimatedDroppableTombstoneRatio((int) (currentTimeMillis() / 1000) - this.gc));

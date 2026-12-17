@@ -27,6 +27,7 @@ import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.ValueAccessor;
 import org.apache.cassandra.db.partitions.PartitionStatisticsCollector;
 import org.apache.cassandra.schema.ColumnMetadata;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * Static methods to work on cells.
@@ -319,13 +320,13 @@ public abstract class Cells
         return type.compose(cell.value(), cell.accessor());
     }
 
-    public static <V> String valueString(Cell<V> cell, AbstractType<?> type)
+    public static <V> String valueString(Cell<V> cell, AbstractType<?> type, Redaction redaction)
     {
-        return type.getString(cell.value(), cell.accessor());
+        return type.getString(cell.value(), cell.accessor(), redaction);
     }
 
-    public static <V> String valueString(Cell<V> cell)
+    public static <V> String valueString(Cell<V> cell, Redaction redaction)
     {
-        return valueString(cell, cell.column().type);
+        return valueString(cell, cell.column().type, redaction);
     }
 }

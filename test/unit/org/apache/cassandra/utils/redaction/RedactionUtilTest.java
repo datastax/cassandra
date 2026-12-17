@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-package org.apache.cassandra.db.marshal;
+package org.apache.cassandra.utils.redaction;
 
 import java.nio.ByteBuffer;
 import java.util.Locale;
@@ -42,6 +42,24 @@ public class RedactionUtilTest
         assertRedactByteBuffer(ByteBuffer.allocate(10 * 1024), "?[>1KiB]");
         assertRedactByteBuffer(ByteBuffer.allocate(10 * 1024 + 1), "?[>10KiB]");
         // we don't want to keep testing allocating giant buffers, the test for the size alone should get us covered
+    }
+
+    @Test
+    public void testBytesToHex()
+    {
+        for (Redaction redaction : Redaction.values())
+            Assertions.assertThat(RedactionUtil.bytesToHex(redaction, null)).isEqualTo("null");
+
+        ByteBuffer small = ByteBuffer.wrap(new byte[]{ 0x0a, 0x1b });
+        Assertions.assertThat(RedactionUtil.bytesToHex(Redaction.NONE, small)).isEqualTo("0a1b");
+        Assertions.assertThat(RedactionUtil.bytesToHex(Redaction.REDACT, small)).isEqualTo("?");
+
+        ByteBuffer large = ByteBuffer.allocate(1025);
+        Assertions.assertThat(RedactionUtil.bytesToHex(Redaction.NONE, large)).hasSize(2 * 1025).matches("0+");
+        Assertions.assertThat(RedactionUtil.bytesToHex(Redaction.REDACT, large)).isEqualTo("?[>1KiB]");
+
+        // the buffer position should not be altered
+        Assertions.assertThat(small.position()).isEqualTo(0);
     }
 
     private static void assertRedactByteBuffer(ByteBuffer bytes, String expectedForVariableLength)
@@ -179,5 +197,50 @@ public class RedactionUtilTest
                   .isEqualTo("RuntimeException");
         Assertions.assertThat(RedactionUtil.redact(new AssertionError("secret")))
                   .isEqualTo("AssertionError");
+    }
+
+    private static Redactable secret(String value)
+    {
+        return redaction -> redaction.shouldRedact() ? "?" : value;
+    }
+
+    @Test
+    public void testFormatWithArguments()
+    {
+        Redactable a = secret("a");
+        Redactable b = secret("b");
+        Redactable c = secret("c");
+
+        // single argument, with and without static redactable type
+        Object object = a;
+        Assertions.assertThat(RedactionUtil.format(Redaction.NONE, "x={}", a)).isEqualTo("x=a");
+        Assertions.assertThat(RedactionUtil.format(Redaction.REDACT, "x={}", a)).isEqualTo("x=?");
+        Assertions.assertThat(RedactionUtil.format(Redaction.NONE, "x={}", object)).isEqualTo("x=a");
+        Assertions.assertThat(RedactionUtil.format(Redaction.REDACT, "x={}", object)).isEqualTo("x=?");
+        Assertions.assertThat(RedactionUtil.format(Redaction.REDACT, "x={}", 1)).isEqualTo("x=1");
+        Assertions.assertThat(RedactionUtil.format(Redaction.REDACT, "x={}", (Redactable) null)).isEqualTo("x=null");
+        Assertions.assertThat(RedactionUtil.format(Redaction.REDACT, "x={}", (Object) null)).isEqualTo("x=null");
+
+        // two arguments
+        Assertions.assertThat(RedactionUtil.format(Redaction.NONE, "{} {}", a, 1)).isEqualTo("a 1");
+        Assertions.assertThat(RedactionUtil.format(Redaction.REDACT, "{} {}", a, 1)).isEqualTo("? 1");
+        Assertions.assertThat(RedactionUtil.format(Redaction.REDACT, "{} {}", 1, b)).isEqualTo("1 ?");
+        Assertions.assertThat(RedactionUtil.format(Redaction.REDACT, "{} {}", 1, 2)).isEqualTo("1 2");
+
+        // three arguments
+        Assertions.assertThat(RedactionUtil.format(Redaction.NONE, "{} {} {}", a, 1, c)).isEqualTo("a 1 c");
+        Assertions.assertThat(RedactionUtil.format(Redaction.REDACT, "{} {} {}", a, 1, c)).isEqualTo("? 1 ?");
+        Assertions.assertThat(RedactionUtil.format(Redaction.REDACT, "{} {} {}", 1, 2, 3)).isEqualTo("1 2 3");
+
+        // varargs
+        Assertions.assertThat(RedactionUtil.format(Redaction.NONE, "{} {} {} {}", a, 1, b, 2)).isEqualTo("a 1 b 2");
+        Assertions.assertThat(RedactionUtil.format(Redaction.REDACT, "{} {} {} {}", a, 1, b, 2)).isEqualTo("? 1 ? 2");
+        Assertions.assertThat(RedactionUtil.format(Redaction.REDACT, "{} {} {} {}", 1, 2, 3, 4)).isEqualTo("1 2 3 4");
+        Assertions.assertThat(RedactionUtil.format(Redaction.REDACT, "no args")).isEqualTo("no args");
+
+        // the arguments array should not be modified
+        Object[] args = { a, 1, b, 2 };
+        RedactionUtil.format(Redaction.REDACT, "{} {} {} {}", args);
+        Assertions.assertThat(args).containsExactly(a, 1, b, 2);
     }
 }

@@ -32,6 +32,8 @@ import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.utils.memory.ByteBufferCloner;
 import org.apache.cassandra.utils.memory.Cloner;
+import org.apache.cassandra.utils.redaction.Redactable;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * A cell is our atomic unit for a single value of a single column.
@@ -42,7 +44,7 @@ import org.apache.cassandra.utils.memory.Cloner;
  *   2) expiring cells: on top of regular cells, those have a ttl and a local deletion time (when they are expired).
  *   3) tombstone cells: those won't have value, but they have a local deletion time (when the tombstone was created).
  */
-public abstract class Cell<V> extends ColumnData implements CellData<V, Cell<?>>
+public abstract class Cell<V> extends ColumnData implements CellData<V, Cell<?>>, Redactable
 {
     public final static Comparator<Cell<?>> comparator = (c1, c2) ->
     {
@@ -55,6 +57,12 @@ public abstract class Cell<V> extends ColumnData implements CellData<V, Cell<?>>
     };
 
     public static final Serializer serializer = new BufferCell.Serializer();
+
+    @Override
+    public final String toString()
+    {
+        return toString(Redaction.REDACT);
+    }
 
     public interface Factory<V>
     {

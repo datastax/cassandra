@@ -49,7 +49,6 @@ import javax.management.ObjectName;
 import com.google.common.base.Predicates;
 import com.google.common.collect.Sets;
 
-import org.apache.cassandra.db.marshal.Redaction;
 import org.assertj.core.api.Assertions;
 import org.junit.After;
 import org.junit.Assert;
@@ -112,6 +111,7 @@ import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.service.snapshot.TableSnapshot;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.Throwables;
+import org.apache.cassandra.utils.redaction.Redaction;
 import org.apache.lucene.codecs.CodecUtil;
 
 import static org.apache.cassandra.inject.ActionBuilder.newActionBuilder;

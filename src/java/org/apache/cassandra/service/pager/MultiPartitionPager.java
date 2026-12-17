@@ -21,6 +21,7 @@ import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.cql3.PageSize;
 import org.apache.cassandra.transport.ProtocolVersion;
 import org.apache.cassandra.utils.AbstractIterator;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 import java.util.Arrays;
 import java.util.StringJoiner;
@@ -297,12 +298,18 @@ public class MultiPartitionPager<T extends SinglePartitionReadQuery> implements 
     }
 
     @Override
-    public String toString()
+    public final String toString()
+    {
+        return toString(Redaction.REDACT);
+    }
+
+    @Override
+    public String toString(Redaction redaction)
     {
         return new StringJoiner(", ", MultiPartitionPager.class.getSimpleName() + "[", "]")
                .add("current=" + current)
                .add("pagers.length=" + pagers.length)
-               .add("limit=" + limit)
+               .add("limit=" + limit.toString(redaction))
                .add("remaining=" + remaining)
                .toString();
     }

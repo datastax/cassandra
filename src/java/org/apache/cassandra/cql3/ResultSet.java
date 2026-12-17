@@ -41,8 +41,11 @@ import org.apache.cassandra.transport.DataType;
 import org.apache.cassandra.transport.ProtocolVersion;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.MD5Digest;
+import org.apache.cassandra.utils.redaction.Redactable;
+import org.apache.cassandra.utils.redaction.Redaction;
+import org.apache.cassandra.utils.redaction.RedactionUtil;
 
-public class ResultSet
+public class ResultSet implements Redactable
 {
     public static final Codec codec = new Codec();
 
@@ -102,32 +105,20 @@ public class ResultSet
     }
 
     @Override
-    public String toString()
+    public final String toString()
+    {
+        return toString(Redaction.REDACT);
+    }
+
+    @Override
+    public String toString(Redaction redaction)
     {
         try
         {
             StringBuilder sb = new StringBuilder();
             sb.append(metadata).append('\n');
             for (List<ByteBuffer> row : rows)
-            {
-                for (int i = 0; i < row.size(); i++)
-                {
-                    ByteBuffer v = row.get(i);
-                    if (v == null)
-                    {
-                        sb.append(" | null");
-                    }
-                    else
-                    {
-                        sb.append(" | ");
-                        if (metadata.flags.contains(Flag.NO_METADATA))
-                            sb.append("0x").append(ByteBufferUtil.bytesToHex(v));
-                        else
-                            sb.append(metadata.names.get(i).type.getString(v));
-                    }
-                }
-                sb.append('\n');
-            }
+                appendRow(sb, row, redaction);
             sb.append("---");
             return sb.toString();
         }
@@ -135,6 +126,28 @@ public class ResultSet
         {
             throw new RuntimeException(e);
         }
+    }
+
+    private void appendRow(StringBuilder sb, List<ByteBuffer> row, Redaction redaction)
+    {
+        for (int i = 0; i < row.size(); i++)
+            appendValue(sb, i, row.get(i), redaction);
+        sb.append('\n');
+    }
+
+    private void appendValue(StringBuilder sb, int colIndex, ByteBuffer v, Redaction redaction)
+    {
+        if (v == null)
+        {
+            sb.append(" | null");
+            return;
+        }
+
+        sb.append(" | ");
+        if (metadata.flags.contains(Flag.NO_METADATA))
+            sb.append(redaction.shouldRedact() ? RedactionUtil.redact(v, false) : "0x" + ByteBufferUtil.bytesToHex(v));
+        else
+            sb.append(metadata.names.get(colIndex).type.getString(v, redaction));
     }
 
     public ResultSet withOverriddenKeyspace(UnaryOperator<String> keyspaceMapper)

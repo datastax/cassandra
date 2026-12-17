@@ -316,7 +316,6 @@ public interface Row extends Unfiltered, Iterable<ColumnData>, IMeasurableMemory
 
     public long unsharedHeapSizeExcludingData();
 
-    public String toString(TableMetadata metadata, boolean fullDetails);
     public long unsharedHeapSize();
 
     /**

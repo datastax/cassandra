@@ -24,6 +24,7 @@ import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.db.*;
 import org.apache.cassandra.utils.ObjectSizes;
 import org.apache.cassandra.utils.memory.ByteBufferCloner;
+import org.apache.cassandra.utils.redaction.Redaction;
 
 /**
  * A range tombstone marker that indicates the bound of a range tombstone (start or end).
@@ -178,9 +179,10 @@ public class RangeTombstoneBoundMarker extends AbstractRangeTombstoneMarker<Clus
         return deletion.markedForDeleteAt();
     }
 
-    public String toString(TableMetadata metadata)
+    @Override
+    protected String toString(TableMetadata metadata, Redaction redaction)
     {
-        return String.format("Marker %s@%d/%d", bound.toString(metadata), deletion.markedForDeleteAt(), deletion.localDeletionTime());
+        return String.format("Marker %s@%d/%d", bound.toString(metadata, redaction), deletion.markedForDeleteAt(), deletion.localDeletionTime());
     }
 
     @Override
@@ -200,4 +202,3 @@ public class RangeTombstoneBoundMarker extends AbstractRangeTombstoneMarker<Clus
         return Objects.hash(bound, deletion);
     }
 }
-
