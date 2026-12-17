@@ -770,15 +770,16 @@ public class TrieMemtable extends AbstractShardedMemtable
                                                       opGroup,
                                                       updater);
                     partitionCount += partitionsAdded;
+                    // A failed merge leaves the trie unchanged, so the update's effects must not be applied.
+                    updateLiveDataSize(updater.dataSize);
+                    updateMinTimestamp(update.stats().minTimestamp);
+                    updateCurrentOperations(update.operationCount());
+
+                    stats = stats.mergeWith(update.stats());
                 }
                 finally
                 {
                     indexer.commit();
-                    updateMinTimestamp(update.stats().minTimestamp);
-                    updateLiveDataSize(updater.dataSize);
-                    updateCurrentOperations(update.operationCount());
-
-                    stats = stats.mergeWith(update.stats());
                 }
                 this.cellDataBufferManager.opOrderGroup = null;
             }

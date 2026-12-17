@@ -531,18 +531,19 @@ public abstract class AbstractTrieMemtable extends AbstractShardedMemtable
                     {
                         allocator.offHeap().adjust(data.usedSizeOffHeap() - offHeap, opGroup);
                         allocator.onHeap().adjust((data.usedSizeOnHeap() - onHeap) + updater.heapSize, opGroup);
-                        partitionCount += getUpdaterPartitionsAdded(updater);
                     }
-                }
-                finally
-                {
-                    indexer.commit();
+                    // A failed merge leaves the trie unchanged, so the update's effects must not be applied.
+                    partitionCount += getUpdaterPartitionsAdded(updater);
                     updateMinTimestamp(update.stats().minTimestamp);
                     updateLiveDataSize(updater.dataSize);
                     updateCurrentOperations(update.operationCount());
 
                     columns = columns.mergeTo(update.columns());
                     stats = stats.mergeWith(update.stats());
+                }
+                finally
+                {
+                    indexer.commit();
                 }
             }
             finally
