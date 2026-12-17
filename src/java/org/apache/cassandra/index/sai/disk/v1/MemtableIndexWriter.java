@@ -176,7 +176,7 @@ public class MemtableIndexWriter implements PerIndexWriter
 
                 indexMetas = writer.writeAll(metadataBuilder.intercept(terms), docLengths);
                 numPostings = writer.getPostingsCount();
-                totalTermCount = docLengths.values().stream().mapToInt(i -> i).sum();
+                totalTermCount = docLengths.values().stream().mapToLong(i -> i).sum();
                 numRows = docLengths.size();
             }
         }
