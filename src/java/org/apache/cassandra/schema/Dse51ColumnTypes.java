@@ -37,7 +37,7 @@ import org.apache.cassandra.net.DseCompatRefusals;
 import static org.apache.cassandra.net.DseCompatRefusals.Reason.ROLLBACK_UNREADABLE;
 
 /**
- * The column types of the big {@code me} sstables written in the DSE 5.1 mode. DSE 5.1.51 parses the type names of
+ * The column types of the big {@code me} sstables written in the DSE 5.1 mode. DSE 5.1 parses the type names of
  * their serialization header as Cassandra 3.11 does: only the types of Cassandra 3.11 and DSE's geometric and date
  * range types are written, a frozen tuple without its {@code FrozenType}. Another type is refused at start, by a
  * schema statement and, as a last line, when the header is written.
@@ -46,7 +46,7 @@ public final class Dse51ColumnTypes
 {
     private static final String MARSHAL_PACKAGE = AbstractType.class.getPackageName();
 
-    /** The types of {@code org.apache.cassandra.db.marshal} a DSE 5.1.51 node parses, by simple class name. */
+    /** The types of {@code org.apache.cassandra.db.marshal} a DSE 5.1 node parses, by simple class name. */
     private static final Set<String> PARSED_BY_DSE51 = Set.of("AsciiType", "BooleanType", "BytesType", "ByteType",
                                                               "CompositeType", "CounterColumnType", "DateType",
                                                               "DecimalType", "DoubleType", "DurationType",
@@ -70,7 +70,7 @@ public final class Dse51ColumnTypes
     }
 
     /**
-     * The part of {@code type} not written for DSE 5.1, or null: a type outside those DSE 5.1.51 parses (a vector, a
+     * The part of {@code type} not written for DSE 5.1, or null: a type outside those DSE 5.1 parses (a vector, a
      * custom type) or a non-frozen tuple.
      */
     @Nullable
@@ -94,9 +94,9 @@ public final class Dse51ColumnTypes
     }
 
     /**
-     * The name of {@code type} in the serialization header of big {@code me}, as DSE 5.1.51 writes it.
+     * The name of {@code type} in the serialization header of big {@code me}, as DSE 5.1 writes it.
      *
-     * @throws IllegalStateException when DSE 5.1.51 cannot parse the type
+     * @throws IllegalStateException when DSE 5.1 cannot parse the type
      */
     public static String sstableTypeName(AbstractType<?> type)
     {

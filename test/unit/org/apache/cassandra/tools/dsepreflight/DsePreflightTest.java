@@ -1118,7 +1118,83 @@ public class DsePreflightTest
             peers.get(0).put("dse_version", "6.9.26");
         });
         Run run = assertBlocked(run(node), "MIXED_RELEASES");
-        assertThat(run.messages("MIXED_RELEASES")).contains("4.0.0.6926 (DSE 6.9.26)");
+        assertThat(run.findings("MIXED_RELEASES")).extracting(f -> f.severity).containsExactly(Finding.Severity.BLOCKING);
+        assertThat(run.messages("MIXED_RELEASES")).startsWith("this node runs 4.0.0.6865, peers (nodes/peers) of another DSE line: ")
+                                                  .contains("4.0.0.6926 (DSE 6.9.26)");
+
+        // DSE 6.7 beside DSE 6.8
+        node.editPeers(peers -> {
+            peers.get(0).put("release_version", "4.0.0.678");
+            peers.get(0).put("dse_version", "6.7.8");
+        });
+        assertThat(assertBlocked(run(node), "MIXED_RELEASES").messages("MIXED_RELEASES"))
+        .startsWith("this node runs 4.0.0.6865, peers (nodes/peers) of another DSE line: ").endsWith(" 4.0.0.678 (DSE 6.7.8)");
+    }
+
+    /**
+     * DSE 6.8 from 6.8.63 and 6.9 from 6.9.19 are accepted, with the mode of their line, and peers of another patch
+     * release of the line warn; an earlier release blocks, on the node and as a peer. A release older than 6.8.65 or
+     * 6.9.26, those recommended before the upgrade, warns, on the node and as a peer.
+     */
+    @Test
+    public void dse6BeforeTheFirstAcceptedReleaseBlocks() throws IOException
+    {
+        String why = "earlier releases can deadlock at shutdown while pulling the schema from another release";
+        for (String[] line : new String[][]{ { "6.8.62", "6.8.63", "6.8.65", "DSE_6_8", "6.8.64" }, { "6.9.18", "6.9.19", "6.9.26", "DSE_6_9", "6.9.25" } })
+        {
+            String earlier = line[0];
+            String first = line[1];
+            Run blocked = assertBlocked(run(withRelease(node(), earlier)), "DSE_RELEASE");
+            assertThat(blocked.messages("DSE_RELEASE"))
+            .isEqualTo("DSE " + earlier + " is before " + first + ", the first release of its line the upgrade accepts: " + why);
+            assertThat(blocked.report.storageCompatibilityMode).isNull();
+
+            Run accepted = assertReady(run(withRelease(node(), first)));
+            assertThat(accepted.findings("DSE_RELEASE")).extracting(f -> f.message).contains("DSE " + first + " is accepted");
+            assertThat(accepted.report.storageCompatibilityMode).isEqualTo(line[3]);
+
+            Run belowRecommended = assertReady(run(withRelease(node(), line[4])));
+            assertThat(belowRecommended.findings("DSE_RELEASE")).extracting(f -> f.severity)
+                                                                .containsExactlyInAnyOrder(Finding.Severity.INFO, Finding.Severity.WARNING);
+            assertThat(belowRecommended.messages("DSE_RELEASE"))
+            .contains("DSE " + line[4] + " is older than " + line[2] + ": updating to it or a later release of its " +
+                      "line is recommended before the upgrade");
+            assertThat(belowRecommended.messages("PEER_RELEASE_OLD"))
+            .startsWith("peers (nodes/peers) older than the release of their line recommended before the upgrade " +
+                        "(6.8.65, 6.9.26): ")
+            .endsWith(' ' + release(line[4]) + " (DSE " + line[4] + ')');
+            DseNodeFixture later = withRelease(node(), line[2]);
+            assertThat(assertReady(run(later)).codes(Finding.Severity.WARNING)).doesNotContain("DSE_RELEASE", "PEER_RELEASE_OLD");
+
+            // peers of each beside a later release
+            later.editPeers(peers -> {
+                peers.get(0).put("release_version", release(earlier));
+                peers.get(0).put("dse_version", earlier);
+            });
+            assertThat(assertBlocked(run(later), "MIXED_RELEASES").messages("MIXED_RELEASES"))
+            .startsWith("peers (nodes/peers) of a release before the first of its line the upgrade accepts (6.8.63, 6.9.19), " + why + ": ")
+            .endsWith(' ' + release(earlier) + " (DSE " + earlier + ')');
+            later.editPeers(peers -> {
+                peers.get(0).put("release_version", release(first));
+                peers.get(0).put("dse_version", first);
+            });
+            Run warned = assertReady(run(later));
+            assertThat(warned.findings("MIXED_RELEASES")).extracting(f -> f.severity).containsExactly(Finding.Severity.WARNING);
+            assertThat(warned.messages("MIXED_RELEASES"))
+            .startsWith("this node runs " + release(line[2]) + ", peers (nodes/peers) of other patch releases of the same DSE line: ")
+            .endsWith(' ' + release(first) + " (DSE " + first + ')');
+        }
+    }
+
+    /** A peer of the node's release with another dse_version warns as another patch release. */
+    @Test
+    public void aPeerWithAnotherDseVersionWarns() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.editPeers(peers -> peers.get(0).put("dse_version", "6.8.64"));
+        Run run = assertReady(run(node));
+        assertThat(run.findings("MIXED_RELEASES")).extracting(f -> f.severity).containsExactly(Finding.Severity.WARNING);
+        assertThat(run.messages("MIXED_RELEASES")).endsWith(" 4.0.0.6865 (DSE 6.8.64)");
     }
 
     @Test
@@ -2141,6 +2217,7 @@ public class DsePreflightTest
         .isEqualTo("cannot read nodes/local: a nodes/local.old is left in " + nodes + ": a rewrite in progress or " +
                    "interrupted; run the tool again, and if it persists with DSE stopped, start DSE once");
         assertThat(run.findings("NOT_A_DSE_NODE")).isEmpty();
+        assertThat(run.findings("INSPECTION_ERROR")).isEmpty();
 
         // beside nodes/local too: DSE puts nodes/local.old back in its place
         Files.copy(nodes.resolve("local.old"), nodes.resolve("local"));
@@ -2245,7 +2322,7 @@ public class DsePreflightTest
         assertThat(help.exitCode).isEqualTo(DsePreflight.EXIT_READY);
         assertThat(help.out).contains("--aggregate");
         assertThat(help.out.replaceAll("\\s+", " "))
-            .contains("Inspects a DSE 6.8/6.9 or DSE 5.1.51 node").contains("With --aggregate, checks the JSON reports of the");
+            .contains("Inspects a DSE 6.8/6.9 or DSE 5.1 node").contains("With --aggregate, checks the JSON reports of the");
         assertThat(help.out.replaceAll("\\s+", " "))
             .contains("Exit codes: 0 ready (warnings allowed), 1 blocking findings or cluster not ready, 2 usage or inspection error.");
         assertThat(help.out.lines()).anyMatch(l -> l.matches("^ +--paxos-rollback .*"));
@@ -2869,7 +2946,8 @@ public class DsePreflightTest
         .contains("enable_legacy_ssl_storage_port set to no value;");
 
         // DSE 6.9.7, the first release with the setting
-        assertReady(run(nodeWithInternodeTls("6.9.7", "all", true)));
+        assertThat(run(nodeWithInternodeTls("6.9.7", "all", true)).findings("INTERNODE_TLS")).hasSize(1)
+                                                                       .allMatch(f -> f.severity == Finding.Severity.WARNING);
         assertBlocked(run(nodeWithInternodeTls("6.9.7", "all", null)), "INTERNODE_TLS");
 
         // values DSE reads as true (YAML 1.1's true, yes, on, any case, even quoted), and ones it does not, as written
@@ -2899,7 +2977,7 @@ public class DsePreflightTest
             // DSE 6.8.65 and 6.9.6 have no such setting, and a release whose ports are not known: a warning only
             for (String release : new String[]{ "6.8.65", "6.9.6" })
             {
-                Run run = assertReady(run(nodeWithInternodeTls(release, "all", legacy)));
+                Run run = run(nodeWithInternodeTls(release, "all", legacy));
                 assertThat(run.findings("INTERNODE_TLS")).as(release).hasSize(1)
                                                          .allMatch(f -> f.severity == Finding.Severity.WARNING);
                 assertThat(run.messages("INTERNODE_TLS")).as(release)
@@ -2968,16 +3046,7 @@ public class DsePreflightTest
     static DseNodeFixture withInternodeTls(DseNodeFixture node, String dseVersion, String internodeEncryption, @Nullable Boolean legacySslStoragePort)
     throws IOException
     {
-        String release = "4.0.0." + dseVersion.replace(".", "");
-        node.editLocal(local -> {
-            local.put("release_version", release);
-            local.put("dse_version", dseVersion);
-        });
-        node.editPeers(peers -> peers.forEach(peer -> {
-            peer.put("release_version", release);
-            peer.put("dse_version", dseVersion);
-        }));
-        Files.write(node.dseHome.resolve("ds_version.txt"), ("DSVersion=" + dseVersion + "-0c77b67\n").getBytes(StandardCharsets.UTF_8));
+        withRelease(node, dseVersion);
         node.editYaml("cassandra.yaml", yaml -> {
             Map<String, Object> encryption = serverEncryptionOptions(yaml);
             encryption.put("internode_encryption", internodeEncryption);
@@ -2988,6 +3057,28 @@ public class DsePreflightTest
             encryption.put("truststore", "/etc/dse/truststore");
         });
         return node;
+    }
+
+    /** {@code node} made to run DSE {@code dseVersion} ({@code 6.<minor>.<patch>}), with its peers and its installation. */
+    private static DseNodeFixture withRelease(DseNodeFixture node, String dseVersion) throws IOException
+    {
+        String release = release(dseVersion);
+        node.editLocal(local -> {
+            local.put("release_version", release);
+            local.put("dse_version", dseVersion);
+        });
+        node.editPeers(peers -> peers.forEach(peer -> {
+            peer.put("release_version", release);
+            peer.put("dse_version", dseVersion);
+        }));
+        Files.write(node.dseHome.resolve("ds_version.txt"), ("DSVersion=" + dseVersion + "-0c77b67\n").getBytes(StandardCharsets.UTF_8));
+        return node;
+    }
+
+    /** The release DSE {@code dseVersion} ({@code 6.<minor>.<patch>}) records. */
+    private static String release(String dseVersion)
+    {
+        return "4.0.0." + dseVersion.replace(".", "");
     }
 
     @SuppressWarnings("unchecked")

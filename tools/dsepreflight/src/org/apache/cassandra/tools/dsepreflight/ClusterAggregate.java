@@ -29,6 +29,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import javax.annotation.Nullable;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -38,7 +39,9 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectReader;
 
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.utils.JsonUtils;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.tools.dsepreflight.Finding.blocking;
 import static org.apache.cassandra.tools.dsepreflight.Finding.info;
@@ -48,8 +51,9 @@ import static org.apache.cassandra.tools.dsepreflight.NodeInspector.list;
 /**
  * The aggregate mode: reads the node reports ({@code *.json}) of one directory and checks the facts that span nodes.
  * The cluster is ready when every report is ready, every DSE peer a report lists has a report of its own (an upgraded
- * peer needs none), no node has two reports, and the nodes agree on DSE release, schema version, cluster name and
- * {@code storage_port}; differing internode TLS settings warn. Files are read in the order of their paths.
+ * peer needs none), no node has two reports, and the nodes agree on DSE line (5.1, 6.8 or 6.9), schema version,
+ * cluster name and {@code storage_port}; different patch releases of one line and differing internode TLS settings
+ * warn. Files are read in the order of their paths.
  */
 final class ClusterAggregate
 {
@@ -140,6 +144,8 @@ final class ClusterAggregate
             findings.add(blocking("NO_REPORT", "no report in " + directory));
 
         Map<String, List<String>> releases = new TreeMap<>();
+        Set<String> lines = new TreeSet<>();
+        Set<String> patchReleases = new TreeSet<>();
         Map<String, List<String>> schemaVersions = new TreeMap<>();
         Map<String, List<String>> clusterNames = new TreeMap<>();
         Map<String, List<String>> internodeTls = new TreeMap<>();
@@ -168,7 +174,15 @@ final class ClusterAggregate
                     aggregate.warningsByCode.computeIfAbsent(finding.code, c -> new ArrayList<>()).add(name);
             if (!NodeReport.READY.equals(report.result) || report.blocked())
                 blockedNodes.add(name + ' ' + blockingCodes(report));
-            add(releases, node.releaseVersion, name);
+            String shownRelease = node.releaseVersion != null ? node.releaseVersion
+                                : node.dseVersion != null ? "DSE " + node.dseVersion : null;
+            add(releases, shownRelease, name);
+            String nodeLine = line(node.releaseVersion, node.dseVersion);
+            if (nodeLine != null)
+                lines.add(nodeLine);
+            String patchRelease = patchRelease(node.releaseVersion, node.dseVersion);
+            if (patchRelease != null)
+                patchReleases.add(patchRelease);
             add(schemaVersions, node.schemaVersion, name);
             add(clusterNames, node.clusterName, name);
             // without cassandra.yaml (blocked for it already) the report has no internode settings to compare
@@ -194,9 +208,12 @@ final class ClusterAggregate
 
         if (!blockedNodes.isEmpty())
             findings.add(blocking("NODE_BLOCKED", "nodes not ready: " + list(blockedNodes)));
-        if (releases.size() > 1)
-            findings.add(blocking("MIXED_RELEASES", "the nodes record different release_version: " +
+        if (lines.size() > 1)
+            findings.add(blocking("MIXED_RELEASES", "the nodes record release_version of different DSE lines: " +
                                                     groups(releases)));
+        else if (patchReleases.size() > 1)
+            findings.add(warning("MIXED_RELEASES", "the nodes record different patch releases of the same DSE " +
+                                                   "line: " + groups(releases)));
         if (schemaVersions.size() > 1)
             findings.add(blocking("SCHEMA_DISAGREEMENT", "the nodes record different schema versions: " +
                                                          groups(schemaVersions)));
@@ -337,6 +354,43 @@ final class ClusterAggregate
         if (address == null)
             address = report.hostname != null ? report.hostname : file.getFileName().toString();
         return address;
+    }
+
+    /**
+     * The DSE line of a node: of its release ({@link NodeInspector#dseLine}), else of its {@code dse_version}; the
+     * release, or the {@code dse_version}, itself when it is of no such line; null when the report records neither.
+     */
+    @Nullable
+    private static String line(@Nullable String release, @Nullable String dseVersion)
+    {
+        if (release != null)
+        {
+            StorageCompatibilityMode line = NodeInspector.dseLine(NodeInspector.parse(release));
+            return line == null ? release : line.name();
+        }
+        if (dseVersion == null)
+            return null;
+        if (DseCompat.isDse51DseVersion(dseVersion))
+            return StorageCompatibilityMode.DSE_5_1.name();
+        if (dseVersion.startsWith("6.8."))
+            return StorageCompatibilityMode.DSE_6_8.name();
+        return dseVersion.startsWith("6.9.") ? StorageCompatibilityMode.DSE_6_9.name() : dseVersion;
+    }
+
+    /**
+     * The patch release of a node, the same whichever of release_version and dse_version its report records: that of
+     * its release when it is DSE 5.1's or 6's, else its dse_version, else its release; null when it records neither.
+     */
+    @Nullable
+    private static String patchRelease(@Nullable String release, @Nullable String dseVersion)
+    {
+        int[] dse6 = DseCompat.dse6MinorAndPatch(NodeInspector.parse(release));
+        if (dse6 != null)
+            return "6." + dse6[0] + '.' + dse6[1];
+        int dse51 = NodeInspector.dse51Patch(release, null);
+        if (dse51 >= 0)
+            return "5.1." + dse51;
+        return dseVersion != null ? dseVersion : release;
     }
 
     private static void add(Map<String, List<String>> byValue, String value, String node)

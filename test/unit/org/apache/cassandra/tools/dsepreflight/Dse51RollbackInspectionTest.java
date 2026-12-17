@@ -441,12 +441,12 @@ public class Dse51RollbackInspectionTest
         DsePreflightTest.Run withSai = assertReady(node);
         assertThat(withSai.codes(Finding.Severity.WARNING)).containsExactly("SAI_FILES");
         assertThat(withSai.messages("SAI_FILES"))
-        .isEqualTo("SAI component files, which DSE 5.1.51 ignores: " + sai + ", " + saiAa);
+        .isEqualTo("SAI component files, which DSE 5.1 ignores: " + sai + ", " + saiAa);
 
         Path log = DseFixtures.dse51().transactionLog(false);
         Path copy = tables.resolve(log.getFileName());
         Files.copy(log, copy);
-        String message = "transaction logs of an operation HCD 2.0 did not finish, which DSE 5.1.51 would replay: " +
+        String message = "transaction logs of an operation HCD 2.0 did not finish, which DSE 5.1 would replay: " +
                          copy;
         assertThat(assertBlocked(node, "TRANSACTION_LOG").messages("TRANSACTION_LOG")).isEqualTo(message);
         // in place, the table's sstables are checked as the log leaves them, and only the log blocks
@@ -521,7 +521,7 @@ public class Dse51RollbackInspectionTest
         Path byName = node.hints.resolve(NODE_2 + "-1793990000000-2.hints");
         hintsFile(byName, 2, NODE_2);
         assertThat(assertBlocked(node, "HINTS_VERSION").messages("HINTS_VERSION"))
-        .isEqualTo("hints files of a version DSE 5.1.51 never delivers: " + byName.getFileName() +
+        .isEqualTo("hints files of a version DSE 5.1 never delivers: " + byName.getFileName() +
                    " (version 2 by its name)");
         Files.delete(byName);
         Path dse6 = node.hints.resolve(NODE_2 + "-1793990000000-v1.hints");
@@ -549,7 +549,7 @@ public class Dse51RollbackInspectionTest
         // named for node 2, its descriptor naming node 3: DSE 5.1.51 opens a file by its descriptor's name
         hintsFile(byDescriptor, 1, NODE_3);
         assertThat(assertBlocked(node, "HINTS_DAMAGED").messages("HINTS_DAMAGED"))
-        .isEqualTo("hints files of version 1 DSE 5.1.51 would set aside as corrupt or never deliver: " +
+        .isEqualTo("hints files of version 1 DSE 5.1 would set aside as corrupt or never deliver: " +
                    byDescriptor.getFileName() + " (its descriptor names it " + NODE_3 + "-" + TIMESTAMP + "-1.hints)");
         Files.delete(byDescriptor);
         hintsFile(node.hints.resolve(NODE_3 + "-" + TIMESTAMP + "-1.hints"), 1, NODE_3);
@@ -571,7 +571,7 @@ public class Dse51RollbackInspectionTest
         Path captured = hints(node);
         byte[] original = Files.readAllBytes(captured);
         String name = captured.getFileName().toString();
-        String prefix = "hints files of version 1 DSE 5.1.51 would set aside as corrupt or never deliver: ";
+        String prefix = "hints files of version 1 DSE 5.1 would set aside as corrupt or never deliver: ";
 
         byte[] sizeChecksum = original.clone();
         sizeChecksum[CAPTURED_DESCRIPTOR_SIZE + 4] ^= 1;
@@ -606,12 +606,12 @@ public class Dse51RollbackInspectionTest
         damaged.put("{\"compression\":{\"class_name\":\"LZ4Compressor\"," +
                     "\"parameters\":{\"chunk_length_in_kb\":\"64\"}}}",
                     "its compression {class_name=LZ4Compressor, parameters={chunk_length_in_kb=64}} is not one DSE " +
-                    "5.1.51 builds: the option chunk_length_in_kb is not one LZ4Compressor supports in DSE 5.1");
+                    "5.1 builds: the option chunk_length_in_kb is not one LZ4Compressor supports in DSE 5.1");
         damaged.put("{\"compression\":{\"class_name\":\"ZstdCompressor\"}}",
-                    "its compression {class_name=ZstdCompressor} is not one DSE 5.1.51 builds: the class " +
+                    "its compression {class_name=ZstdCompressor} is not one DSE 5.1 builds: the class " +
                     "ZstdCompressor is not one DSE 5.1 builds");
         damaged.put("{\"compression\":{\"class_name\":\"\"}}",
-                    "its compression {class_name=} is not one DSE 5.1.51 builds: it names no class");
+                    "its compression {class_name=} is not one DSE 5.1 builds: it names no class");
         damaged.put("{\"compression\":\"LZ4Compressor\"}", "its compression LZ4Compressor is not a class with options");
         damaged.put("{\"compression\":null}", "its compression null is not a class with options");
         damaged.put("{\"compression\":{\"class_name\":\"LZ4Compressor\",\"parameters\":\"fast\"}}",
@@ -644,7 +644,7 @@ public class Dse51RollbackInspectionTest
         DsePreflightTest.Run cut = assertReady(node);
         assertThat(cut.codes(Finding.Severity.WARNING)).containsExactly("HINTS_TRUNCATED");
         assertThat(cut.messages("HINTS_TRUNCATED"))
-        .isEqualTo("hints files of version 1 of which DSE 5.1.51 drops some hints: " + name + " (a partial entry " +
+        .isEqualTo("hints files of version 1 of which DSE 5.1 drops some hints: " + name + " (a partial entry " +
                    "at byte " + lastEntry + " of its entries)");
         assertThat(listed(cut, "kept")).contains(captured.toString());
 
@@ -668,7 +668,7 @@ public class Dse51RollbackInspectionTest
         byte[] block = capturedEntriesInOneLz4Block();
         Path file = node.hints.resolve(NODE_3 + "-" + TIMESTAMP + "-1.hints");
         String name = file.getFileName().toString();
-        String prefix = "hints files of version 1 DSE 5.1.51 would set aside as corrupt or never deliver: " + name;
+        String prefix = "hints files of version 1 DSE 5.1 would set aside as corrupt or never deliver: " + name;
         int firstBlock = 40 + LZ4.length();
         for (String parameters : List.of(LZ4, "{\"compression\":{\"class_name\":\"LZ4Compressor\"," +
                                               "\"parameters\":{\"crc_check_chance\":\"0.5\"," +
@@ -689,7 +689,7 @@ public class Dse51RollbackInspectionTest
         // DSE 5.1.51's reader ends the file at an empty block: the hints after it are dropped
         hintsFile(file, 1, NODE_3, LZ4, twoBlocks.array());
         assertThat(assertReady(node).messages("HINTS_TRUNCATED"))
-        .isEqualTo("hints files of version 1 of which DSE 5.1.51 drops some hints: " + name + " (the hints after an " +
+        .isEqualTo("hints files of version 1 of which DSE 5.1 drops some hints: " + name + " (the hints after an " +
                    "empty compressed block, at byte " + firstBlock + " of the file)");
 
         hintsFile(file, 1, NODE_3, LZ4, Arrays.copyOf(block, block.length + 8));
@@ -769,7 +769,7 @@ public class Dse51RollbackInspectionTest
         DsePreflightTest.Run forHcd = assertReady(node);
         assertThat(forHcd.codes(Finding.Severity.WARNING)).containsExactly("HINTS_FOR_HCD");
         assertThat(forHcd.messages("HINTS_FOR_HCD"))
-        .startsWith("hints files for targets system.peers does not show running DSE 5.1, which DSE 5.1.51 does not " +
+        .startsWith("hints files for targets system.peers does not show running DSE 5.1, which DSE 5.1 does not " +
                     "deliver to: " + NODE_3 + " (" + node3Address + ", release ");
 
         node.writeRows("system", "peers", List.of("peer"), List.of(),
@@ -782,7 +782,7 @@ public class Dse51RollbackInspectionTest
         DsePreflightTest.Run unknown = assertReady(node);
         assertThat(unknown.codes(Finding.Severity.WARNING)).containsExactly("HINTS_FOR_UNKNOWN_TARGET");
         assertThat(unknown.messages("HINTS_FOR_UNKNOWN_TARGET"))
-        .isEqualTo("hints files for host ids in neither system.local nor system.peers, which DSE 5.1.51 never " +
+        .isEqualTo("hints files for host ids in neither system.local nor system.peers, which DSE 5.1 never " +
                    "delivers nor removes: " + NODE_3 + " (unknown): 1 file(s)");
 
         try (Stream<Path> files = Files.list(tableDirectory(node, "system", "peers")))
@@ -1090,7 +1090,7 @@ public class Dse51RollbackInspectionTest
     public void inPlaceRefusesSSTablesOfTheLocalKeyspacesDse51DoesNotDescribe() throws IOException
     {
         Dse51NodeFixture node = node();
-        String refused = "sstables of system and system_schema whose serialization header DSE 5.1.51's definition " +
+        String refused = "sstables of system and system_schema whose serialization header DSE 5.1's definition " +
                          "of their table does not match: ";
 
         Path local = tableDirectory(node, "system", "local");
@@ -1101,7 +1101,7 @@ public class Dse51RollbackInspectionTest
                                                            "system", "local", List.of("key"), List.of(),
                                                            row("local").with("broadcast_port", 7000)));
         assertThat(assertBlocked(node, "SSTABLE_HEADER", "--in-place").messages("SSTABLE_HEADER"))
-        .isEqualTo(refused + "system.local " + written.getFileName() + " (column broadcast_port, which DSE 5.1.51 " +
+        .isEqualTo(refused + "system.local " + written.getFileName() + " (column broadcast_port, which DSE 5.1 " +
                    "does not have)");
         assertReady(node);
         deleteSSTable(written);
@@ -1114,7 +1114,7 @@ public class Dse51RollbackInspectionTest
                                                           row("hcd_ks").with("durable_writes", 1)));
         assertThat(assertBlocked(node, "SSTABLE_HEADER", "--in-place").messages("SSTABLE_HEADER"))
         .isEqualTo(refused + "system_schema.keyspaces " + written.getFileName() + " (column durable_writes of type " +
-                   "int, where DSE 5.1.51 has boolean)");
+                   "int, where DSE 5.1 has boolean)");
         deleteSSTable(written);
 
         written = written(keyspaces, () -> node.writeRows(m -> rebuilt(m, c -> c.isPartitionKey() ? BytesType.instance
@@ -1124,7 +1124,7 @@ public class Dse51RollbackInspectionTest
                                                           .with("durable_writes", true)));
         assertThat(assertBlocked(node, "SSTABLE_HEADER", "--in-place").messages("SSTABLE_HEADER"))
         .isEqualTo(refused + "system_schema.keyspaces " + written.getFileName() + " (partition key blob, where DSE " +
-                   "5.1.51 has text)");
+                   "5.1 has text)");
         deleteSSTable(written);
 
         Path tables = tableDirectory(node, "system_schema", "tables");
@@ -1134,7 +1134,7 @@ public class Dse51RollbackInspectionTest
                                                        List.of("table_name"),
                                                        row("hcd_ks", ByteBufferUtil.bytes("t")).with("comment", "")));
         assertThat(assertBlocked(node, "SSTABLE_HEADER", "--in-place").messages("SSTABLE_HEADER"))
-        .isEqualTo(refused + "system_schema.tables " + written.getFileName() + " (clustering blob, where DSE 5.1.51 " +
+        .isEqualTo(refused + "system_schema.tables " + written.getFileName() + " (clustering blob, where DSE 5.1 " +
                    "has text)");
         deleteSSTable(written);
 
@@ -1146,7 +1146,7 @@ public class Dse51RollbackInspectionTest
                                                        row("hcd_ks", "t").with("comment", "")));
         assertThat(assertBlocked(node, "SSTABLE_HEADER", "--in-place").messages("SSTABLE_HEADER"))
         .isEqualTo(refused + "system_schema.tables " + written.getFileName() + " (clustering text DESC, where DSE " +
-                   "5.1.51 has text)");
+                   "5.1 has text)");
 
         // not an sstable of the table: under backups or a snapshot
         for (String directory : List.of("backups", "snapshots/" + TAG))
@@ -1170,7 +1170,7 @@ public class Dse51RollbackInspectionTest
             Files.move(file, second.resolve(file.getFileName()));
         assertThat(assertBlocked(node, "SSTABLE_HEADER", "--in-place", "--data-dir", node.data.toString(),
                                  "--data-dir", second.getParent().getParent().toString()).messages("SSTABLE_HEADER"))
-        .isEqualTo(refused + "system_schema.tables " + written.getFileName() + " (clustering blob, where DSE 5.1.51 " +
+        .isEqualTo(refused + "system_schema.tables " + written.getFileName() + " (clustering blob, where DSE 5.1 " +
                    "has text)");
 
         // system.peers, which the check in place reads for its headers only
@@ -1346,7 +1346,7 @@ public class Dse51RollbackInspectionTest
                                                              saiIndex("t_x_idx", "SAI"),
                                                              saiIndex("t_y_idx", "StorageAttachedIndex")));
         assertThat(assertBlocked(node, "SAI_INDEXES", "--in-place").messages("SAI_INDEXES"))
-        .isEqualTo("SAI indexes in system_schema.indexes, whose class DSE 5.1.51 does not have: hcd_ks.t.t_v_idx, " +
+        .isEqualTo("SAI indexes in system_schema.indexes, whose class DSE 5.1 does not have: hcd_ks.t.t_v_idx, " +
                    "hcd_ks.t.t_w_idx, hcd_ks.t.t_x_idx, hcd_ks.t.t_y_idx");
         assertReady(node);
         deleteSSTable(written);
@@ -1380,7 +1380,7 @@ public class Dse51RollbackInspectionTest
             DsePreflightTest.Run run = run(node, "--in-place");
             assertThat(run.exitCode).as("%s%s", run.out, run.err).isEqualTo(DsePreflight.EXIT_BLOCKED);
             assertThat(run.messages("SSTABLE_HEADER"))
-            .startsWith("sstables of system and system_schema whose serialization header DSE 5.1.51's definition " +
+            .startsWith("sstables of system and system_schema whose serialization header DSE 5.1's definition " +
                         "of their table does not match: system.local " + local.getFileName() + " (its files cannot " +
                         "be listed: ");
         });
@@ -1413,15 +1413,15 @@ public class Dse51RollbackInspectionTest
                                                                 "system", "local", List.of("key"), List.of(),
                                                                 row("local").with("broadcast_port", 7000)));
         assertThat(assertBlocked(node, "SCHEMA_DEFINITIONS", "--in-place").messages("SCHEMA_DEFINITIONS"))
-        .isEqualTo("system_schema defines tables of system and system_schema DSE 5.1.51 does not have, so its " +
+        .isEqualTo("system_schema defines tables of system and system_schema DSE 5.1 does not have, so its " +
                    "definitions of these keyspaces were written by this software: system.peers_v2");
         assertReady(node);
         deleteSSTable(written);
         // without the foreign definition, that sstable is reported
         assertThat(assertBlocked(node, "SSTABLE_HEADER", "--in-place").messages("SSTABLE_HEADER"))
-        .isEqualTo("sstables of system and system_schema whose serialization header DSE 5.1.51's definition of " +
+        .isEqualTo("sstables of system and system_schema whose serialization header DSE 5.1's definition of " +
                    "their table does not match: system.local " + undescribed.getFileName() + " (column " +
-                   "broadcast_port, which DSE 5.1.51 does not have)");
+                   "broadcast_port, which DSE 5.1 does not have)");
         deleteSSTable(undescribed);
 
         List<DseNodeFixture.SchemaRow> localColumns = new ArrayList<>();
@@ -1443,7 +1443,7 @@ public class Dse51RollbackInspectionTest
         }
         assertThat(localSSTables).isNotEmpty();
         assertThat(assertBlocked(node, "SSTABLE_HEADER", "--in-place").messages("SSTABLE_HEADER"))
-        .isEqualTo("sstables of system and system_schema whose serialization header DSE 5.1.51's definition of " +
+        .isEqualTo("sstables of system and system_schema whose serialization header DSE 5.1's definition of " +
                    "their table does not match: " + String.join(", ", localSSTables));
         deleteSSTable(written);
 
@@ -1470,7 +1470,7 @@ public class Dse51RollbackInspectionTest
                                                            row("local").with("release_version",
                                                                              "5.0.7.0-b403a0a6069c")));
         assertThat(assertBlocked(node, "RELEASE_VERSION", "--in-place").messages("RELEASE_VERSION"))
-        .isEqualTo("system.local records the release version 5.0.7.0-b403a0a6069c, which DSE 5.1.51 cannot parse " +
+        .isEqualTo("system.local records the release version 5.0.7.0-b403a0a6069c, which DSE 5.1 cannot parse " +
                    "at its start");
         assertReady(node);
         deleteSSTable(written);

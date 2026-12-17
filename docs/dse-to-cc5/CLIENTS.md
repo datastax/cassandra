@@ -14,10 +14,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Client applications: the in-place upgrade from DSE 5.1, 6.8 and 6.9 to HCD 2.0 (version 1.10)
+# <a id="header"></a>Client applications: the in-place upgrade from DSE 5.1, 6.8 and 6.9 to HCD 2.0 (version 1.11)
 
-> **Version 1.10, not for production.** For the teams that develop and run the applications of a cluster that is
-> upgraded in place from DataStax Enterprise (DSE) 5.1.51, 6.8 or 6.9 to HCD 2.0: what to change before the upgrade,
+> **Version 1.11, not for production.** For the teams that develop and run the applications of a cluster that is
+> upgraded in place from DataStax Enterprise (DSE) 5.1, 6.8 or 6.9 to HCD 2.0: what to change before the upgrade,
 > what the applications see while it runs, and what changes after it. The cluster's operator follows a runbook of their
 > own and asks each application team to confirm, before the first node is upgraded, that everything under "Before the
 > upgrade" is done.
@@ -41,7 +41,7 @@ A node can also be rolled back to DSE during the mixed phase: for a client, it i
 
 Everything in this document applies to both source releases, except what this table says.
 
-| Topic | From DSE 6.8 or 6.9 | From DSE 5.1.51 |
+| Topic | From DSE 6.8 or 6.9 | From DSE 5.1 |
 |---|---|---|
 | Protocol a DSE node negotiates by default | `DSE_V2`, which HCD 2.0 does not accept | `DSE_V1`, which HCD 2.0 does not accept |
 | What to pin to native protocol V4 | every driver, and `cqlsh` for `COPY` (section 3.2) | every driver, and `cqlsh` (section 3.2) |
@@ -81,7 +81,7 @@ From DSE 5.1: pin protocol V4 in `cqlshrc`, or start `cqlsh` with `--protocol-ve
 [protocol]
 version = 4
 ```
-Without it, DSE 5.1.51's `cqlsh` negotiates `DSE_V1` with a DSE 5.1 node and V4 with an upgraded node, connection by
+Without it, DSE 5.1's `cqlsh` negotiates `DSE_V1` with a DSE 5.1 node and V4 with an upgraded node, connection by
 connection, and its `COPY` passes the shell's version to its worker connections, which do not fall back.
 
 From DSE 6: pin V4 the same way in every `cqlsh` that runs `COPY`. The shell negotiates its own connection (`DSE_V2`

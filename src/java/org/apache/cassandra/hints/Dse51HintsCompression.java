@@ -22,11 +22,11 @@ import java.util.TreeMap;
 import javax.annotation.Nullable;
 
 /**
- * The hints file compressions DSE 5.1.51 can build: it resolves a class name without a dot in
+ * The hints file compressions DSE 5.1 can build: it resolves a class name without a dot in
  * {@code org.apache.cassandra.io.compress}, and never delivers a file whose compressor it cannot build (an unknown
  * class, an unsupported option or value). It builds {@code LZ4Compressor} with {@code lz4_compressor_type} fast or
  * high and {@code lz4_high_compressor_level} 1 to 17, {@code SnappyCompressor} and {@code DeflateCompressor} with no
- * option. Callers remove {@code crc_check_chance} first: DSE 5.1.51 removes it with a warning. DSE 6.8 and 6.9 have
+ * option. Callers remove {@code crc_check_chance} first: DSE 5.1 removes it with a warning. DSE 6.8 and 6.9 have
  * the same compressors, for their hints files and commit log segments ({@link #refusal(String, Map, String)}): the
  * class serves the DSE 6 modes too, despite its name.
  */
@@ -48,7 +48,7 @@ public final class Dse51HintsCompression
     }
 
     /**
-     * Why DSE 5.1.51 cannot build this compressor, null when it can. A null value is the option's default; of several
+     * Why DSE 5.1 cannot build this compressor, null when it can. A null value is the option's default; of several
      * refused options, the first by name is named.
      */
     @Nullable

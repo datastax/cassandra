@@ -86,7 +86,7 @@ import static org.apache.cassandra.tools.dsepreflight.NodeLayout.isTrue;
  * The preflight inspection of one DSE node: reads its files ({@link NodeLayout}), runs every check and fills the
  * {@link NodeReport}. Nothing is written: the files are opened for reading only, the sstables without validation (see
  * {@link DseTableReader}), and the directories are only listed. A DSE 6 node records its identity in
- * {@code nodes/local} and {@code nodes/peers}, a DSE 5.1.51 node in {@code system.local} and {@code system.peers}; the
+ * {@code nodes/local} and {@code nodes/peers}, a DSE 5.1 node in {@code system.local} and {@code system.peers}; the
  * releases also differ in their sstable, commit log and hints file versions, and DSE 5.1 has Thrift and
  * {@code jvm.options}.
  */
@@ -121,13 +121,22 @@ final class NodeInspector
     static final List<String> SYSTEM_INFO_ENCRYPTED_TABLES =
         List.of("system.batches", "system.paxos",
                 "system_backups.backup_configurations", "system_backups.backup_stores");
-    /** The only DSE 5.1 release upgraded in place, as {@code system.local} records it. */
-    static final String DSE51_RELEASE = "3.11.3.5151";
-    static final String DSE51_VERSION = "5.1.51";
     /** The commit log version of DSE 5.1, the one a node in {@code DSE_5_1} replays. */
     static final int DSE51_COMMITLOG_VERSION = CommitLogDescriptor.VERSION_30;
     /** The version in the name of DSE 5.1's hints files, {@code <host id>-<timestamp>-1.hints}. */
     static final String DSE51_HINTS_VERSION = "1";
+    /**
+     * The first patch release of each DSE line the upgrade accepts: the {@code nodetool scrub} of DSE 5.1 before 5.1.24
+     * can reset the deletion time of tombstones, and DSE 6.8 before 6.8.63 and 6.9 before 6.9.19 can deadlock at
+     * shutdown while pulling the schema from a node of another release, as in the mixed phase.
+     */
+    static final int DSE51_FIRST_PATCH = 24;
+    static final int DSE68_FIRST_PATCH = 63;
+    static final int DSE69_FIRST_PATCH = 19;
+    /** The patch release of each DSE line recommended before the upgrade; an earlier one warns. */
+    static final int DSE51_RECOMMENDED_PATCH = 51;
+    static final int DSE68_RECOMMENDED_PATCH = 65;
+    static final int DSE69_RECOMMENDED_PATCH = 26;
     /** The JVM options DSE 5.1 must not run with set to true: HCD 2.0 refuses their dialect and gossip state. */
     static final List<String> REFUSED_JVM_PROPERTIES = List.of("cassandra.force_3_0_protocol_version",
                                                                "enable-old-dse-state");
@@ -432,26 +441,92 @@ final class NodeInspector
                                      : minorAndPatch[0] == 9 ? StorageCompatibilityMode.DSE_6_9 : null;
     }
 
+    /**
+     * The first release of its DSE line the upgrade accepts ({@link #DSE51_FIRST_PATCH}), {@code <line>.<patch>}, when
+     * {@code release} and {@code dseVersion} record an earlier one of DSE 5.1, 6.8 or 6.9; null otherwise.
+     */
+    @Nullable
+    private String requiredRelease(@Nullable String release, @Nullable String dseVersion)
+    {
+        return earlierThan(release, dseVersion, DSE51_FIRST_PATCH, DSE68_FIRST_PATCH, DSE69_FIRST_PATCH);
+    }
+
+    /**
+     * The release of its DSE line recommended before the upgrade ({@link #DSE51_RECOMMENDED_PATCH}),
+     * {@code <line>.<patch>}, when {@code release} and {@code dseVersion} record an earlier one of DSE 5.1, 6.8 or
+     * 6.9; null otherwise.
+     */
+    @Nullable
+    private String recommendedRelease(@Nullable String release, @Nullable String dseVersion)
+    {
+        return earlierThan(release, dseVersion, DSE51_RECOMMENDED_PATCH, DSE68_RECOMMENDED_PATCH,
+                           DSE69_RECOMMENDED_PATCH);
+    }
+
+    @Nullable
+    private String earlierThan(@Nullable String release, @Nullable String dseVersion, int dse51Patch, int dse68Patch,
+                               int dse69Patch)
+    {
+        if (dse51)
+            return dse51Patch(release, dseVersion) < dse51Patch ? "5.1." + dse51Patch : null;
+        int[] minorAndPatch = DseCompat.dse6MinorAndPatch(parse(release));
+        if (minorAndPatch == null || (minorAndPatch[0] != 8 && minorAndPatch[0] != 9))
+            return null;
+        int patch = minorAndPatch[0] == 8 ? dse68Patch : dse69Patch;
+        return minorAndPatch[1] < patch ? "6." + minorAndPatch[0] + '.' + patch : null;
+    }
+
+    /**
+     * The patch release of DSE 5.1: of its {@code dse_version 5.1.<patch>} when recorded, else of its release
+     * {@code 3.11.3.51<patch>}; -1 when neither gives one.
+     */
+    static int dse51Patch(@Nullable String release, @Nullable String dseVersion)
+    {
+        if (dseVersion != null)
+            return DseCompat.isDse51DseVersion(dseVersion) ? Integer.parseInt(dseVersion.substring(4)) : -1;
+        CassandraVersion parsed = parse(release);
+        if (parsed == null || !isDse51Release(parsed))
+            return -1;
+        String build = Integer.toString(parsed.hotfix);
+        return (build.length() == 3 || build.length() == 4) && build.startsWith("51")
+               ? Integer.parseInt(build.substring(2)) : -1;
+    }
+
+    /** Why the releases before {@link #requiredRelease} are refused. */
+    private String whyRequired()
+    {
+        return dse51 ? "the nodetool scrub of earlier releases can reset the deletion time of tombstones"
+                     : "earlier releases can deadlock at shutdown while pulling the schema from another release";
+    }
+
     private void checkLocalRelease(@Nullable String installed)
     {
         localRelease = parse(local.releaseVersion);
-        StorageCompatibilityMode storageMode = dse51 ? (isDse51551(local.releaseVersion, local.dseVersion)
+        StorageCompatibilityMode storageMode = dse51 ? (isDse51(local.releaseVersion, local.dseVersion)
                                                         ? StorageCompatibilityMode.DSE_5_1 : null)
                                                      : dse6StorageMode(localRelease);
-        report.storageCompatibilityMode = storageMode == null ? null : storageMode.name();
+        String required = storageMode == null ? null : requiredRelease(local.releaseVersion, local.dseVersion);
+        report.storageCompatibilityMode = storageMode == null || required != null ? null : storageMode.name();
+        String name = dse51 && local.dseVersion == null ? "DSE 5.1 (release " + local.releaseVersion + ')'
+                                                        : "DSE " + dseVersionOrRelease();
         if (dse51 && storageMode == null)
-            findings.add(blocking("DSE_RELEASE", "system.local records " + recorded(local) + ", not DSE " +
-                                                 DSE51_VERSION));
-        else if (dse51)
-            findings.add(info("DSE_RELEASE", "DSE " + DSE51_VERSION + " is accepted"));
-        else if (!DseCompat.isDse6ReleaseVersion(localRelease))
+            findings.add(blocking("DSE_RELEASE", "system.local records " + recorded(local) + ", not DSE 5.1"));
+        else if (!dse51 && !DseCompat.isDse6ReleaseVersion(localRelease))
             findings.add(blocking("DSE_RELEASE", "nodes/local records the release " + local.releaseVersion +
                                                  ", not a DSE 6 release"));
         else if (storageMode == null)
             findings.add(blocking("DSE_RELEASE", (local.dseVersion == null ? "" : "DSE " + local.dseVersion + ' ') +
                                                  "(release " + local.releaseVersion + ") is not DSE 6.8 or 6.9"));
+        else if (required != null)
+            findings.add(blocking("DSE_RELEASE", name + " is before " + required + ", the first release of its line " +
+                                                 "the upgrade accepts: " + whyRequired()));
         else
-            findings.add(info("DSE_RELEASE", "DSE " + dseVersionOrRelease() + " is accepted"));
+            findings.add(info("DSE_RELEASE", name + " is accepted"));
+        String recommended = report.storageCompatibilityMode == null
+                             ? null : recommendedRelease(local.releaseVersion, local.dseVersion);
+        if (recommended != null)
+            findings.add(warning("DSE_RELEASE", name + " is older than " + recommended + ": updating to it or a " +
+                                                "later release of its line is recommended before the upgrade"));
 
         if (installed != null && local.dseVersion != null)
         {
@@ -476,12 +551,29 @@ final class NodeInspector
                                                                                         entry.dseVersion);
     }
 
-    /** Whether {@code release} and {@code dse_version}, either null but not both, say DSE 5.1.51. */
-    @VisibleForTesting
-    static boolean isDse51551(@Nullable String release, @Nullable String dseVersion)
+    /**
+     * Whether {@code release} and {@code dse_version}, either null but not both, say DSE 5.1: a release
+     * {@code 3.11.3.<build>}, a {@code dse_version} {@code 5.1.<patch>}.
+     */
+    static boolean isDse51(@Nullable String release, @Nullable String dseVersion)
     {
-        return (release != null || dseVersion != null) && (release == null || DSE51_RELEASE.equals(release)) &&
-               (dseVersion == null || DSE51_VERSION.equals(dseVersion));
+        if (release == null && dseVersion == null)
+            return false;
+        CassandraVersion parsed = parse(release);
+        return (release == null || (parsed != null && isDse51Release(parsed)))
+               && (dseVersion == null || DseCompat.isDse51DseVersion(dseVersion));
+    }
+
+    /**
+     * The DSE line of a recorded release, whose patch releases share a storage compatibility mode: DSE 5.1's
+     * {@code 3.11.3.x}, DSE 6.8's {@code 4.0.0.68<n>} or 6.9's {@code 4.0.0.69<n>}; null for any other release.
+     */
+    @Nullable
+    static StorageCompatibilityMode dseLine(@Nullable CassandraVersion release)
+    {
+        if (release != null && isDse51Release(release))
+            return StorageCompatibilityMode.DSE_5_1;
+        return dse6StorageMode(release);
     }
 
     /** Whether a recorded release is of the source release: DSE 6's {@code 4.0.0.x}, DSE 5.1's {@code 3.11.3.x}. */
@@ -512,7 +604,10 @@ final class NodeInspector
 
     private void checkPeers()
     {
-        List<String> otherReleases = new ArrayList<>();
+        List<String> otherLines = new ArrayList<>();
+        List<String> otherPatchReleases = new ArrayList<>();
+        List<String> beforeRequired = new ArrayList<>();
+        List<String> beforeRecommended = new ArrayList<>();
         List<String> upgraded = new ArrayList<>();
         List<String> notSource = new ArrayList<>();
         List<String> unknown = new ArrayList<>();
@@ -529,9 +624,19 @@ final class NodeInspector
             entry.dseVersion = peer.dseVersion;
             entry.schemaVersion = string(peer.schemaVersion);
             CassandraVersion release = parse(peer.releaseVersion);
-            if (release == null && dse51 && peer.dseVersion != null && !isDse51551(null, peer.dseVersion))
+            if (peer.releaseVersion == null && dse51 && peer.dseVersion != null)
             {
-                otherReleases.add(address + " (DSE " + peer.dseVersion + ')');
+                if (!isDse51(null, peer.dseVersion))
+                    otherLines.add(address + " (DSE " + peer.dseVersion + ')');
+                else if (requiredRelease(null, peer.dseVersion) != null)
+                    beforeRequired.add(address + " (DSE " + peer.dseVersion + ')');
+                else
+                {
+                    if (recommendedRelease(null, peer.dseVersion) != null)
+                        beforeRecommended.add(address + " (DSE " + peer.dseVersion + ')');
+                    if (otherDseVersion(peer))
+                        otherPatchReleases.add(address + " (DSE " + peer.dseVersion + ')');
+                }
             }
             else if (release == null)
             {
@@ -547,11 +652,21 @@ final class NodeInspector
             {
                 notSource.add(address + " (release " + peer.releaseVersion + ')');
             }
-            else if (dse51 ? !isDse51551(peer.releaseVersion, peer.dseVersion)
-                           : localRelease != null && !release.equals(localRelease))
+            else if (dse51 ? !isDse51(peer.releaseVersion, peer.dseVersion)
+                           : localRelease != null && dseLine(release) != dseLine(localRelease))
             {
-                otherReleases.add(address + ' ' + peer.releaseVersion +
-                                  (peer.dseVersion == null ? "" : " (DSE " + peer.dseVersion + ')'));
+                otherLines.add(describe(address, peer));
+            }
+            else if (requiredRelease(peer.releaseVersion, peer.dseVersion) != null)
+            {
+                beforeRequired.add(describe(address, peer));
+            }
+            else
+            {
+                if (recommendedRelease(peer.releaseVersion, peer.dseVersion) != null)
+                    beforeRecommended.add(describe(address, peer));
+                if ((localRelease != null && !release.equals(localRelease)) || otherDseVersion(peer))
+                    otherPatchReleases.add(describe(address, peer));
             }
             report.peers.add(entry);
             List<String> nonCore = DseNonCoreTraces.nonCore(peer.workloads());
@@ -560,9 +675,31 @@ final class NodeInspector
                                                            "workloads other than Cassandra: " +
                                                            String.join(", ", nonCore)));
         }
-        if (!otherReleases.isEmpty())
-            findings.add(blocking("MIXED_RELEASES", "this node runs " + local.releaseVersion +
-                                                    ", peers (" + peersSource + ") " + list(otherReleases)));
+        String thisRelease = local == null || local.releaseVersion == null ? "an unknown release"
+                                                                           : local.releaseVersion;
+        if (!otherLines.isEmpty())
+            findings.add(blocking("MIXED_RELEASES", "this node runs " + thisRelease + ", peers (" +
+                                                    peersSource + ") of another DSE line: " + list(otherLines)));
+        if (!beforeRequired.isEmpty())
+        {
+            String first = dse51 ? "5.1." + DSE51_FIRST_PATCH
+                                 : "6.8." + DSE68_FIRST_PATCH + ", 6.9." + DSE69_FIRST_PATCH;
+            findings.add(blocking("MIXED_RELEASES", "peers (" + peersSource + ") of a release before the first of " +
+                                                    "its line the upgrade accepts (" + first + "), " + whyRequired() +
+                                                    ": " + list(beforeRequired)));
+        }
+        if (!otherPatchReleases.isEmpty())
+            findings.add(warning("MIXED_RELEASES", "this node runs " + thisRelease + ", peers (" +
+                                                   peersSource + ") of other patch releases of the same DSE line: " +
+                                                   list(otherPatchReleases)));
+        if (!beforeRecommended.isEmpty())
+        {
+            String recommended = dse51 ? "5.1." + DSE51_RECOMMENDED_PATCH
+                                       : "6.8." + DSE68_RECOMMENDED_PATCH + ", 6.9." + DSE69_RECOMMENDED_PATCH;
+            findings.add(warning("PEER_RELEASE_OLD", "peers (" + peersSource + ") older than the release of their " +
+                                                     "line recommended before the upgrade (" + recommended + "): " +
+                                                     list(beforeRecommended)));
+        }
         if (!notSource.isEmpty())
             findings.add(blocking("PEER_RELEASE", "peers recorded with a release that is neither " + report.source +
                                                   " nor HCD 2.0: " + list(notSource)));
@@ -572,6 +709,19 @@ final class NodeInspector
         if (!unknown.isEmpty())
             findings.add(warning("PEER_RELEASE_UNKNOWN", "peers whose release " + peersSource + " does not record " +
                                                          "or that is not a version: " + list(unknown)));
+    }
+
+    /** Whether this node and {@code peer} both record a {@code dse_version}, and different ones. */
+    private boolean otherDseVersion(NodesEntry peer)
+    {
+        return peer.dseVersion != null && local != null && local.dseVersion != null &&
+               !peer.dseVersion.equals(local.dseVersion);
+    }
+
+    /** A peer and the release it is recorded with, for the findings of other releases. */
+    private static String describe(String address, NodesEntry peer)
+    {
+        return address + ' ' + peer.releaseVersion + (peer.dseVersion == null ? "" : " (DSE " + peer.dseVersion + ')');
     }
 
     /**

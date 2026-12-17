@@ -53,7 +53,7 @@ import org.apache.cassandra.utils.JsonUtils;
 import org.apache.cassandra.utils.logging.LoggingSupportFactory;
 
 /**
- * {@code dsepreflight}: the preflight inspection of a DataStax Enterprise 6.8/6.9 or 5.1.51 node before its in-place
+ * {@code dsepreflight}: the preflight inspection of a DataStax Enterprise 6.8/6.9 or 5.1 node before its in-place
  * upgrade to HCD 2.0. Run on every DSE node, DSE running or stopped, from the unpacked HCD 2.0 tarball; it reads the
  * node's files and never writes to them. It reports whether the node can be upgraded, and exits with
  * {@value #EXIT_BLOCKED} when it finds a feature that forbids the upgrade. Other modes: the aggregate of the reports,
@@ -732,7 +732,7 @@ public final class DsePreflight
     {
         PrintWriter writer = new PrintWriter(new OutputStreamWriter(stream, StandardCharsets.UTF_8));
         new HelpFormatter().printHelp(writer, 120, USAGE,
-                                      "\nInspects a DSE 6.8/6.9 or DSE 5.1.51 node, read-only, before its upgrade to " +
+                                      "\nInspects a DSE 6.8/6.9 or DSE 5.1 node, read-only, before its upgrade to " +
                                       "HCD 2.0. " +
                                       "With --aggregate, checks the JSON reports of the nodes of a cluster " +
                                       "together. With --paxos-rollback, lists the open Paxos rounds of a node to " +

@@ -73,7 +73,7 @@ public class Dse51RollbackInPlaceOfAFlushedNodeTest extends DseFlushedSystemTabl
     private static final int GENERATION_OFFSET = 800000;
 
     private static final String REFUSED = "sstables of system and system_schema whose serialization header DSE " +
-                                          "5.1.51's definition of their table does not match: ";
+                                          "5.1's definition of their table does not match: ";
 
     private static WithProperties allowDdl;
 
@@ -141,7 +141,7 @@ public class Dse51RollbackInPlaceOfAFlushedNodeTest extends DseFlushedSystemTabl
         assertThat(tables).hasSize(1);
         assertThat(withDdl.messages("SSTABLE_HEADER"))
         .isEqualTo(REFUSED + "system_schema.tables " + tables.get(0) + " (column additional_write_policy, which DSE " +
-                   "5.1.51 does not have)");
+                   "5.1 does not have)");
 
         // without the schema change, the node's system tables are DSE 5.1.51's
         for (String file : copied)
@@ -192,7 +192,7 @@ public class Dse51RollbackInPlaceOfAFlushedNodeTest extends DseFlushedSystemTabl
         DsePreflightTest.Run withoutTtl = DsePreflightTest.run(json, node.rollbackCheckArgs("--in-place"));
         assertBlockers(withoutTtl, "PENDING_BATCHES", "PAXOS_WITHOUT_TTL");
         assertThat(withoutTtl.messages("PAXOS_WITHOUT_TTL"))
-        .isEqualTo("system.paxos holds cells written without a TTL, which DSE 5.1.51 never purges");
+        .isEqualTo("system.paxos holds cells written without a TTL, which DSE 5.1 never purges");
         // the rollback from the snapshot replaces system.paxos
         DsePreflightTest.Run fromTheSnapshot = DsePreflightTest.run(json, node.rollbackCheckArgs());
         assertBlockers(fromTheSnapshot, "SNAPSHOT_MISSING", "PENDING_BATCHES");
@@ -207,7 +207,7 @@ public class Dse51RollbackInPlaceOfAFlushedNodeTest extends DseFlushedSystemTabl
 
     /**
      * The blockers of {@code run} are {@code expected}, and may include {@code RELEASE_VERSION} on a build whose
-     * release DSE 5.1.51 cannot parse (one with a build suffix): this node records its release in system.local.
+     * release DSE 5.1 cannot parse (one with a build suffix): this node records its release in system.local.
      */
     private static void assertBlockers(DsePreflightTest.Run run, String... expected)
     {
@@ -249,7 +249,7 @@ public class Dse51RollbackInPlaceOfAFlushedNodeTest extends DseFlushedSystemTabl
         return copied;
     }
 
-    /** The tables of this software DSE 5.1.51 does not have are those the rollback in place removes. */
+    /** The tables of this software DSE 5.1 does not have are those the rollback in place removes. */
     @Test
     public void theOwnTablesAreThoseDse51DoesNotHave()
     {
