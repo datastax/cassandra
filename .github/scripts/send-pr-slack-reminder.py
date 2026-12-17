@@ -14,7 +14,24 @@ import sys
 import urllib.error
 import urllib.request
 
-# Team configuration
+# Mapping of GitHub handles to display names
+DISPLAY_NAMES = {
+    "adelapena": "Andrés de la Peña",
+    "ekaterinadimitrova2": "Ekaterina Dimitrova",
+    "eolivelli": "Enrico Olivelli",
+    "galarcel": "Mauricio Martinez",
+    "jkni": "Joel Knighton",
+    "k-rus": "Ruslan Fomkin",
+    "pkolaczk": "Piotr Kołaczkowski",
+    "weideng1": "Wei Deng",
+    "blambov": "Branimir Lambov",
+    "jeremiahdjordan": "Jeremiah Jordan",
+    "markwolters": "Mark Wolters",
+    "piyushk010": "Piyush",
+    "tlwillke": "Ted Willke",
+}
+
+# Team configuration (GitHub logins in lowercase)
 TEAM_MEMBERS = {
     "weideng1",
     "pkolaczk",
@@ -24,6 +41,18 @@ TEAM_MEMBERS = {
     "galarcel",
 }
 TEAM_LABELS = {"query-team", "query-db-team"}
+
+
+def get_display_name(login: str, name: str | None = None) -> str:
+    """Return friendly display name for a GitHub user."""
+    if not login:
+        return "unknown"
+    normalized = login.lower()
+    if normalized in DISPLAY_NAMES:
+        return DISPLAY_NAMES[normalized]
+    if name and name.strip():
+        return name.strip()
+    return f"@{login}"
 
 
 def fetch_open_prs(repo: str) -> list[dict]:
@@ -77,13 +106,14 @@ def build_slack_message(repo: str, prs: list[dict]) -> str:
     for pr in prs:
         team_reviewers = []
         for req in pr.get("reviewRequests", []):
-            handle = req.get("login") or req.get("name") or req.get("slug") or ""
-            if handle.lower() in TEAM_MEMBERS or handle.lower() in TEAM_LABELS:
-                team_reviewers.append("@" + handle)
+            login = req.get("login") or req.get("name") or req.get("slug") or ""
+            if login.lower() in TEAM_MEMBERS or login.lower() in TEAM_LABELS:
+                display = get_display_name(login, req.get("name"))
+                team_reviewers.append(display)
 
         if team_reviewers:
-            for reviewer_handle in team_reviewers:
-                grouped[reviewer_handle].append(pr)
+            for reviewer_display in team_reviewers:
+                grouped[reviewer_display].append(pr)
         else:
             grouped[no_reviewer_key].append(pr)
 
@@ -107,9 +137,12 @@ def build_slack_message(repo: str, prs: list[dict]) -> str:
         for pr in unique_prs:
             num = pr["number"]
             title = pr["title"]
-            author = pr.get("author", {}).get("login", "unknown")
+            author_info = pr.get("author", {})
+            author_login = author_info.get("login", "")
+            author_name = author_info.get("name", "")
+            author_display = get_display_name(author_login, author_name)
             url = pr["url"]
-            lines.append(f"• #{num} {title} (by @{author}) - {url}")
+            lines.append(f"• #{num} {title} (by {author_display}) - {url}")
 
     return "\n".join(lines)
 
