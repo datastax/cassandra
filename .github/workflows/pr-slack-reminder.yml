@@ -1,0 +1,28 @@
+name: "Daily PR Review Slack Reminder"
+
+on:
+  schedule:
+    # Runs Monday to Friday at 09:00 UTC (adjust cron as needed)
+    - cron: '0 9 * * 1-5'
+  workflow_dispatch: # Allows manual trigger from GitHub Actions tab for testing
+
+permissions:
+  pull-requests: read
+
+jobs:
+  send-pr-reminder:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Fetch PRs and Post to Slack Workflow
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_PR_REMINDER_WEBHOOK_URL }}
+        run: python3 .github/scripts/send-pr-slack-reminder.py
