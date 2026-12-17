@@ -29,6 +29,8 @@ package org.apache.cassandra.sensors;
  */
 public class TestCostCalculator implements CostCalculator
 {
+    public static volatile double timeMultiplier = 0.0;
+
     @Override
     public double computeReadCost(RequestSensors sensors)
     {
@@ -54,12 +56,36 @@ public class TestCostCalculator implements CostCalculator
     }
 
     @Override
-    public double computeTotalCost(RequestSensors sensors)
+    public double computeTotalCostBytes(RequestSensors sensors)
     {
         if (sensors == null)
             return 0.0;
 
         return sensors.getSensor(Context.from(sensors), Type.READ_COST).map(Sensor::getValue).orElse(0.0)
                + sensors.getSensor(Context.from(sensors), Type.WRITE_COST).map(Sensor::getValue).orElse(0.0);
+    }
+
+    @Override
+    public double computeTotalCostTime(RequestSensors sensors)
+    {
+        if (sensors == null || timeMultiplier == 0.0)
+            return 0.0;
+
+        return timeMultiplier * sensors.getSensors(s -> (s.getType() == Type.READ_EXECUTION_TIME || s.getType() == Type.WRITE_EXECUTION_TIME) && !s.getContext().isRequestContext())
+                                       .stream()
+                                       .mapToDouble(Sensor::getValue)
+                                       .sum();
+    }
+
+    @Override
+    public double computeTotalCost(RequestSensors sensors)
+    {
+        if (sensors == null)
+            return 0.0;
+
+        Context requestContext = Context.from(sensors);
+        double bytesCost = sensors.getSensor(requestContext, Type.TOTAL_COST_BYTES).map(Sensor::getValue).orElseGet(() -> computeTotalCostBytes(sensors));
+        double timeCost = sensors.getSensor(requestContext, Type.TOTAL_COST_TIME).map(Sensor::getValue).orElseGet(() -> computeTotalCostTime(sensors));
+        return bytesCost + timeCost;
     }
 }

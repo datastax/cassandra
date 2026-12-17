@@ -786,6 +786,8 @@ public class Paxos
         sensors.registerSensor(requestContext, Type.READ_COST);
         sensors.registerSensor(requestContext, Type.WRITE_COST);
         sensors.registerSensor(requestContext, Type.TOTAL_COST);
+        sensors.registerSensor(requestContext, Type.TOTAL_COST_BYTES);
+        sensors.registerSensor(requestContext, Type.TOTAL_COST_TIME);
     }
 
     /**

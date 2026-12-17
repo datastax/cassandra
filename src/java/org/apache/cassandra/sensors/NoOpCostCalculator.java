@@ -41,6 +41,18 @@ public class NoOpCostCalculator implements CostCalculator
     }
 
     @Override
+    public double computeTotalCostBytes(RequestSensors sensors)
+    {
+        return 0;
+    }
+
+    @Override
+    public double computeTotalCostTime(RequestSensors sensors)
+    {
+        return 0;
+    }
+
+    @Override
     public double computeTotalCost(RequestSensors sensors)
     {
         return 0;

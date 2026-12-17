@@ -56,6 +56,22 @@ public interface CostCalculator
     double computeWriteCost(RequestSensors sensors);
 
     /**
+     * Computes the portion of total cost contributed by byte counts for the entire request.
+     *
+     * @param sensors accumulated sensors for this request (all contexts)
+     * @return the bytes portion of the total cost for the request
+     */
+    double computeTotalCostBytes(RequestSensors sensors);
+
+    /**
+     * Computes the portion of total cost contributed by execution time for the entire request.
+     *
+     * @param sensors accumulated sensors for this request (all contexts)
+     * @return the execution time portion of the total cost for the request
+     */
+    double computeTotalCostTime(RequestSensors sensors);
+
+    /**
      * Computes the total cost for the entire request.
      *
      * @param sensors accumulated sensors for this request (all contexts)
@@ -70,6 +86,10 @@ public interface CostCalculator
      *       {@link #computeReadCost(RequestSensors)} once and stores the result.</li>
      *   <li>If a {@link Type#WRITE_COST} sensor is registered on {@link Context#from(RequestSensors)}, invokes
      *       {@link #computeWriteCost(RequestSensors)} once and stores the result.</li>
+     *   <li>If a {@link Type#TOTAL_COST_BYTES} sensor is registered on {@link Context#from(RequestSensors)}, invokes
+     *       {@link #computeTotalCostBytes(RequestSensors)} once and stores the result.</li>
+     *   <li>If a {@link Type#TOTAL_COST_TIME} sensor is registered on {@link Context#from(RequestSensors)}, invokes
+     *       {@link #computeTotalCostTime(RequestSensors)} once and stores the result.</li>
      *   <li>If a {@link Type#TOTAL_COST} sensor is registered on {@link Context#from(RequestSensors)}, invokes
      *       {@link #computeTotalCost(RequestSensors)} once and stores the result.</li>
      * </ol>
@@ -92,6 +112,16 @@ public interface CostCalculator
         if (sensors.getSensor(requestContext, Type.WRITE_COST).isPresent())
         {
             sensors.incrementSensor(requestContext, Type.WRITE_COST, INSTANCE.computeWriteCost(sensors));
+            hasCost = true;
+        }
+        if (sensors.getSensor(requestContext, Type.TOTAL_COST_BYTES).isPresent())
+        {
+            sensors.incrementSensor(requestContext, Type.TOTAL_COST_BYTES, INSTANCE.computeTotalCostBytes(sensors));
+            hasCost = true;
+        }
+        if (sensors.getSensor(requestContext, Type.TOTAL_COST_TIME).isPresent())
+        {
+            sensors.incrementSensor(requestContext, Type.TOTAL_COST_TIME, INSTANCE.computeTotalCostTime(sensors));
             hasCost = true;
         }
         if (sensors.getSensor(requestContext, Type.TOTAL_COST).isPresent())
