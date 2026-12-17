@@ -28,6 +28,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
 
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Iterators;
 
@@ -113,6 +114,7 @@ public class PartitionImplementationTest
                          .addClusteringColumn("ck", AsciiType.instance)
                          .addRegularColumn("col", AsciiType.instance)
                          .addStaticColumn("static_col", AsciiType.instance)
+                         .addStaticColumn("static_col2", AsciiType.instance)
                          .build();
 
         SchemaLoader.createKeyspace(KEYSPACE, KeyspaceParams.simple(1), metadata);
@@ -174,6 +176,8 @@ public class PartitionImplementationTest
         Row.Builder row = implementation.factory.rowBuilder(metadata.staticColumns(), false);
         row.newRow(Clustering.STATIC_CLUSTERING);
         row.addCell(BufferCell.live(defCol, TIMESTAMP, ByteBufferUtil.bytes("static value")));
+        ColumnMetadata defCol2 = metadata.getColumn(new ColumnIdentifier("static_col2", true));
+        row.addCell(BufferCell.live(defCol2, TIMESTAMP, ByteBufferUtil.bytes("static value 2")));
         return row.build();
     }
 
@@ -283,7 +287,7 @@ public class PartitionImplementationTest
             try
             {
                 rand = new Random(i);
-                testIter(content, staticRow);
+                testIter(content, staticRow, i == 0);
             }
             catch (Throwable t)
             {
@@ -292,7 +296,7 @@ public class PartitionImplementationTest
         }
     }
 
-    private void testIter(Supplier<Collection<? extends Unfiltered>> contentSupplier, Row staticRow)
+    private void testIter(Supplier<Collection<? extends Unfiltered>> contentSupplier, Row staticRow, boolean checkStaticRow)
     {
         NavigableSet<Clusterable> sortedContent = new TreeSet<Clusterable>(metadata.comparator);
         sortedContent.addAll(contentSupplier.get());
@@ -371,6 +375,14 @@ public class PartitionImplementationTest
         assertIteratorsEqual(streamOf(invert(slice(sortedContent, multiSlices))).map(colFilter).iterator(),
                              partition.unfilteredIterator(cf, multiSlices, true));
 
+        // static row of the iterators, which doesn't depend on the seed
+        if (checkStaticRow)
+        {
+            testStaticRow(partition, staticRow, Slices.ALL);
+            testStaticRow(partition, staticRow, slices);
+            testStaticRow(partition, staticRow, Slices.NONE);
+        }
+
         // clustering iterator
         testClusteringsIterator(sortedContent, partition, ColumnFilter.all(metadata), false);
         testClusteringsIterator(sortedContent, partition, cf, false);
@@ -382,6 +394,36 @@ public class PartitionImplementationTest
         testSlicingOfIterators(sortedContent, partition, cf, false);
         testSlicingOfIterators(sortedContent, partition, ColumnFilter.all(metadata), true);
         testSlicingOfIterators(sortedContent, partition, cf, true);
+    }
+
+    private void testStaticRow(Partition partition, Row staticRow, Slices slices)
+    {
+        ColumnMetadata defCol = metadata.getColumn(new ColumnIdentifier("col", true));
+        ColumnMetadata staticCol = metadata.getColumn(new ColumnIdentifier("static_col", true));
+        List<ColumnFilter> filters = List.of(ColumnFilter.all(metadata),
+                                             ColumnFilter.selectionBuilder().add(defCol).build(),
+                                             ColumnFilter.selectionBuilder().add(staticCol).build(),
+                                             // fetches the static column without querying it
+                                             ColumnFilter.allRegularColumnsBuilder(metadata, true).add(defCol).build());
+        for (ColumnFilter cf : filters)
+        {
+            Row expected = staticRow == null ? null : staticRow.filter(cf, metadata);
+            for (boolean reversed : new boolean[]{ false, true })
+            {
+                try (UnfilteredRowIterator iter = partition.unfilteredIterator(cf, slices, reversed))
+                {
+                    Row actual = iter.staticRow();
+                    String message = cf + " " + slices + " reversed " + reversed;
+                    if (expected == null || expected.isEmpty())
+                    {
+                        assertTrue(message, actual.isEmpty());
+                        continue;
+                    }
+                    assertEquals(message, ImmutableList.copyOf(expected.columns()), ImmutableList.copyOf(actual.columns()));
+                    assertArrayEquals(message, Iterables.toArray(expected.cells(), Cell.class), Iterables.toArray(actual.cells(), Cell.class));
+                }
+            }
+        }
     }
 
     private void testClusteringsIterator(NavigableSet<Clusterable> sortedContent, Partition partition, ColumnFilter cf, boolean reversed)

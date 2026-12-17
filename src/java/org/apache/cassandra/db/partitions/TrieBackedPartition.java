@@ -23,6 +23,8 @@ import java.util.NavigableSet;
 import java.util.function.BiFunction;
 import java.util.function.Predicate;
 
+import javax.annotation.Nullable;
+
 import com.google.common.base.Predicates;
 import com.google.common.primitives.Ints;
 
@@ -442,7 +444,7 @@ public class TrieBackedPartition implements Partition
     @Override
     public UnfilteredRowIterator unfilteredIterator()
     {
-        return new UnfilteredIterator(null, nonStaticSubtrie(), false);
+        return new UnfilteredIterator(null, nonStaticSubtrie(), staticRow(null), false);
     }
 
     private Clustering<?> getClustering(byte[] bytes, int byteLength)
@@ -487,6 +489,16 @@ public class TrieBackedPartition implements Partition
         return metadata;
     }
 
+    /// The static row with only the columns selected, never null.
+    private Row staticRow(@Nullable ColumnFilter selection)
+    {
+        if (selection != null && selection.fetchedColumns().statics.isEmpty())
+            return Rows.EMPTY_STATIC_ROW;
+
+        Row row = staticRow().filter(selection, droppedColumnsSource());
+        return row == null ? Rows.EMPTY_STATIC_ROW : row;
+    }
+
     /// Implementation of [UnfilteredRowIterator] for this partition.
     ///
     /// Looks for row and tombstone markers in the trie and presents each branch as a [TrieBackedRow] or
@@ -503,17 +515,16 @@ public class TrieBackedPartition implements Partition
         final Row staticRow;
         final boolean mayFilterColumns;
 
-        protected UnfilteredIterator(ColumnFilter selection, DeletionAwareTrie<Object, TrieTombstoneMarker> trie, boolean reversed)
+        protected UnfilteredIterator(ColumnFilter selection, DeletionAwareTrie<Object, TrieTombstoneMarker> trie, Row staticRow, boolean reversed)
         {
             super(trie, Direction.fromBoolean(reversed), TrieBackedPartition::combineDataAndDeletionForUnfilteredIterator, false);
             this.selection = selection;
+            this.staticRow = staticRow;
             this.reversed = reversed;
             this.mayFilterColumns = !droppedColumnsSource().droppedColumns.isEmpty() ||
                                     selection != null && (!selection.fetchesAllColumns(false) ||
                                                           !selection.fetchesAllColumns(true) ||
                                                           !selection.allFetchedColumnsAreQueried());
-            Row staticRow = filter(TrieBackedPartition.this.staticRow());
-            this.staticRow = staticRow != null ? staticRow : Rows.EMPTY_STATIC_ROW;
         }
 
         Row filter(Row row)
@@ -601,17 +612,13 @@ public class TrieBackedPartition implements Partition
 
     private UnfilteredRowIterator unfilteredIterator(ColumnFilter selection, ByteComparable[] bounds, boolean reversed)
     {
+        Row staticRow = staticRow(selection);
         if (bounds.length == 0)
-        {
-            Row staticRow = staticRow().filter(selection, droppedColumnsSource());
-            if (staticRow == null)
-                staticRow = Rows.EMPTY_STATIC_ROW;
             return UnfilteredRowIterators.noRowsIterator(metadata, partitionKey, staticRow, partitionLevelDeletion(), reversed);
-        }
 
         DeletionAwareTrie<Object, TrieTombstoneMarker> slicedTrie =
             trie.intersect(TrieSet.ranges(BYTE_COMPARABLE_VERSION, bounds));
-        return new UnfilteredIterator(selection, slicedTrie, reversed);
+        return new UnfilteredIterator(selection, slicedTrie, staticRow, reversed);
     }
 
     @Override
