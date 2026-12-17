@@ -41,6 +41,7 @@ import org.apache.cassandra.distributed.api.QueryResults;
 import org.apache.cassandra.distributed.api.SimpleQueryResult;
 import org.apache.cassandra.service.ClientState;
 import org.apache.cassandra.service.QueryState;
+import org.apache.cassandra.service.reads.thresholds.CoordinatorWarnings;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.transport.ProtocolVersion;
 import org.apache.cassandra.tracing.Tracing;
@@ -144,9 +145,9 @@ public class Coordinator implements ICoordinator
                                                               selectStatement.keyspace());
 
 
-            ResultMessage.Rows initialRows = selectStatement.execute(queryState, initialOptions, requestTime);
+            ResultMessage.Rows initialRows = executePage(selectStatement, queryState, initialOptions, requestTime);
             Iterator<Object[]> iter = new Iterator<Object[]>() {
-                ResultMessage.Rows rows = selectStatement.execute(queryState, initialOptions, requestTime);
+                ResultMessage.Rows rows = executePage(selectStatement, queryState, initialOptions, requestTime);
                 Iterator<Object[]> iter = RowUtil.toIter(rows);
 
                 public boolean hasNext()
@@ -166,7 +167,7 @@ public class Coordinator implements ICoordinator
                                                                    ProtocolVersion.CURRENT,
                                                                    selectStatement.keyspace());
 
-                    rows = selectStatement.execute(queryState, nextOptions, requestTime);
+                    rows = executePage(selectStatement, queryState, nextOptions, requestTime);
                     iter = Iterators.forArray(RowUtil.toObjects(initialRows.result.metadata.names, rows.result.rows));
 
                     return hasNext();
@@ -182,4 +183,28 @@ public class Coordinator implements ICoordinator
         }).call();
     }
 
+    /**
+     * Reads a page of a paged query, tracking the warnings attached by the replicas as {@link CoordinatorHelper} does.
+     * The pages after the first are read by the thread iterating over the result, so every page sets up and clears
+     * the per-thread state of {@link CoordinatorWarnings} itself.
+     */
+    private static ResultMessage.Rows executePage(SelectStatement selectStatement, QueryState queryState, QueryOptions options, Dispatcher.RequestTime requestTime)
+    {
+        CoordinatorWarnings.init();
+        try
+        {
+            ResultMessage.Rows rows = selectStatement.execute(queryState, options, requestTime);
+            CoordinatorWarnings.done();
+            return rows;
+        }
+        catch (Exception | Error e)
+        {
+            CoordinatorWarnings.done();
+            throw e;
+        }
+        finally
+        {
+            CoordinatorWarnings.reset();
+        }
+    }
 }
