@@ -216,8 +216,7 @@ public class OnDiskDeletionAwareTrieTest
             OnDiskDeletionAwareTrie<LivePoint, DeletionMarker> read =
                 OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, -1);
             assertTriesEqual(source, read);
-            for (Direction d : Direction.values())
-                assertDeletionBranchesEqual(source.cursor(d), read.cursor(d));
+            assertDeletionBranchesEqual(source, read);
         }
     }
 
@@ -695,8 +694,7 @@ public class OnDiskDeletionAwareTrieTest
                     OnDiskDeletionAwareTrie<LivePoint, DeletionMarker> read =
                         OnDiskDeletionAwareTrie.open(shifted, LIVE, MARKER, VERSION, -1);
                     assertTriesEqual(source, read);
-                    for (Direction d : Direction.values())
-                        assertDeletionBranchesEqual(source.cursor(d), read.cursor(d));
+                    assertDeletionBranchesEqual(source, read);
                 }
             }
         }
@@ -765,8 +763,7 @@ public class OnDiskDeletionAwareTrieTest
             OnDiskDeletionAwareTrie<LivePoint, DeletionMarker> read =
                 OnDiskDeletionAwareTrie.open(buffer, LIVE, MARKER, VERSION, -1);
             assertTriesEqual(source, read);
-            for (Direction d : Direction.values())
-                assertDeletionBranchesEqual(source.cursor(d), read.cursor(d));
+            assertDeletionBranchesEqual(source, read);
         }
     }
 
@@ -786,8 +783,7 @@ public class OnDiskDeletionAwareTrieTest
             OnDiskDeletionAwareTrieWriter.write(source, LIVE, MARKER, out, kind.nodeWriterType);
             OnDiskDeletionAwareTrie<LivePoint, DeletionMarker> read =
                 OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, -1);
-            for (Direction direction : Direction.values())
-                assertDeletionBranchTailsEqual(source.cursor(direction), read.cursor(direction));
+            assertDeletionBranchTailsEqual(source, read);
         }
     }
 
@@ -813,8 +809,7 @@ public class OnDiskDeletionAwareTrieTest
         try (FileTries.DeletionAware<LivePoint, DeletionMarker> read = FileTries.openDeletionAware(file, LIVE, MARKER))
         {
             assertTriesEqual(source, read);
-            for (Direction direction : Direction.values())
-                assertDeletionBranchesEqual(source.cursor(direction), read.cursor(direction));
+            assertDeletionBranchesEqual(source, read);
         }
     }
 
@@ -1140,6 +1135,18 @@ public class OnDiskDeletionAwareTrieTest
         return points;
     }
 
+    /// [#assertDeletionBranchesEqual(DeletionAwareCursor, DeletionAwareCursor)] in both directions.
+    private static void assertDeletionBranchesEqual(DeletionAwareTrie<LivePoint, DeletionMarker> expected,
+                                                    DeletionAwareTrie<LivePoint, DeletionMarker> actual)
+    {
+        for (Direction direction : Direction.values())
+            try (DeletionAwareCursor<LivePoint, DeletionMarker> expectedCursor = expected.cursor(direction);
+                 DeletionAwareCursor<LivePoint, DeletionMarker> actualCursor = actual.cursor(direction))
+            {
+                assertDeletionBranchesEqual(expectedCursor, actualCursor);
+            }
+    }
+
     /// Walks the data trie, and at every position walks to exhaustion the deletion branch it introduces and the tails
     /// of both, while the data cursor stays where it is. The keys here are long enough for the walk to stop in the
     /// middle of a chain node, where the tail's root has no code byte of its own in the file; the shorter keys used
@@ -1151,19 +1158,29 @@ public class OnDiskDeletionAwareTrieTest
         assertEquals(Cursor.toString(position), Cursor.toString(actual.encodedPosition()));
         while (!Cursor.isExhausted(position))
         {
-            Direction direction = Cursor.direction(position);
-            RangeCursor<DeletionMarker> expectedBranch = expected.deletionBranchCursor(direction);
-            RangeCursor<DeletionMarker> actualBranch = actual.deletionBranchCursor(direction);
-            assertEquals("Deletion branch present", expectedBranch != null, actualBranch != null);
-            if (expectedBranch != null)
-                assertTailsEqual(expectedBranch, actualBranch);
+            assertDeletionBranchHere(expected, actual, position);
             if (!Cursor.isOnReturnPath(position))
                 for (Direction tailDirection : Direction.values())
-                    TrieUtil.assertCursorWalksEqual(expected.tailCursor(tailDirection),
-                                                    actual.tailCursor(tailDirection));
+                    try (DeletionAwareCursor<LivePoint, DeletionMarker> expectedTail = expected.tailCursor(tailDirection);
+                         DeletionAwareCursor<LivePoint, DeletionMarker> actualTail = actual.tailCursor(tailDirection))
+                    {
+                        TrieUtil.assertCursorWalksEqual(expectedTail, actualTail);
+                    }
             position = expected.advance();
             assertEquals(Cursor.toString(position), Cursor.toString(actual.advance()));
         }
+    }
+
+    /// [#assertDeletionBranchTailsEqual(DeletionAwareCursor, DeletionAwareCursor)] in both directions.
+    private static void assertDeletionBranchTailsEqual(DeletionAwareTrie<LivePoint, DeletionMarker> expected,
+                                                       DeletionAwareTrie<LivePoint, DeletionMarker> actual)
+    {
+        for (Direction direction : Direction.values())
+            try (DeletionAwareCursor<LivePoint, DeletionMarker> expectedCursor = expected.cursor(direction);
+                 DeletionAwareCursor<LivePoint, DeletionMarker> actualCursor = actual.cursor(direction))
+            {
+                assertDeletionBranchTailsEqual(expectedCursor, actualCursor);
+            }
     }
 
     private static void assertDeletionBranchTailsEqual(DeletionAwareCursor<LivePoint, DeletionMarker> expected,
@@ -1173,14 +1190,25 @@ public class OnDiskDeletionAwareTrieTest
         assertEquals(Cursor.toString(position), Cursor.toString(actual.encodedPosition()));
         while (!Cursor.isExhausted(position))
         {
-            Direction direction = Cursor.direction(position);
-            RangeCursor<DeletionMarker> expectedBranch = expected.deletionBranchCursor(direction);
-            RangeCursor<DeletionMarker> actualBranch = actual.deletionBranchCursor(direction);
+            assertDeletionBranchHere(expected, actual, position);
+            position = expected.advance();
+            assertEquals(Cursor.toString(position), Cursor.toString(actual.advance()));
+        }
+    }
+
+    /// Checks that both cursors present a deletion branch at `position` or neither does, and [#assertTailsEqual] if
+    /// they do.
+    private static void assertDeletionBranchHere(DeletionAwareCursor<LivePoint, DeletionMarker> expected,
+                                                 DeletionAwareCursor<LivePoint, DeletionMarker> actual,
+                                                 long position)
+    {
+        Direction direction = Cursor.direction(position);
+        try (RangeCursor<DeletionMarker> expectedBranch = expected.deletionBranchCursor(direction);
+             RangeCursor<DeletionMarker> actualBranch = actual.deletionBranchCursor(direction))
+        {
             assertEquals("Deletion branch present", expectedBranch != null, actualBranch != null);
             if (expectedBranch != null)
                 assertTailsEqual(expectedBranch, actualBranch);
-            position = expected.advance();
-            assertEquals(Cursor.toString(position), Cursor.toString(actual.advance()));
         }
     }
 
@@ -1196,15 +1224,15 @@ public class OnDiskDeletionAwareTrieTest
             // Taking a tail on the return path is not permitted.
             if (!Cursor.isOnReturnPath(position))
                 for (Direction tailDirection : Direction.values())
-                {
-                    RangeCursor<DeletionMarker> expectedTail = expected.tailCursor(tailDirection);
-                    RangeCursor<DeletionMarker> actualTail = actual.tailCursor(tailDirection);
-                    assertEquals("State at the root of the tail at " + Cursor.toString(position),
-                                 expectedTail.state(), actualTail.state());
-                    assertEquals("Preceding state at the root of the tail at " + Cursor.toString(position),
-                                 expectedTail.precedingState(), actualTail.precedingState());
-                    TrieUtil.assertCursorWalksEqual(expectedTail, actualTail);
-                }
+                    try (RangeCursor<DeletionMarker> expectedTail = expected.tailCursor(tailDirection);
+                         RangeCursor<DeletionMarker> actualTail = actual.tailCursor(tailDirection))
+                    {
+                        assertEquals("State at the root of the tail at " + Cursor.toString(position),
+                                     expectedTail.state(), actualTail.state());
+                        assertEquals("Preceding state at the root of the tail at " + Cursor.toString(position),
+                                     expectedTail.precedingState(), actualTail.precedingState());
+                        TrieUtil.assertCursorWalksEqual(expectedTail, actualTail);
+                    }
             position = expected.advance();
             assertEquals(Cursor.toString(position), Cursor.toString(actual.advance()));
         }

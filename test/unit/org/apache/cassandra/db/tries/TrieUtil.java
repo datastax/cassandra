@@ -787,14 +787,21 @@ public class TrieUtil
                     else if (actualDeletionBranch == null)
                         actualDeletionBranch = RangeCursor.empty(actual.direction(), VERSION);
                 }
-                if (expectedDeletionBranch != null)
-                    assertCursorContentEqual(expectedDeletionBranch, actualDeletionBranch);
+                // Close the branches of this position before the walk opens those of the next one. Handed over here,
+                // they are no longer closed by the finally below.
+                try (RangeCursor<D> expectedBranch = expectedDeletionBranch;
+                     RangeCursor<D> actualBranch = actualDeletionBranch)
+                {
+                    expectedDeletionBranch = null;
+                    actualDeletionBranch = null;
+                    if (expectedBranch != null)
+                        assertCursorContentEqual(expectedBranch, actualBranch);
+                }
 
                 if (Cursor.isExhausted(actualPos))
                     return;
 
                 expectedContent = null;
-                expectedDeletionBranch = null;
                 do
                 {
                     expectedPos = advanceMultipleIntoReceiver(expected, expectedPath, expectedPos);
@@ -809,7 +816,6 @@ public class TrieUtil
                 while (expectedContent == null && expectedDeletionBranch == null);
 
                 actualContent = null;
-                actualDeletionBranch = null;
                 do
                 {
                     actualPos = advanceMultipleIntoReceiver(actual, actualPath, actualPos);

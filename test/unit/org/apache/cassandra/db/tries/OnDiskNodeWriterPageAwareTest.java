@@ -2348,11 +2348,22 @@ public class OnDiskNodeWriterPageAwareTest
     /// the result with the verifier.
     private static WrittenWithSkip writeBranchWithSkip(String message, int shape, int pageSize, long gap, boolean largeRoot) throws IOException
     {
+        return writeBranchWithSkip(message, shape, pageSize, -1, gap, largeRoot);
+    }
+
+    /// The same with, unless `gapBeforeSizing` is negative, that many positions skipped first when the walk reaches
+    /// the first child of "m". That is after the branch of "m" is written, as the walk gives a node's branch on
+    /// arriving at it, and before "m" is completed and sized. The [WrittenWithSkip] is for the skip at "k".
+    private static WrittenWithSkip writeBranchWithSkip(String message, int shape, int pageSize, long gapBeforeSizing, long gap, boolean largeRoot) throws IOException
+    {
         DeletionAwareTrie<String, TestRangeState> trie = writtenBranchTrie(shape, pageSize, SKIP, largeRoot);
         SkippingOutput out = new SkippingOutput(pageSize);
+        int skipsBeforeK = gapBeforeSizing >= 0 ? 1 : 0;
         DeletionAwareTrie<String, TestRangeState> skipping = trie.mapValues(v ->
         {
-            if (SKIP.equals(v) && out.skips.isEmpty())
+            if (skipsBeforeK > 0 && isChildOfM(v) && out.skips.isEmpty())
+                out.skip(gapBeforeSizing);
+            if (SKIP.equals(v) && out.skips.size() == skipsBeforeK)
                 out.skip(gap);
             return v;
         });
@@ -2360,17 +2371,24 @@ public class OnDiskNodeWriterPageAwareTest
         {
             long root = OnDiskDeletionAwareTrieWriter.write(skipping, STRING_SERDE, RANGE_SERDE, out, OnDiskNodeWriter.Type.PAGE_AWARE);
             assertEquals(out.position(), root);
-            assertEquals(1, out.skips.size());
+            assertEquals(skipsBeforeK + 1, out.skips.size());
             Result result = out.verifier().deletionAware().verify(root);
             assertValid("Verification", result, true);
             assertEquals("Deletion branches: " + result, 1, result.deletionBranches);
             assertEquals("Pointers wider than necessary: " + result, 0, result.nodesWithOversizedPointers);
-            return new WrittenWithSkip(result, out.skips.get(0)[0], out.skips.get(0)[1]);
+            long[] skipAtK = out.skips.get(skipsBeforeK);
+            return new WrittenWithSkip(result, skipAtK[0], skipAtK[1]);
         }
         catch (Throwable t)
         {
             throw new AssertionError(message + ": " + t, t);
         }
+    }
+
+    /// Whether the value is that of a child of "m" in [#writtenBranchTrie].
+    private static boolean isChildOfM(String value)
+    {
+        return value.equals("small") || value.startsWith("B");
     }
 
     private static int maxBranchPointerBytes(Result result)
@@ -2492,6 +2510,65 @@ public class OnDiskNodeWriterPageAwareTest
                 assertTrue(summary, withLongerPointers > 0);
                 // with the larger steps the lower distances are all below the boundary only when pages are small
                 assertTrue(summary, withShorterPointers > 0 || pageSize > 64);
+            }
+        }
+    }
+
+    /// In [#testBranchPointerGrowingWhileNodeIsInMemory] "m" is first sized right after its branch is written, with a
+    /// pointer of one byte, and the range of positions that size holds for ends at the first boundary. At the others
+    /// it has long ended, and "m" is sized again where it is written. Here a first skipped range, between the branch
+    /// and "m", puts "m" a few pages short of each boundary when it is first sized, with a pointer as wide as those
+    /// just below the boundary, and the skip at "k" moves it to either side of the boundary. The size must stop
+    /// holding exactly where the pointer needs one more byte, up to the full 8 bytes.
+    @Test
+    public void testBranchPointerGrowingAfterNodeIsSizedNearTheBoundary() throws IOException
+    {
+        for (int bytes = 1; bytes < 8; ++bytes)
+        {
+            long boundary = 1L << (8 * bytes);
+            for (int pageSize : new int[]{ 64, 256, 4096 })
+            {
+                long gapBeforeSizing = Math.max(0, boundary - 3L * pageSize);
+                int tries = 0;
+                int withLargestBelowBoundary = 0;
+                int withSmallestAtBoundary = 0;
+                // shape 0 has no child for the first skip
+                for (int shape = 1; shape < WRITTEN_BRANCH_SHAPES; ++shape)
+                    for (boolean largeRoot : new boolean[]{ true, false })
+                    {
+                        String message = String.format("Shape %d page size %d %s gaps %x, ", shape, pageSize, largeRoot ? "large root" : "small root", gapBeforeSizing);
+
+                        // Find what the rest of the trie adds to the skipped distances, to try the distances that place
+                        // the pointer around the boundary.
+                        WrittenWithSkip first = writeBranchWithSkip(message + 0, shape, pageSize, gapBeforeSizing, 0, largeRoot);
+                        assertEquals(message + 0 + ": the branch must be on one side of the skipped ranges and its node on the other, " + first.result,
+                                     1, first.branchDistancesOverSkip.size());
+                        long added = first.branchDistancesOverSkip.first() - gapBeforeSizing;
+                        TreeSet<Long> gaps = new TreeSet<>();
+                        gaps.add(boundary - gapBeforeSizing + 2);
+                        for (long gap = boundary - gapBeforeSizing - added - 2; gap <= boundary - gapBeforeSizing - added + 1; ++gap)
+                            if (gap >= 0)
+                                gaps.add(gap);
+
+                        for (long gap : gaps)
+                        {
+                            WrittenWithSkip written = writeBranchWithSkip(message + Long.toHexString(gap), shape, pageSize, gapBeforeSizing, gap, largeRoot);
+                            String details = message + Long.toHexString(gap) + ": " + written.result;
+                            ++tries;
+                            assertEquals(details, 1, written.branchDistancesOverSkip.size());
+                            long distance = written.branchDistancesOverSkip.first();
+                            if (distance == boundary - 1)
+                                ++withLargestBelowBoundary;
+                            if (distance == boundary)
+                                ++withSmallestAtBoundary;
+                            assertEquals(details, OnDiskBaseTrieWriter.bytesFor(distance), written.maxBranchPointerBytes);
+                        }
+                    }
+                String summary = String.format("%d-byte branch pointers sized near the boundary, page size %d: %d tries, %d with a distance one below the boundary, %d at the boundary",
+                                               bytes + 1, pageSize, tries, withLargestBelowBoundary, withSmallestAtBoundary);
+                if (VERBOSE)
+                    System.out.println("Skipped positions before sizing: " + summary);
+                assertTrue(summary, withLargestBelowBoundary > 0 && withSmallestAtBoundary > 0);
             }
         }
     }

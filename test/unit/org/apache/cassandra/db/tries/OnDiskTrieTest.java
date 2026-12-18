@@ -584,35 +584,39 @@ public class OnDiskTrieTest
                                   for (Direction d : Direction.values())
                                   {
                                       String context = "Key " + key.byteComparableAsString(VERSION) + "(" + str + ") " + d;
-                                      Cursor<String> ec = expected.cursor(d);
-                                      Cursor<String> ac = actual.cursor(d);
-                                      assertEquals("descendAlong result for " + context,
-                                                   ec.descendAlong(key.getPreencodedBytes()),
-                                                   ac.descendAlong(key.getPreencodedBytes()));
-                                      assertEquals("position after descendAlong expected " + Cursor.toString(ec.encodedPosition()) + " was " + Cursor.toString(ac.encodedPosition()) + " for " + context,
-                                                   ec.encodedPosition(),
-                                                   ac.encodedPosition());
+                                      try (Cursor<String> ec = expected.cursor(d);
+                                           Cursor<String> ac = actual.cursor(d))
+                                      {
+                                          assertEquals("descendAlong result for " + context,
+                                                       ec.descendAlong(key.getPreencodedBytes()),
+                                                       ac.descendAlong(key.getPreencodedBytes()));
+                                          assertEquals("position after descendAlong expected " + Cursor.toString(ec.encodedPosition()) + " was " + Cursor.toString(ac.encodedPosition()) + " for " + context,
+                                                       ec.encodedPosition(),
+                                                       ac.encodedPosition());
 
-                                      long skipBranch = Cursor.positionForSkippingBranch(ec.encodedPosition());
-                                      long eSkipTo = ec.skipTo(skipBranch);
-                                      long aSkipTo = ac.skipTo(skipBranch);
-                                      assertEquals("skipTo result expected " + Cursor.toString(eSkipTo) + " was " + Cursor.toString(aSkipTo) + " for " + context,
-                                                   eSkipTo,
-                                                   aSkipTo);
-                                      assertEquals("position after skipTo expected " + Cursor.toString(ec.encodedPosition()) + " was " + Cursor.toString(ac.encodedPosition()) + " for " + context,
-                                                   ec.encodedPosition(),
-                                                   ac.encodedPosition());
+                                          long skipBranch = Cursor.positionForSkippingBranch(ec.encodedPosition());
+                                          long eSkipTo = ec.skipTo(skipBranch);
+                                          long aSkipTo = ac.skipTo(skipBranch);
+                                          assertEquals("skipTo result expected " + Cursor.toString(eSkipTo) + " was " + Cursor.toString(aSkipTo) + " for " + context,
+                                                       eSkipTo,
+                                                       aSkipTo);
+                                          assertEquals("position after skipTo expected " + Cursor.toString(ec.encodedPosition()) + " was " + Cursor.toString(ac.encodedPosition()) + " for " + context,
+                                                       ec.encodedPosition(),
+                                                       ac.encodedPosition());
+                                      }
                                   }
                               });
     }
 
     static <T> T getReversed(Trie<T> trie, ByteComparable key)
     {
-        Cursor<T> c = trie.cursor(Direction.REVERSE);
-        if (!c.descendAlong(key.asComparableBytes(c.byteComparableVersion())))
-            return null;
-        else
-            return c.content();
+        try (Cursor<T> c = trie.cursor(Direction.REVERSE))
+        {
+            if (!c.descendAlong(key.asComparableBytes(c.byteComparableVersion())))
+                return null;
+            else
+                return c.content();
+        }
     }
 
 }
