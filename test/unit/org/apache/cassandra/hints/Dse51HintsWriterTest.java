@@ -210,7 +210,10 @@ public class Dse51HintsWriterTest extends CQLTester
 
     /**
      * After the flag drop ({@code UPGRADING}, then {@code HCD_1}) a file of the mode is read at 10 and each hint,
-     * encoded again at the current version, is the hint written: the node delivers the files of version 1 left.
+     * encoded again at the current version, is the hint written: the node delivers the files of version 1 left. At the
+     * current version the bytes also depend on the class of the update (a trie partition update is written in the trie
+     * encoding), so the hint written is compared as this node decodes it, at 12 (a mutation decoded at a version keeps
+     * the bytes it was decoded from for that version).
      */
     private static void assertDeliveredAfterTheFlagDrop(Path file, List<Hint> written) throws IOException
     {
@@ -235,7 +238,9 @@ public class Dse51HintsWriterTest extends CQLTester
                 }
                 List<byte[]> current = new ArrayList<>();
                 for (Hint hint : written)
-                    current.add(serializedAt(hint, MessagingService.current_version));
+                    current.add(serializedAt(deserializedAt(serializedAt(hint, MessagingService.VERSION_40),
+                                                            MessagingService.VERSION_40),
+                                             MessagingService.current_version));
                 assertThat(afterTheFlagDrop).as(mode.toString()).containsExactlyElementsOf(current);
             }
         }
