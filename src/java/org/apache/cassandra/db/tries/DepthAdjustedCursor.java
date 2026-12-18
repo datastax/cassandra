@@ -30,7 +30,6 @@ abstract class DepthAdjustedCursor<T, C extends Cursor<T>> implements Cursor<T>
     {
         source.close();
     }
-    protected long depthAdjustment;
     protected long matchingPositionAtRoot;
 
     DepthAdjustedCursor(C source, long matchingPositionAtRoot)
@@ -42,13 +41,25 @@ abstract class DepthAdjustedCursor<T, C extends Cursor<T>> implements Cursor<T>
     void setAttachmentPoint(long matchingPositionAtRoot)
     {
         this.matchingPositionAtRoot = matchingPositionAtRoot;
-        this.depthAdjustment = Cursor.depthCorrectionValue(matchingPositionAtRoot);
     }
 
     long toAdjustedDepth(long position)
     {
+        return toAdjustedDepth(position, matchingPositionAtRoot);
+    }
+
+    long fromAdjustedDepth(long position)
+    {
+        return fromAdjustedDepth(position, matchingPositionAtRoot);
+    }
+
+    /// Converts a position of a cursor whose root is attached at `matchingPositionAtRoot` to the corresponding
+    /// position below the attachment point. The root's positions, including the one on its return path, map to the
+    /// attachment point's.
+    static long toAdjustedDepth(long position, long matchingPositionAtRoot)
+    {
         if (Cursor.depth(position) > 0)
-            return position + depthAdjustment;
+            return position + Cursor.depthCorrectionValue(matchingPositionAtRoot);
         else if (Cursor.isExhausted(position))
             return position;
         else
@@ -58,10 +69,11 @@ abstract class DepthAdjustedCursor<T, C extends Cursor<T>> implements Cursor<T>
         }
     }
 
-    long fromAdjustedDepth(long position)
+    /// The inverse of [#toAdjustedDepth(long, long)]. Positions outside the attached branch map to exhausted.
+    static long fromAdjustedDepth(long position, long matchingPositionAtRoot)
     {
         // matchingPositionAtRoot | ON_RETURN_PATH_BIT should map to rootPosition | ON_RETURN_PATH_BIT
-        long adjusted = position - depthAdjustment;
+        long adjusted = position - Cursor.depthCorrectionValue(matchingPositionAtRoot);
         if (Cursor.depth(adjusted) > 0)
             return adjusted;
 

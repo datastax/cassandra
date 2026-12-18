@@ -66,7 +66,7 @@ import static org.junit.Assert.assertTrue;
 public class RootDeletionAccessorTest extends DeletionAwareTestBase
 {
     /// A covering deletion at a timestamp all the live points in this suite survive, so that a whole-partition
-    /// deletion branch can be built without emptying the data trie.
+    /// deletion branch can be built without emptying the live trie.
     private static final DeletionMarker PARTITION_DELETION = new DeletionMarker(ByteComparable.EMPTY, 5, 5);
 
     @Parameterized.Parameters(name = "bits per transition {0} deletions at root {1}")

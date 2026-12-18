@@ -50,6 +50,11 @@ public interface DataPoint
         return DeletionMarker.combine(a, b);
     }
 
+    static DeletionMarker combineDeletionWithReturnPath(DeletionMarker a, DeletionMarker b, boolean onReturnPath)
+    {
+        return combineDeletion(a, b);
+    }
+
     static LivePoint deleteLive(DeletionMarker deletion, LivePoint live)
     {
         if (deletion == null || live == null)
