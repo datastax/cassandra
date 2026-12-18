@@ -29,6 +29,9 @@ import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 /// consumers that walk the whole trie, such as mutations of in-memory tries and writing tries to disk, and is much
 /// easier to implement as a view of other data.
 ///
+/// The cursors that basic tries give walk forward. Reverse walks are only supported by the full cursors (which have
+/// the direction in their positions, see [Cursor#direction]).
+///
 /// All trie cursors are basic cursors. The basic versions of range and deletion-aware cursors are
 /// [BasicRangeCursor] and [BasicDeletionAwareCursor].
 ///
@@ -54,12 +57,6 @@ interface BasicCursor<T> extends Closeable
     ///         content is actually present.
     @Nullable
     T content();
-
-    /// Returns the direction in which this cursor is progressing.
-    default Direction direction()
-    {
-        return Cursor.direction(encodedPosition());
-    }
 
     /// Returns the byte-comparable version that this trie uses.
     ByteComparable.Version byteComparableVersion();

@@ -352,6 +352,12 @@ interface Cursor<T> extends BasicCursor<T>
                              direction(encodedPosition));
     }
 
+    /// Returns the direction in which this cursor is progressing.
+    default Direction direction()
+    {
+        return direction(encodedPosition());
+    }
+
     /// Advance to the specified depth and incoming transition or the first valid position that is after the specified
     /// position. The inputs must be something that could be returned by a single call to [#advance] (i.e.
     /// the depth must be at most current depth + 1, and the incoming transition must be higher than what the

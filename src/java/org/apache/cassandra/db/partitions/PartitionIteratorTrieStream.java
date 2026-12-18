@@ -36,7 +36,6 @@ import org.apache.cassandra.db.rows.TrieBackedRow;
 import org.apache.cassandra.db.rows.TrieTombstoneMarker;
 import org.apache.cassandra.db.rows.Unfiltered;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
-import org.apache.cassandra.db.tries.Direction;
 import org.apache.cassandra.db.tries.EntryStreamTrie;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
@@ -107,11 +106,8 @@ class PartitionIteratorTrieStream implements EntryStreamTrie.EntryStream<Object,
 
     Stage nextStage;
 
-    PartitionIteratorTrieStream(UnfilteredPartitionIterator source, long nowInSeconds, Direction direction)
+    PartitionIteratorTrieStream(UnfilteredPartitionIterator source, long nowInSeconds)
     {
-        if (!direction.isForward())
-            throw new IllegalArgumentException("Trie view conversion only works in forward direction.");
-
         this.metadata = source.metadata();
         this.comparator = metadata.comparator;
         this.nowInSeconds = nowInSeconds;

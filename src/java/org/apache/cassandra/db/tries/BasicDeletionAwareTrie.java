@@ -23,8 +23,8 @@ package org.apache.cassandra.db.tries;
 /// @param <D> The deletion marker type
 public interface BasicDeletionAwareTrie<T, D extends RangeState<D>>
 {
-    /// Returns a cursor positioned at the root of the trie that walks it in the given direction.
-    BasicDeletionAwareCursor<T, D> basicCursor(Direction direction);
+    /// Returns a cursor positioned at the root of the trie that walks it forward.
+    BasicDeletionAwareCursor<T, D> basicCursor();
 
     interface DeletionAwareWalker<T, D extends RangeState<D>, R> extends BasicCursor.Walker<T, R>
     {
@@ -37,7 +37,7 @@ public interface BasicDeletionAwareTrie<T, D extends RangeState<D>>
     /// and deletions.
     default <R> R process(DeletionAwareWalker<T, D, R> walker)
     {
-        try (BasicDeletionAwareCursor<T, D> cursor = basicCursor(Direction.FORWARD))
+        try (BasicDeletionAwareCursor<T, D> cursor = basicCursor())
         {
             return cursor.process(walker);
         }

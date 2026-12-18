@@ -369,10 +369,10 @@ public interface Trie<T> extends BaseTrie<T, Cursor<T>, Trie<T>>, BasicTrie<T>
     }
 
     /// @inheritDoc
-    /// Trie cursors are basic cursors; by default this is the trie's [#cursor].
+    /// Trie cursors are basic cursors; by default this is the trie's forward [#cursor].
     @Override
-    default BasicCursor<T> basicCursor(Direction direction)
+    default BasicCursor<T> basicCursor()
     {
-        return cursor(direction);
+        return cursor(Direction.FORWARD);
     }
 }

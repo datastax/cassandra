@@ -39,8 +39,9 @@ import org.apache.cassandra.io.util.SequentialWriter;
 /// so part of the trie may have been written by then.
 ///
 /// A trie is normally walked in reverse, which gives nodes whose first child is the closest to them. It can also be
-/// walked forward; what this means for the result is determined by the node writer (see
-/// [OnDiskNodeWriter.Type#childOrder]), and the readers must be given the order of children that it reports.
+/// walked forward, which is the only way for a basic trie; what this means for the result is determined by the node
+/// writer (see [OnDiskNodeWriter.Type#childOrder]), and the readers must be given the order of children that it
+/// reports.
 public class OnDiskTrieWriter<T> extends OnDiskBaseTrieWriter<T>
 {
     public interface DataSerializer<T>
@@ -122,14 +123,14 @@ public class OnDiskTrieWriter<T> extends OnDiskBaseTrieWriter<T>
     /// root, which is the position of `out` when this returns, or 0 if the trie is empty; a non-empty trie always
     /// writes at least one byte, so its root is never 0. The value can be given to the readers as is: they take a root
     /// of 0 as the empty trie.
-    public static <T> long write(BasicTrie<T> trie, boolean isOrdered, DataSerializer<T> serializer, DataOutputPlus out) throws IOException
+    public static <T> long write(Trie<T> trie, boolean isOrdered, DataSerializer<T> serializer, DataOutputPlus out) throws IOException
     {
         return write(trie, isOrdered, serializer, out, OnDiskNodeWriter.Type.IMMEDIATE);
     }
 
     /// Serialize a plain trie into `out` with the layout the given type of node writer produces. Returns the position
     /// of the root as above.
-    public static <T> long write(BasicTrie<T> trie, boolean isOrdered, DataSerializer<T> serializer, DataOutputPlus out, OnDiskNodeWriter.Type nodeWriterType) throws IOException
+    public static <T> long write(Trie<T> trie, boolean isOrdered, DataSerializer<T> serializer, DataOutputPlus out, OnDiskNodeWriter.Type nodeWriterType) throws IOException
     {
         return write(trie, isOrdered, serializer, out, nodeWriterType, Direction.REVERSE);
     }
@@ -137,29 +138,45 @@ public class OnDiskTrieWriter<T> extends OnDiskBaseTrieWriter<T>
     /// Serialize a plain trie into `out` from a walk in the given direction, with the layout the given type of node
     /// writer produces. The readers of the result must be given the order of children that
     /// [OnDiskNodeWriter.Type#childOrder] gives for the direction. Returns the position of the root as above.
-    public static <T> long write(BasicTrie<T> trie, boolean isOrdered, DataSerializer<T> serializer, DataOutputPlus out, OnDiskNodeWriter.Type nodeWriterType, Direction walkDirection) throws IOException
+    public static <T> long write(Trie<T> trie, boolean isOrdered, DataSerializer<T> serializer, DataOutputPlus out, OnDiskNodeWriter.Type nodeWriterType, Direction walkDirection) throws IOException
     {
-        return write(trie.basicCursor(walkDirection), plainStyle(isOrdered), serializer, out, nodeWriterType);
+        return write(trie, plainStyle(isOrdered), serializer, out, nodeWriterType, walkDirection);
+    }
+
+    /// Serialize a plain trie that can only be walked in order into `out`, with the layout the given type of node
+    /// writer produces. A basic trie is walked forward, and the readers of the result must be given the order of
+    /// children that [OnDiskNodeWriter.Type#childOrder] gives for that direction. Returns the position of the root
+    /// as above.
+    public static <T> long write(BasicTrie<T> trie, boolean isOrdered, DataSerializer<T> serializer, DataOutputPlus out, OnDiskNodeWriter.Type nodeWriterType) throws IOException
+    {
+        return write(trie.basicCursor(), plainStyle(isOrdered), serializer, out, nodeWriterType);
     }
 
     /// Serialize a range trie into `out`, writing each node as soon as it is complete. Returns the position of the
     /// root as above.
-    public static <S extends RangeState<S>> long write(BasicRangeTrie<S> trie, DataSerializer<S> serializer, DataOutputPlus out) throws IOException
+    public static <S extends RangeState<S>> long write(RangeTrie<S> trie, DataSerializer<S> serializer, DataOutputPlus out) throws IOException
     {
         return write(trie, serializer, out, OnDiskNodeWriter.Type.IMMEDIATE);
     }
 
     /// Serialize a range trie into `out` with the layout the given type of node writer produces. Returns the position
     /// of the root as above.
-    public static <S extends RangeState<S>> long write(BasicRangeTrie<S> trie, DataSerializer<S> serializer, DataOutputPlus out, OnDiskNodeWriter.Type nodeWriterType) throws IOException
+    public static <S extends RangeState<S>> long write(RangeTrie<S> trie, DataSerializer<S> serializer, DataOutputPlus out, OnDiskNodeWriter.Type nodeWriterType) throws IOException
     {
         return write(trie, serializer, out, nodeWriterType, Direction.REVERSE);
     }
 
     /// Serialize a range trie into `out` from a walk in the given direction, as the plain trie version above.
-    public static <S extends RangeState<S>> long write(BasicRangeTrie<S> trie, DataSerializer<S> serializer, DataOutputPlus out, OnDiskNodeWriter.Type nodeWriterType, Direction walkDirection) throws IOException
+    public static <S extends RangeState<S>> long write(RangeTrie<S> trie, DataSerializer<S> serializer, DataOutputPlus out, OnDiskNodeWriter.Type nodeWriterType, Direction walkDirection) throws IOException
     {
-        return write(trie.basicCursor(walkDirection), OnDiskCursor.ContentStyle.RANGE, serializer, out, nodeWriterType);
+        return write(trie, OnDiskCursor.ContentStyle.RANGE, serializer, out, nodeWriterType, walkDirection);
+    }
+
+    /// Serialize a range trie that can only be walked in order into `out`, from a forward walk, as the plain trie
+    /// version above.
+    public static <S extends RangeState<S>> long write(BasicRangeTrie<S> trie, DataSerializer<S> serializer, DataOutputPlus out, OnDiskNodeWriter.Type nodeWriterType) throws IOException
+    {
+        return write(trie.basicCursor(), OnDiskCursor.ContentStyle.RANGE, serializer, out, nodeWriterType);
     }
 
     /// Serialize a trie of the given content style into `out` with the layout the given type of node writer produces.

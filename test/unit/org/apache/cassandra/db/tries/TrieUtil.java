@@ -1139,6 +1139,13 @@ public class TrieUtil
         }
     }
 
+    /// The writer kinds for basic tries, which can only be walked forward.
+    public static final List<OnDiskWriterKind> FORWARD_ON_DISK_WRITER_KINDS = List.of(IMMEDIATE_FORWARD,
+                                                                                      pageAwareForward(4096),
+                                                                                      pageAwareForward(256),
+                                                                                      pageAwareForward(64),
+                                                                                      pageAwareForward(32));
+
     /// A smaller set of writer kinds for the heavier tests: the immediate writer, and the page-aware one with the
     /// pages of a file and with ones small enough for every test trie to span several.
     public static final List<OnDiskWriterKind> MAIN_ON_DISK_WRITER_KINDS = List.of(IMMEDIATE, IMMEDIATE_FORWARD, pageAware(4096), pageAware(64), pageAwareForward(64));

@@ -25,6 +25,6 @@ package org.apache.cassandra.db.tries;
 /// @param <T> The content type of the trie.
 public interface BasicTrie<T>
 {
-    /// Returns a cursor positioned at the root of the trie that walks it in the given direction.
-    BasicCursor<T> basicCursor(Direction direction);
+    /// Returns a cursor positioned at the root of the trie that walks it forward.
+    BasicCursor<T> basicCursor();
 }

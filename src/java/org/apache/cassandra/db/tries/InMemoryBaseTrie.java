@@ -1438,7 +1438,7 @@ public abstract class InMemoryBaseTrie<T, C extends Cursor<T>, Q extends BaseTri
         Mutator<T, U, C, A> start(int root, C mutationCursor, int initialForcedCopyDepth)
         {
             mutationCursor.assertFresh();
-            assert mutationCursor.direction().isForward() : "Mutations can only be applied in forward direction.";
+            assert Cursor.direction(mutationCursor.encodedPosition()).isForward() : "Mutations can only be applied in forward direction.";
 
             this.mutationCursor = mutationCursor;
             this.forcedCopyDepth = initialForcedCopyDepth;

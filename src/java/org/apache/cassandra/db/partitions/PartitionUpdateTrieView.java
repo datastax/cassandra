@@ -50,9 +50,8 @@ public abstract class PartitionUpdateTrieView
     /// @param nowInSeconds The time to use to check if the data contains deletions.
     public static BasicDeletionAwareTrie<Object, TrieTombstoneMarker> of(PartitionUpdate update, long nowInSeconds)
     {
-        return EntryStreamTrie.from(dir -> new PartitionIteratorTrieStream(new SingletonUnfilteredPartitionIterator(update.unfilteredIterator()),
-                                                                           nowInSeconds,
-                                                                           dir),
+        return EntryStreamTrie.from(() -> new PartitionIteratorTrieStream(new SingletonUnfilteredPartitionIterator(update.unfilteredIterator()),
+                                                                          nowInSeconds),
                                     BYTE_COMPARABLE_VERSION);
     }
 }

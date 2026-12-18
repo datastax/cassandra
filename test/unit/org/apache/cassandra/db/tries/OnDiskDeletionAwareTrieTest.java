@@ -68,7 +68,7 @@ public class OnDiskDeletionAwareTrieTest
     public TrieUtil.OnDiskWriterKind kind = TrieUtil.IMMEDIATE;
 
     /// Whether the tries are written from their basic cursors rather than from their deletion-aware ones, which is
-    /// done by different writers; see [#write].
+    /// done by different writers; see [#write]. Basic cursors only walk forward.
     @Parameterized.Parameter(1)
     public boolean fromBasicCursor = false;
 
@@ -77,8 +77,9 @@ public class OnDiskDeletionAwareTrieTest
     {
         List<Object[]> parameters = new ArrayList<>();
         for (TrieUtil.OnDiskWriterKind kind : TrieUtil.ON_DISK_WRITER_KINDS)
-            for (boolean fromBasicCursor : new boolean[]{ false, true })
-                parameters.add(new Object[]{ kind, fromBasicCursor });
+            parameters.add(new Object[]{ kind, false });
+        for (TrieUtil.OnDiskWriterKind kind : TrieUtil.FORWARD_ON_DISK_WRITER_KINDS)
+            parameters.add(new Object[]{ kind, true });
         return parameters;
     }
 
@@ -156,7 +157,7 @@ public class OnDiskDeletionAwareTrieTest
                        DataOutputPlus out) throws IOException
     {
         BasicDeletionAwareTrie<LivePoint, DeletionMarker> basicTrie = trie;
-        return fromBasicCursor ? OnDiskDeletionAwareTrieWriter.write(basicTrie, liveSerializer, markerSerializer, out, kind.nodeWriterType, kind.walkDirection)
+        return fromBasicCursor ? OnDiskDeletionAwareTrieWriter.write(basicTrie, liveSerializer, markerSerializer, out, kind.nodeWriterType)
                                : OnDiskDeletionAwareTrieWriter.write(trie, liveSerializer, markerSerializer, out, kind.nodeWriterType, kind.walkDirection);
     }
 

@@ -45,7 +45,6 @@ import org.apache.cassandra.db.rows.Unfiltered;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.db.tries.BasicCursorWalks;
 import org.apache.cassandra.db.tries.BasicCursorWalks.Step;
-import org.apache.cassandra.db.tries.Direction;
 import org.apache.cassandra.index.transactions.UpdateTransaction;
 import org.apache.cassandra.io.sstable.SSTableReadsListener;
 import org.apache.cassandra.schema.TableMetadata;
@@ -212,7 +211,7 @@ public class PartitionUpdateTrieViewMemtableTest extends CQLTester
     {
         long size = 0;
         for (Partition partition : partitions(metadata, memtable))
-            for (Step step : BasicCursorWalks.walk(((TrieBackedPartition) partition).trie.basicCursor(Direction.FORWARD)))
+            for (Step step : BasicCursorWalks.walk(((TrieBackedPartition) partition).trie.basicCursor()))
                 size += dataSize(step.content) + dataSize(step.deletion);
         return size;
     }
@@ -279,8 +278,8 @@ public class PartitionUpdateTrieViewMemtableTest extends CQLTester
 
     private static void compareTries(String message, TrieBackedPartition expected, TrieBackedPartition actual)
     {
-        List<Step> e = BasicCursorWalks.walk(expected.trie.basicCursor(Direction.FORWARD));
-        List<Step> a = BasicCursorWalks.walk(actual.trie.basicCursor(Direction.FORWARD));
+        List<Step> e = BasicCursorWalks.walk(expected.trie.basicCursor());
+        List<Step> a = BasicCursorWalks.walk(actual.trie.basicCursor());
         String details = message + "\nexpected\n" + e + "\nactual\n" + a;
         assertEquals(details, e.size(), a.size());
         for (int i = 0; i < e.size(); ++i)

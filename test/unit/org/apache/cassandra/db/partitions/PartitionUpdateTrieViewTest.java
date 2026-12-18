@@ -49,7 +49,6 @@ import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.db.rows.UnfilteredRowIteratorSerializer;
 import org.apache.cassandra.db.tries.BasicCursorWalks;
 import org.apache.cassandra.db.tries.BasicCursorWalks.Step;
-import org.apache.cassandra.db.tries.Direction;
 import org.apache.cassandra.db.tries.OnDiskDeletionAwareTrie;
 import org.apache.cassandra.db.tries.OnDiskDeletionAwareTrieWriter;
 import org.apache.cassandra.db.tries.TrieUtil;
@@ -122,7 +121,7 @@ public class PartitionUpdateTrieViewTest
         {
             RandomPartitionUpdates generator = new RandomPartitionUpdates(metadata, factory, rand, distinctDeletions);
             PartitionUpdate update = generator.update();
-            compare(update, Direction.FORWARD, true);
+            compare(update, true);
             compareWritten(update);
         }
     }
@@ -150,7 +149,7 @@ public class PartitionUpdateTrieViewTest
         rb.addCell(BufferCell.live(c1, 27, ByteBufferUtil.EMPTY_BYTE_BUFFER, CellPath.create(ByteBufferUtil.bytes(2))));
         builder.add(rb.build());
         PartitionUpdate update = builder.build();
-        compare(update, Direction.FORWARD, true);
+        compare(update, true);
     }
 
     /// Updates that the factories make without collecting statistics (the b-tree factory gives a partition deletion
@@ -160,7 +159,7 @@ public class PartitionUpdateTrieViewTest
     public void testUpdatesWithoutCollectedStats()
     {
         for (PartitionUpdate update : updatesWithoutCollectedStats(metadata, factory))
-            compare(update, Direction.FORWARD, true);
+            compare(update, true);
     }
 
     /// Once serialized and deserialized (by another node, commit log replay, hints or the batchlog), updates made without
@@ -171,7 +170,7 @@ public class PartitionUpdateTrieViewTest
         for (PartitionUpdate update : updatesWithoutCollectedStats(metadata, factory))
         {
             PartitionUpdate deserialized = roundTrip(update, factory);
-            compare(deserialized, Direction.FORWARD, true);
+            compare(deserialized, true);
         }
     }
 
@@ -230,19 +229,19 @@ public class PartitionUpdateTrieViewTest
         {
             RandomPartitionUpdates generator = new RandomPartitionUpdates(metadata, factory, rand, true, true);
             PartitionUpdate update = generator.update();
-            List<Step> expected = filterOutUnproductive(BasicCursorWalks.walk(TriePartitionUpdate.asMergableTrie(update).basicCursor(Direction.FORWARD)), false);
-            List<Step> actual = filterOutUnproductive(BasicCursorWalks.walk(PartitionUpdateTrieView.of(update).basicCursor(Direction.FORWARD)), false);
+            List<Step> expected = filterOutUnproductive(BasicCursorWalks.walk(TriePartitionUpdate.asMergableTrie(update).basicCursor()), false);
+            List<Step> actual = filterOutUnproductive(BasicCursorWalks.walk(PartitionUpdateTrieView.of(update).basicCursor()), false);
             assertEquals(String.format("Mismatch for %s:\nexpected\n%s\nactual\n%s", update, toString(expected), toString(actual)),
                          expected, actual);
         }
     }
 
-    private void compare(PartitionUpdate update, Direction direction, boolean checkKinds)
+    private void compare(PartitionUpdate update, boolean checkKinds)
     {
-        List<Step> expected = BasicCursorWalks.walk(TriePartitionUpdate.asMergableTrie(update).basicCursor(direction));
-        List<Step> actual = filterOutUnproductive(BasicCursorWalks.walk(PartitionUpdateTrieView.of(update).basicCursor(direction)));
-        String message = String.format("Mismatch for %s in direction %s:\nexpected\n%s\nactual\n%s",
-                                       update, direction, toString(expected), toString(actual));
+        List<Step> expected = BasicCursorWalks.walk(TriePartitionUpdate.asMergableTrie(update).basicCursor());
+        List<Step> actual = filterOutUnproductive(BasicCursorWalks.walk(PartitionUpdateTrieView.of(update).basicCursor()));
+        String message = String.format("Mismatch for %s:\nexpected\n%s\nactual\n%s",
+                                       update, toString(expected), toString(actual));
         assertEquals(message, expected, actual);
         if (checkKinds)
         {
@@ -257,16 +256,14 @@ public class PartitionUpdateTrieViewTest
         }
 
         // Taking multiple steps must give the same positions.
-        assertEquals(message, actual, filterOutUnproductive(BasicCursorWalks.walkMultiple(PartitionUpdateTrieView.of(update).basicCursor(direction))));
+        assertEquals(message, actual, filterOutUnproductive(BasicCursorWalks.walkMultiple(PartitionUpdateTrieView.of(update).basicCursor())));
     }
 
-    /// The view written in the on-disk trie format must read back with the content of the conversion. The view can
-    /// only be walked forward, so this is done by the writers that take a forward walk.
+    /// The view written in the on-disk trie format must read back with the content of the conversion.
     private void compareWritten(PartitionUpdate update)
     {
-        for (TrieUtil.OnDiskWriterKind kind : TrieUtil.MAIN_ON_DISK_WRITER_KINDS)
-            if (kind.walkDirection.isForward())
-                compareWritten(update, kind);
+        compareWritten(update, TrieUtil.IMMEDIATE_FORWARD);
+        compareWritten(update, TrieUtil.pageAwareForward(64));
     }
 
     private void compareWritten(PartitionUpdate update, TrieUtil.OnDiskWriterKind kind)
@@ -279,8 +276,7 @@ public class PartitionUpdateTrieViewTest
                                                                                          (o, content) -> writeIndexed(o, content, written),
                                                                                          (o, marker) -> writeIndexed(o, marker, written),
                                                                                          out,
-                                                                                         kind.nodeWriterType,
-                                                                                         kind.walkDirection);
+                                                                                         kind.nodeWriterType);
             OnDiskDeletionAwareTrie<Object, TrieTombstoneMarker> read =
                 OnDiskDeletionAwareTrie.open(out.asNewBuffer(),
                                              (in, length) -> written.get(in.readInt()),
@@ -290,8 +286,8 @@ public class PartitionUpdateTrieViewTest
                                              root);
             // The markers that the view has and the conversion does not (see compare) are written with the rest.
             assertEquals(kind + ": " + update,
-                         BasicCursorWalks.walk(TriePartitionUpdate.asMergableTrie(update).basicCursor(Direction.FORWARD)),
-                         filterOutUnproductive(BasicCursorWalks.walk(read.basicCursor(Direction.FORWARD))));
+                         BasicCursorWalks.walk(TriePartitionUpdate.asMergableTrie(update).basicCursor()),
+                         filterOutUnproductive(BasicCursorWalks.walk(read.basicCursor())));
         }
         catch (IOException e)
         {

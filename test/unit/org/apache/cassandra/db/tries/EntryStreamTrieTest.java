@@ -81,47 +81,40 @@ public class EntryStreamTrieTest extends DeletionAwareTestBase
         qt().forAll(dataPointListGen(), integers().all())
             .checkAssert((points, seed) -> {
                 List<Step> expected = BasicCursorWalks.walk(new BasicCursorTest.ListCursor(points, ByteComparable.EMPTY));
-                assertEquals(expected, BasicCursorWalks.walk(trie(points, seed, Roots.AT_ROOT).basicCursor(Direction.FORWARD)));
-                assertEquals(expected, BasicCursorWalks.walkMultiple(trie(points, seed, Roots.AT_ROOT).basicCursor(Direction.FORWARD)));
-                assertEquals(expected, checkedWalk(trie(points, seed, Roots.AT_ROOT).basicCursor(Direction.FORWARD), false));
+                assertEquals(expected, BasicCursorWalks.walk(trie(points, seed, Roots.AT_ROOT).basicCursor()));
+                assertEquals(expected, BasicCursorWalks.walkMultiple(trie(points, seed, Roots.AT_ROOT).basicCursor()));
+                assertEquals(expected, checkedWalk(trie(points, seed, Roots.AT_ROOT).basicCursor(), false));
             });
     }
 
-    /// Entries on the return path, deletion branch roots anywhere (including nested ones) and walks in both directions:
-    /// the cursor must present every entry at its path, in the order of the stream.
+    /// Entries on the return path and deletion branch roots anywhere (including nested ones): the cursor must present
+    /// every entry at its path, in the order of the stream.
     @Test
-    public void testReturnPathAndReverseWalks()
+    public void testReturnPathEntries()
     {
         qt().forAll(integers().all())
             .checkAssert(seed -> {
-                Random rand = new Random(seed);
-                for (Direction direction : Direction.values())
-                {
-                    List<Entry> entries = randomEntries(rand, direction);
-                    List<Step> expected = steps(entries);
-                    BasicDeletionAwareTrie<LivePoint, DeletionMarker> trie = trie(entries, new Random(seed));
-                    assertEquals(direction.toString(), expected, checkedWalk(trie.basicCursor(direction), false));
-                    assertEquals(direction.toString(), expected, checkedWalk(trie.basicCursor(direction), true));
-                    assertEquals(direction.toString(), expected, BasicCursorWalks.walk(trie.basicCursor(direction)));
-                }
+                List<Entry> entries = randomEntries(new Random(seed));
+                List<Step> expected = steps(entries);
+                BasicDeletionAwareTrie<LivePoint, DeletionMarker> trie = trie(entries, new Random(seed));
+                assertEquals(expected, checkedWalk(trie.basicCursor(), false));
+                assertEquals(expected, checkedWalk(trie.basicCursor(), true));
+                assertEquals(expected, BasicCursorWalks.walk(trie.basicCursor()));
             });
     }
 
     /// The walks of deletion-aware tries with deletion branches below the root, replayed as entry streams, must be the
-    /// same as the original walks in both directions.
+    /// same as the original walks.
     @Test
     public void testReplayOfDeletionAwareTries()
     {
         qt().forAll(dataPointListGen(), integers().all())
             .checkAssert((points, seed) -> {
                 InMemoryDeletionAwareTrie<LivePoint, DeletionMarker> source = fromList(points);
-                for (Direction direction : Direction.values())
-                {
-                    List<Step> expected = BasicCursorWalks.walk(source.basicCursor(direction));
-                    List<Entry> entries = expected.stream().map(Entry::of).collect(Collectors.toList());
-                    assertEquals(direction.toString(), expected, checkedWalk(trie(entries, new Random(seed)).basicCursor(direction), false));
-                    assertEquals(direction.toString(), expected, checkedWalk(trie(entries, new Random(seed)).basicCursor(direction), true));
-                }
+                List<Step> expected = BasicCursorWalks.walk(source.basicCursor());
+                List<Entry> entries = expected.stream().map(Entry::of).collect(Collectors.toList());
+                assertEquals(expected, checkedWalk(trie(entries, new Random(seed)).basicCursor(), false));
+                assertEquals(expected, checkedWalk(trie(entries, new Random(seed)).basicCursor(), true));
             });
     }
 
@@ -133,7 +126,7 @@ public class EntryStreamTrieTest extends DeletionAwareTestBase
     {
         LivePoint first = new LivePoint(ByteComparable.EMPTY, 1);
         LivePoint second = new LivePoint(ByteComparable.EMPTY, 2);
-        BasicDeletionAwareTrie<LivePoint, DeletionMarker> trie = EntryStreamTrie.from(dir -> new EntryStreamTrie.EntryStream<LivePoint, DeletionMarker>()
+        BasicDeletionAwareTrie<LivePoint, DeletionMarker> trie = EntryStreamTrie.from(() -> new EntryStreamTrie.EntryStream<LivePoint, DeletionMarker>()
         {
             int next = 0;
 
@@ -177,8 +170,8 @@ public class EntryStreamTrieTest extends DeletionAwareTestBase
 
         List<Step> expected = Arrays.asList(new Step(bytes("pazz"), false, false, first, null),
                                             new Step(bytes("pbq"), false, false, second, null));
-        assertEquals(expected, checkedWalk(trie.basicCursor(Direction.FORWARD), false));
-        assertEquals(expected, checkedWalk(trie.basicCursor(Direction.FORWARD), true));
+        assertEquals(expected, checkedWalk(trie.basicCursor(), false));
+        assertEquals(expected, checkedWalk(trie.basicCursor(), true));
     }
 
     /// Checks that entries that are out of order are rejected when assertions are enabled: siblings in the wrong order
@@ -188,32 +181,28 @@ public class EntryStreamTrieTest extends DeletionAwareTestBase
     @Ignore("Not currently checked")
     public void testOutOfOrderEntriesAreRejected()
     {
-        assertRejected(Direction.FORWARD, descent("b"), descent("a"));
-        assertRejected(Direction.REVERSE, descent("a"), descent("b"));
-        assertRejected(Direction.FORWARD, descent("pb"), descent("pa"));
-        assertRejected(Direction.REVERSE, descent("pa"), descent("pb"));
-        assertRejected(Direction.FORWARD, descent("a"), descent("a"));
-        assertRejected(Direction.FORWARD, descent("ab"), descent("a"));
-        assertRejected(Direction.FORWARD, returnPath("a"), descent("ab"));
-        assertRejected(Direction.FORWARD, returnPath("a"), returnPath("a"));
-        assertRejected(Direction.FORWARD, returnPath("a"), returnPath("ab"));
-        assertRejected(Direction.FORWARD, returnPath(""), descent("a"));
+        assertRejected(descent("b"), descent("a"));
+        assertRejected(descent("pb"), descent("pa"));
+        assertRejected(descent("a"), descent("a"));
+        assertRejected(descent("ab"), descent("a"));
+        assertRejected(returnPath("a"), descent("ab"));
+        assertRejected(returnPath("a"), returnPath("a"));
+        assertRejected(returnPath("a"), returnPath("ab"));
+        assertRejected(returnPath(""), descent("a"));
 
         // After "pm", "pz" diverges from the walked path where "pa" does: giving "pz", resetting to 1 and giving "a"
         // must still be rejected, although the walked byte was written over.
-        BasicDeletionAwareTrie<LivePoint, DeletionMarker> trie = EntryStreamTrie.from(dir -> new ScriptedStream(receiver -> {
+        BasicDeletionAwareTrie<LivePoint, DeletionMarker> trie = EntryStreamTrie.from(() -> new ScriptedStream(receiver -> {
             receiver.resetPathLength(0);
             addBytes(receiver, "pz");
             receiver.resetPathLength(1);
             addBytes(receiver, "a");
         }, "pm"), VERSION);
-        assertRejected(trie, Direction.FORWARD);
+        assertRejected(trie);
 
         // The valid orders of the same keys are accepted.
         checkedWalk(trie(Arrays.asList(descent("a"), descent("ab"), returnPath("ab"), returnPath("a"), descent("b"), returnPath("")),
-                         null).basicCursor(Direction.FORWARD), false);
-        checkedWalk(trie(Arrays.asList(descent("b"), descent("a"), descent("ab"), returnPath("a"), returnPath("")),
-                         null).basicCursor(Direction.REVERSE), false);
+                         null).basicCursor(), false);
     }
 
     /// The stream's values are only valid for the features it reports for an entry (see
@@ -231,7 +220,7 @@ public class EntryStreamTrieTest extends DeletionAwareTestBase
                                             new Entry(bytes("d"), false, false, null, deletion),
                                             new Entry(bytes("d"), true, false, null, null),
                                             new Entry(bytes("e"), false, false, null, null));
-        try (BasicDeletionAwareCursor<LivePoint, DeletionMarker> cursor = trie(entries, null).basicCursor(Direction.FORWARD))
+        try (BasicDeletionAwareCursor<LivePoint, DeletionMarker> cursor = trie(entries, null).basicCursor())
         {
             for (long position = cursor.encodedPosition(); !Cursor.isExhausted(position); position = cursor.advance())
             {
@@ -255,7 +244,7 @@ public class EntryStreamTrieTest extends DeletionAwareTestBase
                                                  .filter(p -> p != null)
                                                  .collect(Collectors.toList());
                 List<LivePoint> actual = new ArrayList<>();
-                try (BasicDeletionAwareCursor<LivePoint, DeletionMarker> cursor = trie(points, seed, Roots.AT_ROOT).basicCursor(Direction.FORWARD))
+                try (BasicDeletionAwareCursor<LivePoint, DeletionMarker> cursor = trie(points, seed, Roots.AT_ROOT).basicCursor())
                 {
                     LivePoint content = cursor.advanceToContent(null);
                     while (content != null)
@@ -322,20 +311,19 @@ public class EntryStreamTrieTest extends DeletionAwareTestBase
     }
 
     /// A stream trie can only be walked in order, which is all that writing it in the on-disk format takes. The walks
-    /// of deletion-aware tries replayed as entry streams, in the direction that the writer walks, must read back as
-    /// the tries they came from.
+    /// of deletion-aware tries replayed as entry streams must read back as the tries they came from.
     @Test
     public void testWrite()
     {
         qt().forAll(dataPointListGen(), integers().all())
             .checkAssert((points, seed) -> {
                 InMemoryDeletionAwareTrie<LivePoint, DeletionMarker> source = fromList(points);
-                for (TrieUtil.OnDiskWriterKind kind : TrieUtil.MAIN_ON_DISK_WRITER_KINDS)
+                List<Entry> entries = BasicCursorWalks.walk(source.basicCursor()).stream().map(Entry::of).collect(Collectors.toList());
+                for (TrieUtil.OnDiskWriterKind kind : TrieUtil.FORWARD_ON_DISK_WRITER_KINDS)
                 {
-                    List<Entry> entries = BasicCursorWalks.walk(source.basicCursor(kind.walkDirection)).stream().map(Entry::of).collect(Collectors.toList());
                     try (DataOutputBuffer out = kind.newOutput())
                     {
-                        long root = OnDiskDeletionAwareTrieWriter.write(trie(entries, new Random(seed)), LIVE, MARKER, out, kind.nodeWriterType, kind.walkDirection);
+                        long root = OnDiskDeletionAwareTrieWriter.write(trie(entries, new Random(seed)), LIVE, MARKER, out, kind.nodeWriterType);
                         TrieUtil.assertTriesEqual(source, OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, kind.childOrder(), root));
                     }
                     catch (IOException e)
@@ -352,7 +340,7 @@ public class EntryStreamTrieTest extends DeletionAwareTestBase
     {
         List<ListStream> streams = new ArrayList<>();
         List<Entry> entries = entries(List.of(livePoint(1, 1), livePoint(20, 2)), Roots.AT_ROOT);
-        BasicDeletionAwareTrie<LivePoint, DeletionMarker> trie = EntryStreamTrie.from(dir -> {
+        BasicDeletionAwareTrie<LivePoint, DeletionMarker> trie = EntryStreamTrie.from(() -> {
                                                                                       ListStream stream = new ListStream(entries, new Random(1));
                                                                                       streams.add(stream);
                                                                                       return stream;
@@ -373,20 +361,20 @@ public class EntryStreamTrieTest extends DeletionAwareTestBase
     private static BasicDeletionAwareTrie<LivePoint, DeletionMarker> trie(List<Entry> entries, Random rand)
     {
         long seed = rand != null ? rand.nextLong() : 0;
-        return EntryStreamTrie.from(dir -> new ListStream(entries, rand != null ? new Random(seed) : null), VERSION);
+        return EntryStreamTrie.from(() -> new ListStream(entries, rand != null ? new Random(seed) : null), VERSION);
     }
 
-    private static void assertRejected(Direction direction, Entry... entries)
+    private static void assertRejected(Entry... entries)
     {
-        assertRejected(trie(Arrays.asList(entries), null), direction);
+        assertRejected(trie(Arrays.asList(entries), null));
     }
 
     /// Walks the trie and checks that the cursor rejects it with an assertion. (The walk is not checked here, as the
     /// checks would also fail for out-of-order entries.)
-    private static void assertRejected(BasicDeletionAwareTrie<LivePoint, DeletionMarker> trie, Direction direction)
+    private static void assertRejected(BasicDeletionAwareTrie<LivePoint, DeletionMarker> trie)
     {
         boolean rejected = false;
-        try (BasicDeletionAwareCursor<LivePoint, DeletionMarker> cursor = trie.basicCursor(direction))
+        try (BasicDeletionAwareCursor<LivePoint, DeletionMarker> cursor = trie.basicCursor())
         {
             for (long position = cursor.encodedPosition(); !Cursor.isExhausted(position); position = cursor.advance())
             {
@@ -507,14 +495,14 @@ public class EntryStreamTrieTest extends DeletionAwareTestBase
             }
         }
         entries.addAll(rootsAdded);
-        entries.sort((a, b) -> compareInWalkOrder(a, b, Direction.FORWARD));
+        entries.sort(EntryStreamTrieTest::compareInWalkOrder);
         return entries;
     }
 
-    /// Random entries in the order of the walk in the given direction, with return-path entries, empty entries and
-    /// deletion branch roots anywhere on the descent path, i.e. also nested ones. The entries are not meant to be
-    /// applied, thus their content and deletions need not be consistent.
-    static List<Entry> randomEntries(Random rand, Direction direction)
+    /// Random entries in the order of the walk, with return-path entries, empty entries and deletion branch roots
+    /// anywhere on the descent path, i.e. also nested ones. The entries are not meant to be applied, thus their
+    /// content and deletions need not be consistent.
+    static List<Entry> randomEntries(Random rand)
     {
         byte[] alphabet = { 0x00, 0x01, 0x41, 0x7F, (byte) 0x80, (byte) 0xFF };
         List<byte[]> keys = new ArrayList<>();
@@ -547,20 +535,20 @@ public class EntryStreamTrieTest extends DeletionAwareTestBase
                                       null,
                                       rand.nextInt(4) != 0 ? new DeletionMarker(position, ++timestamp, -1) : null));
         }
-        entries.sort((a, b) -> compareInWalkOrder(a, b, direction));
+        entries.sort(EntryStreamTrieTest::compareInWalkOrder);
         return entries;
     }
 
-    /// Compares the positions of two entries in the order of a walk in the given direction: a node's descent path
-    /// precedes its branch, its return path follows it, and children are visited in the order of the direction.
-    static int compareInWalkOrder(Entry a, Entry b, Direction direction)
+    /// Compares the positions of two entries in the order of a walk: a node's descent path precedes its branch, its
+    /// return path follows it, and children are visited in the order of their transitions.
+    static int compareInWalkOrder(Entry a, Entry b)
     {
         int common = commonPrefixLength(a.key, b.key);
         if (common < a.key.length && common < b.key.length)
         {
             int ab = a.key[common] & 0xFF;
             int bb = b.key[common] & 0xFF;
-            return direction.lt(ab, bb) ? -1 : 1;
+            return ab < bb ? -1 : 1;
         }
         if (a.key.length == b.key.length)
             return Boolean.compare(a.onReturnPath, b.onReturnPath);
@@ -596,7 +584,6 @@ public class EntryStreamTrieTest extends DeletionAwareTestBase
     {
         List<Step> steps = new ArrayList<>();
         TriePathReconstructor path = new TriePathReconstructor();
-        Direction direction = cursor.direction();
         try (cursor)
         {
             long previous = Long.MIN_VALUE;
@@ -625,7 +612,7 @@ public class EntryStreamTrieTest extends DeletionAwareTestBase
                             int walkedByte = path.keyBytes[depth - 1] & 0xFF;
                             int transition = Cursor.incomingTransition(position);
                             assertTrue("Position out of order " + where,
-                                       direction.lt(walkedByte, transition) || walkedByte == transition && Cursor.isOnReturnPath(position));
+                                       walkedByte < transition || walkedByte == transition && Cursor.isOnReturnPath(position));
                         }
                     }
                 }

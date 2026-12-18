@@ -84,8 +84,8 @@ import org.apache.cassandra.io.util.DataOutputPlus;
 ///   of the branch before any of the node's children. This satisfies both requirements as it is, and is how a
 ///   [DeletionAwareTrie] is written.
 /// - [FromBasicCursor] walks a [BasicDeletionAwareCursor], which presents the deletions together with the live
-///   content, for sources that can only be walked in order. The nodes of a branch are then completed interleaved
-///   with the descendants of its node, and the branch is attached when the walk leaves the node.
+///   content, for sources that can only be walked in order, which is always forward. The nodes of a branch are then
+///   completed interleaved with the descendants of its node, and the branch is attached when the walk leaves the node.
 ///   [OnDiskNodeWriterPageAware] places nodes regardless of the order they are completed in, but
 ///   [OnDiskNodeWriterImmediate] has to hold the descendants of the node in memory until the branch is complete.
 public abstract class OnDiskDeletionAwareTrieWriter<T, D extends RangeState<D>> extends OnDiskBaseTrieWriter<T>
@@ -153,7 +153,8 @@ public abstract class OnDiskDeletionAwareTrieWriter<T, D extends RangeState<D>> 
     /// given as a [BasicDeletionAwareTrie]. See the class documentation for what it costs with
     /// [OnDiskNodeWriter.Type#IMMEDIATE].
     ///
-    /// The source is written from a walk in [Direction#REVERSE], which it must be able to give.
+    /// A basic trie is walked forward, and the readers of the result must be given the order of children that
+    /// [OnDiskNodeWriter.Type#childOrder] gives for that direction.
     ///
     /// @return the position of the root, which is the position of `out` when this returns, or 0 if the trie is empty,
     ///         as [OnDiskTrieWriter#write] returns it.
@@ -163,19 +164,7 @@ public abstract class OnDiskDeletionAwareTrieWriter<T, D extends RangeState<D>> 
                                                           DataOutputPlus out,
                                                           OnDiskNodeWriter.Type nodeWriterType) throws IOException
     {
-        return write(trie, contentSerializer, deletionSerializer, out, nodeWriterType, Direction.REVERSE);
-    }
-
-    /// As above, from a walk in the given direction. The readers of the result must be given the order of children
-    /// that [OnDiskNodeWriter.Type#childOrder] gives for the direction.
-    public static <T, D extends RangeState<D>> long write(BasicDeletionAwareTrie<T, D> trie,
-                                                          OnDiskTrieWriter.DataSerializer<T> contentSerializer,
-                                                          OnDiskTrieWriter.DataSerializer<D> deletionSerializer,
-                                                          DataOutputPlus out,
-                                                          OnDiskNodeWriter.Type nodeWriterType,
-                                                          Direction walkDirection) throws IOException
-    {
-        return new FromBasicCursor<>(nodeWriterType.create(out, contentSerializer), deletionSerializer).writeFrom(trie, walkDirection);
+        return new FromBasicCursor<>(nodeWriterType.create(out, contentSerializer), deletionSerializer).writeFrom(trie);
     }
 
     /// Returns the writer of the deletion branches, creating it if this is the first.
@@ -307,13 +296,13 @@ public abstract class OnDiskDeletionAwareTrieWriter<T, D extends RangeState<D>> 
         /// The root ends up last, and the trie is read from the end of the stream.
         ///
         /// @return the position of the root, which is where the output is left, or 0 if the trie is empty.
-        long writeFrom(BasicDeletionAwareTrie<T, D> trie, Direction walkDirection) throws IOException
+        long writeFrom(BasicDeletionAwareTrie<T, D> trie) throws IOException
         {
-            start(walkDirection);
             branchDepth = -1;
-            try (BasicDeletionAwareCursor<T, D> c = trie.basicCursor(walkDirection))
+            try (BasicDeletionAwareCursor<T, D> c = trie.basicCursor())
             {
                 long position = c.getPositionAndAssertFresh();
+                start(Cursor.direction(position));
                 do
                 {
                     if (branchDepth < 0 && BasicDeletionAwareCursor.isDeletionBranchRoot(position))

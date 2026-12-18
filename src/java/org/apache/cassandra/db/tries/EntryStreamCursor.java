@@ -50,7 +50,6 @@ class EntryStreamCursor<T, D extends RangeState<D>> implements BasicDeletionAwar
 {
     private static final int INITIAL_PATH_SIZE = 64;
 
-    private final Direction direction;
     private final ByteComparable.Version byteComparableVersion;
 
     /// The path to the current position. The bytes up to `currentDepth` are the path that we have already walked,
@@ -74,13 +73,12 @@ class EntryStreamCursor<T, D extends RangeState<D>> implements BasicDeletionAwar
 
     private final EntryStream<T, D> stream;
 
-    protected EntryStreamCursor(EntryStream<T, D> stream, Direction direction, ByteComparable.Version byteComparableVersion)
+    protected EntryStreamCursor(EntryStream<T, D> stream, ByteComparable.Version byteComparableVersion)
     {
         this.stream = stream;
-        this.direction = direction;
         this.byteComparableVersion = byteComparableVersion;
         currentDepth = 0;
-        currentPosition = Cursor.rootPosition(direction);
+        currentPosition = Cursor.rootPosition(Direction.FORWARD);
         entryDepth = 0;
         fetchEntry();
         // If the first entry is on the return path or exhausted, we can't immediately present it.
@@ -123,11 +121,11 @@ class EntryStreamCursor<T, D extends RangeState<D>> implements BasicDeletionAwar
         if (entryFeatures == EXHAUSTED)
         {
             entryDepth = -1;
-            entryPosition = Cursor.exhaustedPosition(direction);
+            entryPosition = Cursor.exhaustedPosition(Direction.FORWARD);
         }
         else
         {
-            entryPosition = Cursor.encode(entryDepth, entryDepth > 0 ? currentPath[entryDepth - 1] & 0xFF : 0, direction) | entryFeatures;
+            entryPosition = Cursor.encode(entryDepth, entryDepth > 0 ? currentPath[entryDepth - 1] & 0xFF : 0, Direction.FORWARD) | entryFeatures;
         }
     }
 
@@ -202,7 +200,7 @@ class EntryStreamCursor<T, D extends RangeState<D>> implements BasicDeletionAwar
         // Descend one step towards the entry's node.
         ++currentDepth;
         int transition = currentPath[currentDepth - 1] & 0xFF;
-        return currentPosition = Cursor.encode(currentDepth, transition, direction);
+        return currentPosition = Cursor.encode(currentDepth, transition, Direction.FORWARD);
     }
 
     @Override
@@ -237,12 +235,6 @@ class EntryStreamCursor<T, D extends RangeState<D>> implements BasicDeletionAwar
     {
         // The flag can only be set when we are at an entry position.
         return (currentPosition & EntryStreamTrie.HAS_DELETION) != 0 ? stream.deletion() : null;
-    }
-
-    @Override
-    public Direction direction()
-    {
-        return direction;
     }
 
     @Override
