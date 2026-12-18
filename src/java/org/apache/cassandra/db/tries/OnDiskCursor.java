@@ -55,6 +55,27 @@ public class OnDiskCursor<T> implements Cursor<T>
         ALTERNATE_BRANCH
     }
 
+    /// Which of a node's children its serialized form places closest to it. That child has the implicit pointer in
+    /// chain, sparse and bitmap nodes, and every node lists its children in order going away from it, the pointers of
+    /// a dense node included. Like the content style, this is not recorded in the trie: it follows from how the trie
+    /// is written (see [OnDiskNodeWriter#childOrder]), and whatever stores the trie must give it to the readers. See
+    /// [OnDiskTrie.md](./OnDiskTrie.md).
+    public enum ChildOrder
+    {
+        /// The first child, i.e. the one with the smallest transition, is closest to the node. This is the order
+        /// that writing from a reverse walk gives, and the one that the page-aware writer always produces.
+        FIRST_CLOSEST,
+        /// The last child is closest to the node. This is what the immediate writer produces from a forward walk.
+        LAST_CLOSEST;
+
+        /// The direction in which the stored list of a node's children is to be taken to give them in the order of a
+        /// walk in the given direction.
+        Direction indexDirection(Direction walkDirection)
+        {
+            return this == FIRST_CLOSEST ? walkDirection : walkDirection.opposite();
+        }
+    }
+
     public OnDiskCursor(DataDeserializer<T> deserializer,
                         RebuffererFactory rebuffererFactory,
                         ByteComparable.Version byteComparableVersion,
@@ -62,7 +83,18 @@ public class OnDiskCursor<T> implements Cursor<T>
                         ContentStyle contentStyle,
                         long root)
     {
-        this(deserializer, rebuffererFactory, byteComparableVersion, direction, contentStyle);
+        this(deserializer, rebuffererFactory, byteComparableVersion, direction, contentStyle, ChildOrder.FIRST_CLOSEST, root);
+    }
+
+    public OnDiskCursor(DataDeserializer<T> deserializer,
+                        RebuffererFactory rebuffererFactory,
+                        ByteComparable.Version byteComparableVersion,
+                        Direction direction,
+                        ContentStyle contentStyle,
+                        ChildOrder childOrder,
+                        long root)
+    {
+        this(deserializer, rebuffererFactory, byteComparableVersion, direction, contentStyle, childOrder);
         try
         {
             descendInto(Cursor.rootPosition(direction), root);
@@ -83,7 +115,8 @@ public class OnDiskCursor<T> implements Cursor<T>
              source.rebuffererFactory,
              source.byteComparableVersion,
              direction,
-             source.contentStyle);
+             source.contentStyle,
+             source.childOrder);
         // TODO: Think about passing buffers between source and tail.
         try
         {
@@ -104,7 +137,8 @@ public class OnDiskCursor<T> implements Cursor<T>
                  RebuffererFactory rebuffererFactory,
                  ByteComparable.Version byteComparableVersion,
                  Direction direction,
-                 ContentStyle contentStyle)
+                 ContentStyle contentStyle,
+                 ChildOrder childOrder)
     {
         this.rebuffererFactory = rebuffererFactory;
         this.rebufferer = rebuffererFactory.instantiateRebufferer(false);
@@ -115,6 +149,8 @@ public class OnDiskCursor<T> implements Cursor<T>
         this.byteComparableVersion = byteComparableVersion;
         this.contentStyle = contentStyle;
         this.swapContentSides = (contentStyle == ContentStyle.ORDERED || contentStyle == ContentStyle.RANGE) && !direction.isForward();
+        this.childOrder = childOrder;
+        this.childIndexDirection = childOrder.indexDirection(direction);
     }
 
     class SharedStream extends RebufferingInputStream
@@ -205,6 +241,10 @@ public class OnDiskCursor<T> implements Cursor<T>
     final ByteComparable.Version byteComparableVersion;
     final ContentStyle contentStyle;
     final boolean swapContentSides;
+    final ChildOrder childOrder;
+    /// The direction in which the stored list of a node's children is taken to give them in the order of this
+    /// cursor's walk: the child order combined with the direction of the walk (see [ChildOrder#indexDirection]).
+    final Direction childIndexDirection;
 
 
     Rebufferer.BufferHolder currentBH;
@@ -643,7 +683,7 @@ public class OnDiskCursor<T> implements Cursor<T>
     /// Used for debugging.
     String dumpNode(long node)
     {
-        try (OnDiskCursor<T> cursor = new OnDiskCursor<>(rdr.deserializer, rebuffererFactory, byteComparableVersion, direction(), contentStyle, node))
+        try (OnDiskCursor<T> cursor = new OnDiskCursor<>(rdr.deserializer, rebuffererFactory, byteComparableVersion, direction(), contentStyle, childOrder, node))
         {
             return cursor.dumpNode();
         }

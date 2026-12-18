@@ -130,9 +130,9 @@ public class OnDiskRangeTrieTest
     private void testWideNode(int prefixLength, int[] transitions, int suffixLength) throws IOException
     {
         InMemoryRangeTrie<TestRangeState> expected = TestRangeState.fromList(markers(prefixLength, transitions, suffixLength));
-        File file = OnDiskTrieWriter.write(expected, RANGE_SERDE, new File(java.io.File.createTempFile("rangetrie", ".trie")), kind.nodeWriterType);
+        File file = OnDiskTrieWriter.write(expected, RANGE_SERDE, new File(java.io.File.createTempFile("rangetrie", ".trie")), kind.nodeWriterType, kind.walkDirection);
 
-        try (FileTries.Range<TestRangeState> actual = FileTries.openRange(file, RANGE_SERDE))
+        try (FileTries.Range<TestRangeState> actual = FileTries.openRange(file, RANGE_SERDE, kind.childOrder()))
         {
             TrieUtil.assertTriesEqual(expected, actual);
             assertApplicableRangesEqual(expected, actual, prefixLength, suffixLength);
@@ -174,7 +174,7 @@ public class OnDiskRangeTrieTest
     @Test
     public void testTailsAlongAForwardWalk() throws IOException
     {
-        assertTailsEqual(Direction.FORWARD);
+        assertTailsEqual(Direction.FORWARD, BITMAP_TRANSITIONS);
     }
 
     /// The same from a reverse walk. The ascent side of a tail's root is the side the walk has not yet
@@ -183,14 +183,29 @@ public class OnDiskRangeTrieTest
     @Test
     public void testTailsAlongAReverseWalk() throws IOException
     {
-        assertTailsEqual(Direction.REVERSE);
+        assertTailsEqual(Direction.REVERSE, BITMAP_TRANSITIONS);
+    }
+
+    /// The same over a dense node. The tail of its node looks for the nearest content on both sides, i.e. for the
+    /// first child of the node in the tail's direction and in the opposite one, whichever way the cursor it is taken
+    /// from walks and whichever of the children the node has closest.
+    @Test
+    public void testTailsOverADenseNodeAlongAForwardWalk() throws IOException
+    {
+        assertTailsEqual(Direction.FORWARD, denseTransitions());
+    }
+
+    @Test
+    public void testTailsOverADenseNodeAlongAReverseWalk() throws IOException
+    {
+        assertTailsEqual(Direction.REVERSE, denseTransitions());
     }
 
     /// Takes the tail in both directions at every position of a walk in the given one, and compares it
     /// against the tail the in-memory trie the file was written from gives at the same place.
-    private void assertTailsEqual(Direction walkDirection) throws IOException
+    private void assertTailsEqual(Direction walkDirection, int[] transitions) throws IOException
     {
-        InMemoryRangeTrie<TestRangeState> expected = TestRangeState.fromList(markers(0, BITMAP_TRANSITIONS, 1));
+        InMemoryRangeTrie<TestRangeState> expected = TestRangeState.fromList(markers(0, transitions, 1));
         try (FileTries.Range<TestRangeState> actual = TrieUtil.onDiskFileRoundtrip(expected, RANGE_SERDE, RANGE_SERDE, kind))
         {
             RangeCursor<TestRangeState> expectedCursor = expected.cursor(walkDirection);
@@ -234,11 +249,11 @@ public class OnDiskRangeTrieTest
         final int prefixLength = 2;
         final int suffixLength = 4;
         InMemoryRangeTrie<TestRangeState> expected = TestRangeState.fromList(markers(prefixLength, BITMAP_TRANSITIONS, suffixLength));
-        File file = OnDiskTrieWriter.write(expected, RANGE_SERDE, new File(java.io.File.createTempFile("rangetrie", ".trie")), kind.nodeWriterType);
+        File file = OnDiskTrieWriter.write(expected, RANGE_SERDE, new File(java.io.File.createTempFile("rangetrie", ".trie")), kind.nodeWriterType, kind.walkDirection);
 
         ChannelProxy channel = new ChannelProxy(file);
         TrieUtil.CountingRebuffererFactory factory = new TrieUtil.CountingRebuffererFactory(FileTries.openChunkReader(channel));
-        try (FileTries.Range<TestRangeState> actual = new FileTries.Range<>(factory, channel, RANGE_SERDE))
+        try (FileTries.Range<TestRangeState> actual = new FileTries.Range<>(factory, channel, RANGE_SERDE, kind.childOrder()))
         {
             for (int transition = 0; transition <= 0xFF; ++transition)
             {
@@ -326,7 +341,7 @@ public class OnDiskRangeTrieTest
             byte[] bytes;
             try (DataOutputBuffer out = kind.newOutput())
             {
-                OnDiskTrieWriter.write(TestRangeState.fromList(TestRangeState.verify(markers)), RANGE_SERDE, out, kind.nodeWriterType);
+                OnDiskTrieWriter.write(TestRangeState.fromList(TestRangeState.verify(markers)), RANGE_SERDE, out, kind.nodeWriterType, kind.walkDirection);
                 bytes = out.toByteArray();
             }
             // Over the bytes as written the walk must go through, which also shows that the skips it makes are valid.
@@ -349,10 +364,10 @@ public class OnDiskRangeTrieTest
         assertTrue("Only " + rejected + " corrupt tries rejected", rejected > 100);
     }
 
-    private static void walkRandomly(Random rand, byte[] bytes, int maxSteps)
+    private void walkRandomly(Random rand, byte[] bytes, int maxSteps)
     {
         ByteBuffer buffer = ByteBuffer.wrap(bytes);
-        OnDiskRangeTrie<TestRangeState> trie = OnDiskRangeTrie.open(buffer, RANGE_UNTRUSTED, VERSION, buffer.limit());
+        OnDiskRangeTrie<TestRangeState> trie = OnDiskRangeTrie.open(buffer, RANGE_UNTRUSTED, VERSION, kind.childOrder(), buffer.limit());
         Direction direction = rand.nextBoolean() ? Direction.FORWARD : Direction.REVERSE;
         // Not verified: corrupt bytes can list transitions out of order, which the reader does not check.
         TrieUtil.walkRandomlyAndClose(rand, trie.makeCursor(direction), new int[1], maxSteps, (cursor, position) -> cursor.state());

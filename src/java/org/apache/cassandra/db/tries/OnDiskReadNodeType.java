@@ -180,30 +180,33 @@ enum OnDiskReadNodeType
             return postCodePos - (length + (length - 1) * bytes);
         }
 
+        // The transitions and pointers are listed starting with the child closest to the node, which is the first or
+        // the last one (see OnDiskCursor.ChildOrder). The index of a child is its place in that list, and the list
+        // is taken in the cursor's `childIndexDirection` to give the children in the order of the walk.
+
         @Override
         public void load(OnDiskCursor<?> state)
         {
-            Direction direction = Cursor.direction(state.currentEncodedPosition);
-            state.nodeImplData = direction.isForward() ? 0 : length(state.nodeCode) - 1;
+            state.nodeImplData = state.childIndexDirection.select(0, length(state.nodeCode) - 1);
         }
 
         @Override
         public long advance(OnDiskCursor<?> state)
         {
-            Direction direction = Cursor.direction(state.currentEncodedPosition);
             int currIndex = index(state.nodeImplData);
             int length = length(state.nodeCode);
             long nextPosition = encodedPositionForChild(state, currIndex);
 
-            return descendToChild(state, currIndex, direction, length, nextPosition);
+            return descendToChild(state, currIndex, length, nextPosition);
         }
 
-        private long descendToChild(OnDiskCursor<?> state, int currIndex, Direction direction, int length, long nextPosition)
+        private long descendToChild(OnDiskCursor<?> state, int currIndex, int length, long nextPosition)
         {
-            int nextIndex = currIndex + direction.increase;
+            Direction indexDirection = state.childIndexDirection;
+            int nextIndex = currIndex + indexDirection.increase;
             long postCodePos = state.postCodePos;
             int nodeCode = state.nodeCode;
-            if (direction.inLoop(nextIndex, 0, length - 1))
+            if (indexDirection.inLoop(nextIndex, 0, length - 1))
                 state.addBacktrack(postCodePos, nodeCode, nextIndex);
             return state.descendInto(nextPosition, child(state, postCodePos, nodeCode, length, currIndex));
         }
@@ -225,23 +228,24 @@ enum OnDiskReadNodeType
         public long skipTo(OnDiskCursor<?> state, int transition)
         {
             Direction direction = Cursor.direction(state.currentEncodedPosition);
+            Direction indexDirection = state.childIndexDirection;
             int currIndex = index(state.nodeImplData);
             int length = length(state.nodeCode);
             while (direction.lt(state.readByteBefore(state.postCodePos - currIndex), transition))
             {
-                currIndex += direction.increase;
-                if (!direction.inLoop(currIndex, 0, length - 1))
+                currIndex += indexDirection.increase;
+                if (!indexDirection.inLoop(currIndex, 0, length - 1))
                     return OnDiskCursor.NO_CHILD;
             }
 
-            return descendToChild(state, currIndex, direction, length, encodedPositionForChild(state, currIndex));
+            return descendToChild(state, currIndex, length, encodedPositionForChild(state, currIndex));
         }
 
         @Override
         public long getFirstChild(OnDiskCursor<?> state, Direction direction, int nodeCode, long postCodePos)
         {
             int length = length(nodeCode);
-            return child(state, postCodePos, nodeCode, length, direction.select(0, length - 1));
+            return child(state, postCodePos, nodeCode, length, state.childOrder.indexDirection(direction).select(0, length - 1));
         }
 
         @Override
@@ -274,69 +278,81 @@ enum OnDiskReadNodeType
             return bytes == 8 ? -1L : (1L << bytes * 8) - 1;
         }
 
+        // The pointers are listed starting with the child closest to the node, which is the first or the last one
+        // (see OnDiskCursor.ChildOrder), with a place for every transition: the index of a child is its transition
+        // if the first child is the closest, and the mirror image of it otherwise. As for the other types, the list
+        // is taken in the cursor's `childIndexDirection` to give the children in the order of the walk.
+
+        /// The index of the child for the given transition and, the mapping being its own inverse, the transition
+        /// of the child at the given index.
+        private int mirrorIfLastClosest(OnDiskCursor<?> state, int transitionOrIndex)
+        {
+            return state.childOrder == OnDiskCursor.ChildOrder.FIRST_CLOSEST ? transitionOrIndex : 255 - transitionOrIndex;
+        }
+
         @Override
         public void load(OnDiskCursor<?> state)
         {
-            Direction direction = Cursor.direction(state.currentEncodedPosition);
-            state.nodeImplData = findNext(state, direction, state.nodeCode, state.postCodePos, direction.select(0, 255));
-            if (!direction.inLoop((int) state.nodeImplData, 0, 255))
+            Direction indexDirection = state.childIndexDirection;
+            state.nodeImplData = findNext(state, indexDirection, state.nodeCode, state.postCodePos, indexDirection.select(0, 255));
+            if (!indexDirection.inLoop((int) state.nodeImplData, 0, 255))
                 throw OnDiskCursor.corrupt("dense node with no children before position " + state.postCodePos);
         }
 
         @Override
         public long advance(OnDiskCursor<?> state)
         {
-            Direction direction = Cursor.direction(state.currentEncodedPosition);
-            int transition = (int) state.nodeImplData;
-            return descendToChild(state, direction, transition);
+            return descendToChild(state, (int) state.nodeImplData);
         }
 
-        private long descendToChild(OnDiskCursor<?> state, Direction direction, int transition)
+        private long descendToChild(OnDiskCursor<?> state, int index)
         {
+            Direction indexDirection = state.childIndexDirection;
             long postCodePos = state.postCodePos;
             int nodeCode = state.nodeCode;
-            int next = findNext(state, direction, nodeCode, postCodePos, transition + direction.increase);
-            if (direction.inLoop(next, 0, 255))
+            int next = findNext(state, indexDirection, nodeCode, postCodePos, index + indexDirection.increase);
+            if (indexDirection.inLoop(next, 0, 255))
                 state.addBacktrack(postCodePos, nodeCode, next);
-            long nextPosition = Cursor.positionForDescentWithByte(state.currentEncodedPosition, transition);
-            return state.descendInto(nextPosition, child(state, postCodePos, nodeCode, transition));
+            long nextPosition = Cursor.positionForDescentWithByte(state.currentEncodedPosition, mirrorIfLastClosest(state, index));
+            return state.descendInto(nextPosition, child(state, postCodePos, nodeCode, index));
         }
 
-        private long child(OnDiskCursor<?> state, long postCodePos, int nodeCode, int transition)
+        private long child(OnDiskCursor<?> state, long postCodePos, int nodeCode, int index)
         {
             int bytes = bytes(nodeCode);
             long base = postCodePos - 256 * bytes;
-            return OnDiskCursor.checkChild(base - state.readSizedInt(postCodePos - transition * bytes, bytes), base);
+            return OnDiskCursor.checkChild(base - state.readSizedInt(postCodePos - index * bytes, bytes), base);
         }
 
         @Override
         public long skipTo(OnDiskCursor<?> state, int transition)
         {
-            Direction direction = Cursor.direction(state.currentEncodedPosition);
-            if (direction.le(transition, (int) state.nodeImplData))
+            Direction indexDirection = state.childIndexDirection;
+            int index = mirrorIfLastClosest(state, transition);
+            if (indexDirection.le(index, (int) state.nodeImplData))
                 return advance(state);
-            int currTransition = findNext(state, direction, state.nodeCode, state.postCodePos, transition);
-            if (!direction.inLoop(currTransition, 0, 255))
+            int currIndex = findNext(state, indexDirection, state.nodeCode, state.postCodePos, index);
+            if (!indexDirection.inLoop(currIndex, 0, 255))
                 return OnDiskCursor.NO_CHILD;
-            return descendToChild(state, direction, currTransition);
+            return descendToChild(state, currIndex);
         }
 
-        /// Find the first transition at or after `index` in the given direction that has a child, or the
+        /// Find the first index at or after `index` in the given direction that has a child, or the
         /// out-of-range value the callers test for with [Direction#inLoop] if there is none. `index` can
         /// already be out of range, in which case nothing is read: the pointer array holds exactly 256
         /// entries, and the byte after it belongs to another node, or is past the end of the file if this
         /// is the root.
-        private int findNext(OnDiskCursor<?> state, Direction direction, int nodeCode, long postCodePos, int index)
+        private int findNext(OnDiskCursor<?> state, Direction indexDirection, int nodeCode, long postCodePos, int index)
         {
             int bytes = bytes(nodeCode);
             long notPresent = notPresent(bytes);
-            while (direction.inLoop(index, 0, 255))
+            while (indexDirection.inLoop(index, 0, 255))
             {
                 long child = state.readSizedInt(postCodePos - index * bytes, bytes);
                 if (child != notPresent)
                     break;
 
-                index += direction.increase;
+                index += indexDirection.increase;
             }
 
             return index;
@@ -345,8 +361,9 @@ enum OnDiskReadNodeType
         @Override
         public long getFirstChild(OnDiskCursor<?> state, Direction direction, int nodeCode, long postCodePos)
         {
-            int index = findNext(state, direction, nodeCode, postCodePos, direction.select(0, 255));
-            if (!direction.inLoop(index, 0, 255))
+            Direction indexDirection = state.childOrder.indexDirection(direction);
+            int index = findNext(state, indexDirection, nodeCode, postCodePos, indexDirection.select(0, 255));
+            if (!indexDirection.inLoop(index, 0, 255))
                 throw OnDiskCursor.corrupt("dense node with no children before position " + postCodePos);
             return child(state, postCodePos, nodeCode, index);
         }
@@ -360,7 +377,7 @@ enum OnDiskReadNodeType
             StringBuilder s = new StringBuilder(String.format("Dense%d", bytes));
             for (int i = 0; i < 256; ++i)
             {
-                long child = state.readSizedInt(state.postCodePos - i * bytes, bytes);
+                long child = state.readSizedInt(state.postCodePos - mirrorIfLastClosest(state, i) * bytes, bytes);
                 if (child != notPresent)
                     s.append(String.format("\n%02x --> %d", i, base - child));
             }
@@ -397,6 +414,16 @@ enum OnDiskReadNodeType
             return transition | (childIndex << 8) | (length << 16);
         }
 
+        // The pointers are listed starting with the child closest to the node, which is the first or the last one
+        // (see OnDiskCursor.ChildOrder). The index of a child is its place in that list, and the list is taken in
+        // the cursor's `childIndexDirection` to give the children in the order of the walk.
+
+        /// The index of the child that has the given number of children before it.
+        private int childIndex(OnDiskCursor<?> state, int childrenBefore, int length)
+        {
+            return state.childOrder == OnDiskCursor.ChildOrder.FIRST_CLOSEST ? childrenBefore : length - 1 - childrenBefore;
+        }
+
         @Override
         public void load(OnDiskCursor<?> state)
         {
@@ -408,7 +435,7 @@ enum OnDiskReadNodeType
                                                       state.postCodePos,
                                                       direction,
                                                       direction.select(0, 255)),
-                                        direction.select(0, length - 1),
+                                        state.childIndexDirection.select(0, length - 1),
                                         length);
         }
 
@@ -428,7 +455,7 @@ enum OnDiskReadNodeType
             int currTransition = findNextEntry(state, state.postCodePos, direction, transition);
             if (!direction.inLoop(currTransition, 0, 255))
                 return OnDiskCursor.NO_CHILD;
-            int currIndex = cardinality(state, state.postCodePos, currTransition);
+            int currIndex = childIndex(state, cardinality(state, state.postCodePos, currTransition), length(state));
             return descendToChild(state, direction, currTransition, currIndex);
         }
 
@@ -438,7 +465,7 @@ enum OnDiskReadNodeType
             int nextTransition = findNextEntry(state, postCodePos, direction, currTransition + direction.increase);
             int length = length(state);
             if (direction.inLoop(nextTransition, 0, 255))
-                state.addBacktrack(postCodePos, state.nodeCode, encode(nextTransition, currIndex + direction.increase, length));
+                state.addBacktrack(postCodePos, state.nodeCode, encode(nextTransition, currIndex + state.childIndexDirection.increase, length));
             return state.descendInto(Cursor.positionForDescentWithByte(state.currentEncodedPosition, currTransition),
                                      child(state, postCodePos, state.nodeCode, length, currIndex));
         }
@@ -534,7 +561,7 @@ enum OnDiskReadNodeType
             int length = cardinality(state, postCodePos, 256);
             if (length == 0)
                 throw OnDiskCursor.corrupt("bitmap node with no children before position " + postCodePos);
-            return child(state, postCodePos, nodeCode, length, direction.isForward() ? 0 : length - 1);
+            return child(state, postCodePos, nodeCode, length, state.childOrder.indexDirection(direction).select(0, length - 1));
         }
 
         private long base(long postCodePos, int length, int bytes)
@@ -553,7 +580,7 @@ enum OnDiskReadNodeType
             
             // Read the bitmap (32 bytes = 256 bits)
             state.seekTo(postCodePos);
-            int childIndex = 0;
+            int childrenBefore = 0;
             for (int byteIdx = 0; byteIdx < 32; ++byteIdx)
             {
                 int bitmapByte = state.readByteBefore(postCodePos - byteIdx);
@@ -562,9 +589,9 @@ enum OnDiskReadNodeType
                     if ((bitmapByte & (1 << bitIdx)) != 0)
                     {
                         int transition = byteIdx * 8 + bitIdx;
-                        long childDelta = state.readSizedIntImplicit0(postCodePos - 32, childIndex, bytes);
+                        long childDelta = state.readSizedIntImplicit0(postCodePos - 32, childIndex(state, childrenBefore, length), bytes);
                         s.append(String.format("\n%02x --> %d", transition, base - childDelta));
-                        childIndex++;
+                        childrenBefore++;
                     }
                 }
             }

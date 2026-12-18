@@ -247,11 +247,11 @@ public class OnDiskDeletionAwareMergeTest extends DeletionAwareTestBase
         try (DataOutputBuffer out = kind.newOutput())
         {
             if (fromBasicCursor)
-                OnDiskDeletionAwareTrieWriter.write((BasicDeletionAwareTrie<LivePoint, DeletionMarker>) trie, LIVE, MARKER, out, kind.nodeWriterType);
+                OnDiskDeletionAwareTrieWriter.write((BasicDeletionAwareTrie<LivePoint, DeletionMarker>) trie, LIVE, MARKER, out, kind.nodeWriterType, kind.walkDirection);
             else
-                OnDiskDeletionAwareTrieWriter.write(trie, LIVE, MARKER, out, kind.nodeWriterType);
+                OnDiskDeletionAwareTrieWriter.write(trie, LIVE, MARKER, out, kind.nodeWriterType, kind.walkDirection);
             OnDiskDeletionAwareTrie<LivePoint, DeletionMarker> read =
-                OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, -1);
+                OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, kind.childOrder(), -1);
             return read;
         }
         catch (IOException e)

@@ -30,9 +30,13 @@ import org.apache.cassandra.utils.vint.VIntCoding;
 /// end up is the job of the node writer.
 ///
 /// A node's children are passed as parallel arrays of positions (the end of each child's serialization) and transition
-/// bytes, ordered by descending transition, i.e. in the order a reverse walk of the trie completes them. The last child
-/// in the arrays is thus the first child of the node, the one the sparse, bitmap and chain types do not store a pointer
-/// for: it, or a relay to it (see [WithRelay]), must end exactly where the node begins.
+/// bytes, ordered by their transitions. The last child in the arrays is the one closest to the node, which the sparse,
+/// bitmap and chain types do not store a pointer for: it, or a relay to it (see [WithRelay]), must end exactly where
+/// the node begins. All types list the children in the order of the arrays, ending next to the node code.
+///
+/// The arrays are in descending order of the transitions, i.e. in the order a reverse walk of the trie completes the
+/// children, to give a node whose first child is the closest ([OnDiskCursor.ChildOrder#FIRST_CLOSEST]). In ascending
+/// order they give one whose last child is ([OnDiskCursor.ChildOrder#LAST_CLOSEST]).
 abstract class OnDiskWriteNodeType
 {
     // Note: Any changes to bits must be reflected in OnDiskReadNodeType.IMPLEMENTATIONS.
@@ -133,10 +137,14 @@ abstract class OnDiskWriteNodeType
             // bytesPerPointer is sized for one more than the furthest delta, so that no real delta is all-ones, which
             // marks an absent child (see OnDiskReadNodeType.DENSE.notPresent).
             // first pointer is not implicit here
+            // The pointers are in the order of the arrays, with a place for every transition: pointer i is for the
+            // transition i if the arrays descend, and for its mirror image if they ascend. There are several
+            // children (see selectChildrenType), so the two cannot be confused.
+            boolean ascending = (transitions[0] & 0xFF) < (transitions[count - 1] & 0xFF);
             int index = 0;
             for (int i = 255; i >= 0; --i)
             {
-                if (index < count && i == (transitions[index] & 0xFF))
+                if (index < count && (ascending ? 255 - i : i) == (transitions[index] & 0xFF))
                 {
                     long delta = basePos - positions[index++];
                     assert delta >= 0 && OnDiskBaseTrieWriter.bytesFor(delta + 1) <= bytesPerPointer;

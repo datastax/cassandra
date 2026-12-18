@@ -322,7 +322,7 @@ public class EntryStreamTrieTest extends DeletionAwareTestBase
     }
 
     /// A stream trie can only be walked in order, which is all that writing it in the on-disk format takes. The walks
-    /// of deletion-aware tries replayed as entry streams, in the direction that the writers walk, must read back as
+    /// of deletion-aware tries replayed as entry streams, in the direction that the writer walks, must read back as
     /// the tries they came from.
     @Test
     public void testWrite()
@@ -330,13 +330,13 @@ public class EntryStreamTrieTest extends DeletionAwareTestBase
         qt().forAll(dataPointListGen(), integers().all())
             .checkAssert((points, seed) -> {
                 InMemoryDeletionAwareTrie<LivePoint, DeletionMarker> source = fromList(points);
-                List<Entry> entries = BasicCursorWalks.walk(source.basicCursor(Direction.REVERSE)).stream().map(Entry::of).collect(Collectors.toList());
                 for (TrieUtil.OnDiskWriterKind kind : TrieUtil.MAIN_ON_DISK_WRITER_KINDS)
                 {
+                    List<Entry> entries = BasicCursorWalks.walk(source.basicCursor(kind.walkDirection)).stream().map(Entry::of).collect(Collectors.toList());
                     try (DataOutputBuffer out = kind.newOutput())
                     {
-                        long root = OnDiskDeletionAwareTrieWriter.write(trie(entries, new Random(seed)), LIVE, MARKER, out, kind.nodeWriterType);
-                        TrieUtil.assertTriesEqual(source, OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, root));
+                        long root = OnDiskDeletionAwareTrieWriter.write(trie(entries, new Random(seed)), LIVE, MARKER, out, kind.nodeWriterType, kind.walkDirection);
+                        TrieUtil.assertTriesEqual(source, OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, kind.childOrder(), root));
                     }
                     catch (IOException e)
                     {

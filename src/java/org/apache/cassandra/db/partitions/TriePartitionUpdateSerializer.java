@@ -42,9 +42,11 @@ import org.apache.cassandra.db.rows.TrieBackedRow;
 import org.apache.cassandra.db.rows.TrieTombstoneMarker;
 import org.apache.cassandra.db.rows.UnfilteredRowIteratorSerializer;
 import org.apache.cassandra.db.tries.DeletionAwareTrie;
+import org.apache.cassandra.db.tries.Direction;
 import org.apache.cassandra.db.tries.OnDiskCursor;
 import org.apache.cassandra.db.tries.OnDiskDeletionAwareTrie;
 import org.apache.cassandra.db.tries.OnDiskDeletionAwareTrieWriter;
+import org.apache.cassandra.db.tries.OnDiskNodeWriter;
 import org.apache.cassandra.db.tries.OnDiskTrieWriter;
 import org.apache.cassandra.io.util.CountingDataOutputPlus;
 import org.apache.cassandra.io.util.DataOutputBuffer;
@@ -92,6 +94,19 @@ public class TriePartitionUpdateSerializer
     private static final int CELL_IS_DELETED = 0x01;
     private static final int CELL_IS_EXPIRING = 0x02;
 
+    /// Flag of the update (in the byte that also has `IS_EMPTY`) set when the nodes of the trie list their children
+    /// with the last one closest to the node rather than the first, see [OnDiskCursor.ChildOrder]. Which of the two
+    /// applies follows from the direction that the trie is walked in to write it. Unlike the unused flags, this one
+    /// cannot be ignored by a reader: a trie with the flag set can only be sent to nodes that know it.
+    private static final int LAST_CHILD_CLOSEST = 0x80;
+
+    /// The trie is written node by node as it is walked, which is the fastest way and needs no pages.
+    private static final OnDiskNodeWriter.Type TRIE_NODE_WRITER = OnDiskNodeWriter.Type.IMMEDIATE;
+
+    /// The direction that the update's trie is walked in to write it. In reverse, the first child of every node is
+    /// the one closest to it.
+    private static final Direction TRIE_WALK_DIRECTION = Direction.REVERSE;
+
     private TriePartitionUpdateSerializer()
     {
     }
@@ -111,16 +126,26 @@ public class TriePartitionUpdateSerializer
      */
     public static void serialize(TriePartitionUpdate trieUpdate, DataOutputPlus out, int version) throws IOException
     {
+        serialize(trieUpdate, out, version, TRIE_WALK_DIRECTION);
+    }
+
+    /// As above, writing the trie from a walk in the given direction. The update's flags record the order of
+    /// children that this gives the trie, so the result is read in the same way.
+    public static void serialize(TriePartitionUpdate trieUpdate, DataOutputPlus out, int version, Direction trieWalkDirection) throws IOException
+    {
         checkVersion(version);
         ByteBufferUtil.writeWithVIntLength(trieUpdate.partitionKey().getKey(), out);
         // The flags follow the key, as in the BTree encoding, and the only one used is the same: that the update is
         // empty, as TriePartitionUpdate#isEmpty has it, so that whether a serialized update is empty can be read from
         // its bytes without its table or its trie (PartitionUpdateSerializer#isEmpty), as Paxos does to tell whether a
         // proposal it keeps is empty. The row and tombstone counts do not tell: neither counts a row whose only
-        // content is the deletion of a complex column. Readers ignore the other bits, so they are free for future
-        // flags that add no field: the fields after the flags are fixed, so a flag that adds one needs a new messaging
-        // version.
-        out.writeByte(trieUpdate.isEmpty() ? UnfilteredRowIteratorSerializer.IS_EMPTY : 0);
+        // content is the deletion of a complex column. The only other one says how the nodes of the trie list their
+        // children. Readers ignore the other bits, so they are free for future flags that add no field: the fields
+        // after the flags are fixed, so a flag that adds one needs a new messaging version.
+        int flags = trieUpdate.isEmpty() ? UnfilteredRowIteratorSerializer.IS_EMPTY : 0;
+        if (TRIE_NODE_WRITER.childOrder(trieWalkDirection) == OnDiskCursor.ChildOrder.LAST_CLOSEST)
+            flags |= LAST_CHILD_CLOSEST;
+        out.writeByte(flags);
         out.writeUnsignedVInt32(trieUpdate.rowCountIncludingStatic);
         out.writeUnsignedVInt32(trieUpdate.tombstoneCount);
         out.writeUnsignedVInt32(trieUpdate.dataSize());
@@ -129,7 +154,7 @@ public class TriePartitionUpdateSerializer
         SerializationHeader.serializer.serializeForMessaging(header, null, out, true);
         serializeColumnIndexes(trieUpdate.metadata(), header.columns(), out);
 
-        writeTrie(trieUpdate, header, out);
+        writeTrie(trieUpdate, header, out, trieWalkDirection);
     }
 
     /// Writes the index the update's trie keys each of the header's columns by, static ones first: the column's position
@@ -207,7 +232,8 @@ public class TriePartitionUpdateSerializer
     /// soon as the trie cannot fit, and the output decides on one that can.
     private static void writeTrie(TriePartitionUpdate trieUpdate,
                                   SerializationHeader header,
-                                  DataOutputPlus out) throws IOException
+                                  DataOutputPlus out,
+                                  Direction walkDirection) throws IOException
     {
         try (DataOutputBuffer trieBytes = new DataOutputBuffer())
         {
@@ -215,17 +241,18 @@ public class TriePartitionUpdateSerializer
                    header,
                    out instanceof LimitedDataOutputPlus
                    ? new LimitedDataOutputPlus(trieBytes, ((LimitedDataOutputPlus) out).remaining() - 1)
-                   : trieBytes);
+                   : trieBytes,
+                   walkDirection);
             // out.write copies the buffer synchronously and leaves its position alone, and nothing
             // touches trieBytes after this, so the trie does not have to be copied out first.
             ByteBufferUtil.writeWithVIntLength(trieBytes.unsafeGetBufferAndFlip(), out);
         }
     }
 
-    /// Lays the update's trie out in the on-disk trie format.
-    private static void layOut(TriePartitionUpdate trieUpdate, SerializationHeader header, DataOutputPlus out) throws IOException
+    /// Lays the update's trie out in the on-disk trie format, from a walk in the given direction.
+    private static void layOut(TriePartitionUpdate trieUpdate, SerializationHeader header, DataOutputPlus out, Direction walkDirection) throws IOException
     {
-        OnDiskDeletionAwareTrieWriter.write(trieUpdate.trie(), new ContentSerDe(header), new MarkerSerDe(header), out);
+        OnDiskDeletionAwareTrieWriter.write(trieUpdate.trie(), new ContentSerDe(header), new MarkerSerDe(header), out, TRIE_NODE_WRITER, walkDirection);
     }
 
     /**
@@ -274,6 +301,8 @@ public class TriePartitionUpdateSerializer
                                          new ContentSerDe(header, desHelper, metadata.isCounter()),
                                          new MarkerSerDe(header),
                                          TrieBackedPartition.BYTE_COMPARABLE_VERSION,
+                                         (flags & LAST_CHILD_CLOSEST) != 0 ? OnDiskCursor.ChildOrder.LAST_CLOSEST
+                                                                           : OnDiskCursor.ChildOrder.FIRST_CLOSEST,
                                          -1);
 
         // If the sender's schema numbers the columns differently from this node's, the trie's keys point at the wrong
@@ -344,7 +373,7 @@ public class TriePartitionUpdateSerializer
         try
         {
             CountingDataOutputPlus trieBytes = new CountingDataOutputPlus();
-            layOut(trieUpdate, header, trieBytes);
+            layOut(trieUpdate, header, trieBytes, TRIE_WALK_DIRECTION);
             long trieLength = trieBytes.position();
             return TypeSizes.sizeofUnsignedVInt(trieLength) + trieLength;
         }

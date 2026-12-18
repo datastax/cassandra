@@ -22,8 +22,10 @@ import java.util.Arrays;
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.utils.vint.VIntCoding;
 
-/// Written bottom-to-top, i.e. children first, with negative deltas for every pointer. It also walks the trie in
-/// reverse order to write the first child closest to the parent. See [OnDiskTrie.md](./OnDiskTrie.md) for details.
+/// Written bottom-to-top, i.e. children first, with negative deltas for every pointer. The trie is normally walked in
+/// reverse order to have the first child of a node completed last, closest to the node, but it can also be walked
+/// forward: this, together with the node writer, determines the order in which the nodes list their children
+/// ([#childOrder]). See [OnDiskTrie.md](./OnDiskTrie.md) for details.
 ///
 /// This is what the on-disk trie writers have in common, the walking half of the construction: the path, the nodes on
 /// it with the content seen so far, and [#step], one step of the walk. When the walk leaves a node it is handed over,
@@ -39,9 +41,9 @@ abstract class OnDiskBaseTrieWriter<T> extends TriePathReconstructor
     final OnDiskNodeWriter<T> nodeWriter;
     /// What the nodes' content slots hold; see [OnDiskCursor.ContentStyle].
     final OnDiskCursor.ContentStyle contentStyle;
-    /// True for the ordered styles. The walk is in reverse, so what they present before a branch in forward walks
-    /// arrives on the return path and goes in the descent-side slot, and the other way round.
-    final boolean swapAscentAndDescentSides;
+    /// True for the ordered styles when the walk is in reverse: what they present before a branch in forward walks
+    /// then arrives on the return path and goes in the descent-side slot, and the other way round.
+    boolean swapAscentAndDescentSides;
 
     OnDiskNodeWriter.Node<T>[] nodesOnPath = new OnDiskNodeWriter.Node[32];
     int lastNodeOnPath = -1;
@@ -57,15 +59,13 @@ abstract class OnDiskBaseTrieWriter<T> extends TriePathReconstructor
     {
         this.nodeWriter = nodeWriter;
         this.contentStyle = contentStyle;
-        this.swapAscentAndDescentSides = contentStyle == OnDiskCursor.ContentStyle.ORDERED
-                                         || contentStyle == OnDiskCursor.ContentStyle.RANGE;
     }
 
     // On the way down we only collect the path, in TriePathReconstructor. A node is created when content or an
     // alternate branch is found, or when a child completes, so a path that leads to nothing leaves nothing behind.
 
-    /// Prepare for the walk of a trie. A writer can write several tries, one after the other.
-    void start()
+    /// Prepare for the walk of a trie in the given direction. A writer can write several tries, one after the other.
+    void start(Direction walkDirection)
     {
         // A finished walk has given every node on its path to the node writer, but leaves the path's length as it
         // ended.
@@ -73,7 +73,17 @@ abstract class OnDiskBaseTrieWriter<T> extends TriePathReconstructor
         resetPathLength(0);
         hasRoot = false;
         rootPosition = 0;
-        nodeWriter.reset();
+        swapAscentAndDescentSides = !walkDirection.isForward()
+                                    && (contentStyle == OnDiskCursor.ContentStyle.ORDERED
+                                        || contentStyle == OnDiskCursor.ContentStyle.RANGE);
+        nodeWriter.reset(walkDirection);
+    }
+
+    /// The order in which the nodes of the trie being written, or last written, list their children. The readers of
+    /// the trie must be given it.
+    OnDiskCursor.ChildOrder childOrder()
+    {
+        return nodeWriter.childOrder();
     }
 
     /// Attach a payload presented on the descent path to the node at the current position. It goes in the node's

@@ -45,10 +45,15 @@ public class FileTries
 
     static <T> Plain<T> open(File file, OnDiskCursor.DataDeserializer<T> deserializer, boolean isOrdered)
     {
+        return open(file, deserializer, isOrdered, OnDiskCursor.ChildOrder.FIRST_CLOSEST);
+    }
+
+    static <T> Plain<T> open(File file, OnDiskCursor.DataDeserializer<T> deserializer, boolean isOrdered, OnDiskCursor.ChildOrder childOrder)
+    {
         ChannelProxy channel = new ChannelProxy(file);
         try
         {
-            return new Plain<>(openChunkReader(channel), channel, deserializer, isOrdered);
+            return new Plain<>(openChunkReader(channel), channel, deserializer, isOrdered, childOrder);
         }
         catch (Throwable t)
         {
@@ -59,10 +64,15 @@ public class FileTries
 
     static <S extends RangeState<S>> Range<S> openRange(File file, OnDiskCursor.DataDeserializer<S> deserializer)
     {
+        return openRange(file, deserializer, OnDiskCursor.ChildOrder.FIRST_CLOSEST);
+    }
+
+    static <S extends RangeState<S>> Range<S> openRange(File file, OnDiskCursor.DataDeserializer<S> deserializer, OnDiskCursor.ChildOrder childOrder)
+    {
         ChannelProxy channel = new ChannelProxy(file);
         try
         {
-            return new Range<>(openChunkReader(channel), channel, deserializer);
+            return new Range<>(openChunkReader(channel), channel, deserializer, childOrder);
         }
         catch (Throwable t)
         {
@@ -75,10 +85,18 @@ public class FileTries
                                                                              OnDiskCursor.DataDeserializer<T> contentDeserializer,
                                                                              OnDiskCursor.DataDeserializer<D> deletionDeserializer)
     {
+        return openDeletionAware(file, contentDeserializer, deletionDeserializer, OnDiskCursor.ChildOrder.FIRST_CLOSEST);
+    }
+
+    static <T, D extends RangeState<D>> DeletionAware<T, D> openDeletionAware(File file,
+                                                                             OnDiskCursor.DataDeserializer<T> contentDeserializer,
+                                                                             OnDiskCursor.DataDeserializer<D> deletionDeserializer,
+                                                                             OnDiskCursor.ChildOrder childOrder)
+    {
         ChannelProxy channel = new ChannelProxy(file);
         try
         {
-            return new DeletionAware<>(openChunkReader(channel), channel, contentDeserializer, deletionDeserializer);
+            return new DeletionAware<>(openChunkReader(channel), channel, contentDeserializer, deletionDeserializer, childOrder);
         }
         catch (Throwable t)
         {
@@ -108,7 +126,12 @@ public class FileTries
 
         Plain(RebuffererFactory rebuffererFactory, ChannelProxy channel, OnDiskCursor.DataDeserializer<T> deserializer, boolean isOrdered)
         {
-            super(rebuffererFactory, deserializer, VERSION, isOrdered, -1);
+            this(rebuffererFactory, channel, deserializer, isOrdered, OnDiskCursor.ChildOrder.FIRST_CLOSEST);
+        }
+
+        Plain(RebuffererFactory rebuffererFactory, ChannelProxy channel, OnDiskCursor.DataDeserializer<T> deserializer, boolean isOrdered, OnDiskCursor.ChildOrder childOrder)
+        {
+            super(rebuffererFactory, deserializer, VERSION, isOrdered, childOrder, -1);
             this.channel = channel;
         }
 
@@ -126,7 +149,12 @@ public class FileTries
 
         Range(RebuffererFactory rebuffererFactory, ChannelProxy channel, OnDiskCursor.DataDeserializer<S> deserializer)
         {
-            super(rebuffererFactory, deserializer, VERSION, -1);
+            this(rebuffererFactory, channel, deserializer, OnDiskCursor.ChildOrder.FIRST_CLOSEST);
+        }
+
+        Range(RebuffererFactory rebuffererFactory, ChannelProxy channel, OnDiskCursor.DataDeserializer<S> deserializer, OnDiskCursor.ChildOrder childOrder)
+        {
+            super(rebuffererFactory, deserializer, VERSION, childOrder, -1);
             this.channel = channel;
         }
 
@@ -147,7 +175,16 @@ public class FileTries
                       OnDiskCursor.DataDeserializer<T> contentDeserializer,
                       OnDiskCursor.DataDeserializer<D> deletionDeserializer)
         {
-            super(rebuffererFactory, contentDeserializer, deletionDeserializer, VERSION, -1);
+            this(rebuffererFactory, channel, contentDeserializer, deletionDeserializer, OnDiskCursor.ChildOrder.FIRST_CLOSEST);
+        }
+
+        DeletionAware(RebuffererFactory rebuffererFactory,
+                      ChannelProxy channel,
+                      OnDiskCursor.DataDeserializer<T> contentDeserializer,
+                      OnDiskCursor.DataDeserializer<D> deletionDeserializer,
+                      OnDiskCursor.ChildOrder childOrder)
+        {
+            super(rebuffererFactory, contentDeserializer, deletionDeserializer, VERSION, childOrder, -1);
             this.channel = channel;
         }
 

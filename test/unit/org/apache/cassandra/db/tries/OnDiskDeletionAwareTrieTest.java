@@ -156,8 +156,8 @@ public class OnDiskDeletionAwareTrieTest
                        DataOutputPlus out) throws IOException
     {
         BasicDeletionAwareTrie<LivePoint, DeletionMarker> basicTrie = trie;
-        return fromBasicCursor ? OnDiskDeletionAwareTrieWriter.write(basicTrie, liveSerializer, markerSerializer, out, kind.nodeWriterType)
-                               : OnDiskDeletionAwareTrieWriter.write(trie, liveSerializer, markerSerializer, out, kind.nodeWriterType);
+        return fromBasicCursor ? OnDiskDeletionAwareTrieWriter.write(basicTrie, liveSerializer, markerSerializer, out, kind.nodeWriterType, kind.walkDirection)
+                               : OnDiskDeletionAwareTrieWriter.write(trie, liveSerializer, markerSerializer, out, kind.nodeWriterType, kind.walkDirection);
     }
 
     private void assertRoundTrips(List<DataPoint> points) throws IOException
@@ -171,7 +171,7 @@ public class OnDiskDeletionAwareTrieTest
             writer.finish();
         }
 
-        try (FileTries.DeletionAware<LivePoint, DeletionMarker> read = FileTries.openDeletionAware(file, LIVE, MARKER))
+        try (FileTries.DeletionAware<LivePoint, DeletionMarker> read = FileTries.openDeletionAware(file, LIVE, MARKER, kind.childOrder()))
         {
             assertTriesEqual(source, read);
         }
@@ -194,7 +194,7 @@ public class OnDiskDeletionAwareTrieTest
             ByteBuffer buffer = out.asNewBuffer();
 
             OnDiskDeletionAwareTrie<LivePoint, DeletionMarker> read =
-                OnDiskDeletionAwareTrie.open(buffer, LIVE, MARKER, VERSION, -1);
+                OnDiskDeletionAwareTrie.open(buffer, LIVE, MARKER, VERSION, kind.childOrder(), -1);
             assertTriesEqual(source, read);
         }
     }
@@ -240,21 +240,24 @@ public class OnDiskDeletionAwareTrieTest
         {
             write(source, out);
             OnDiskDeletionAwareTrie<LivePoint, DeletionMarker> read =
-                OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, -1);
+                OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, kind.childOrder(), -1);
             assertTriesEqual(source, read);
             assertDeletionBranchesEqual(source, read);
         }
     }
 
     /// Live content presented on the return path has no slot to go to: the ascent-side one holds the branch pointer.
-    /// An ordered plain trie wrapped as deletion-aware presents its content there when walked in reverse, as the writer
-    /// walks. Writing it must fail rather than put the content where the reader expects a pointer; an unordered one,
-    /// whose content is on the descent path, writes and reads back.
+    /// An ordered plain trie wrapped as deletion-aware presents its content there when walked in reverse. Writing it
+    /// from such a walk must fail rather than put the content where the reader expects a pointer; an unordered one,
+    /// whose content is on the descent path, writes and reads back. (In a forward walk an ordered trie presents its
+    /// content where an unordered one does, and the writer cannot tell them apart.)
     @Test
     public void testLiveContentOnTheReturnPathIsRejected() throws IOException, TrieSpaceExhaustedException
     {
         for (boolean ordered : new boolean[]{ false, true })
         {
+            if (ordered && kind.walkDirection.isForward())
+                continue;
             InMemoryTrie<LivePoint> plain = ordered ? InMemoryTrie.shortLivedOrdered(VERSION) : InMemoryTrie.shortLived(VERSION);
             for (String key : new String[]{ "a", "ab", "ac" })
             {
@@ -271,7 +274,7 @@ public class OnDiskDeletionAwareTrieTest
                 else
                 {
                     write(wrapped, out);
-                    assertTriesEqual(wrapped, OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, -1));
+                    assertTriesEqual(wrapped, OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, kind.childOrder(), -1));
                 }
             }
         }
@@ -295,8 +298,8 @@ public class OnDiskDeletionAwareTrieTest
             assertEquals(out.getLength(), root);
 
             ByteBuffer buffer = out.asNewBuffer();
-            assertTriesEqual(DataPoint.fromList(new ArrayList<>()), OnDiskDeletionAwareTrie.open(buffer, LIVE, MARKER, VERSION, emptyRoot));
-            assertTriesEqual(source, OnDiskDeletionAwareTrie.open(buffer, LIVE, MARKER, VERSION, root));
+            assertTriesEqual(DataPoint.fromList(new ArrayList<>()), OnDiskDeletionAwareTrie.open(buffer, LIVE, MARKER, VERSION, kind.childOrder(), emptyRoot));
+            assertTriesEqual(source, OnDiskDeletionAwareTrie.open(buffer, LIVE, MARKER, VERSION, kind.childOrder(), root));
         }
     }
 
@@ -312,7 +315,7 @@ public class OnDiskDeletionAwareTrieTest
         {
             write(source, out);
             OnDiskDeletionAwareTrie<LivePoint, DeletionMarker> read =
-                OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, -1);
+                OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, kind.childOrder(), -1);
             for (Direction direction : Direction.values())
                 assertEquals(mergedValues(source, direction), mergedValues(read, direction));
         }
@@ -327,7 +330,7 @@ public class OnDiskDeletionAwareTrieTest
         {
             write(source, out);
             OnDiskDeletionAwareTrie<LivePoint, DeletionMarker> read =
-                OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, -1);
+                OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, kind.childOrder(), -1);
 
             InMemoryDeletionAwareTrie<LivePoint, DeletionMarker> expected = applyTo(liveOnlyTrie(live("010", 1)), source);
             InMemoryDeletionAwareTrie<LivePoint, DeletionMarker> actual = applyTo(liveOnlyTrie(live("010", 1)), read);
@@ -376,7 +379,7 @@ public class OnDiskDeletionAwareTrieTest
             {
                 write(source, out);
                 OnDiskDeletionAwareTrie<LivePoint, DeletionMarker> read =
-                    OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, -1);
+                    OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, kind.childOrder(), -1);
                 assertTriesEqual(source, read);
                 for (TrieSet set : sets)
                 {
@@ -479,7 +482,7 @@ public class OnDiskDeletionAwareTrieTest
         {
             write(intersected, out);
             OnDiskDeletionAwareTrie<LivePoint, DeletionMarker> read =
-                OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, -1);
+                OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, kind.childOrder(), -1);
             assertNoDeletionBranchRecorded(read);
             // A branch that writes nothing leaves no node behind either, so what is left is the live point alone.
             assertTriesEqual(liveOnlyTrie(live), read);
@@ -534,7 +537,7 @@ public class OnDiskDeletionAwareTrieTest
         {
             write(intersected, out);
             OnDiskDeletionAwareTrie<LivePoint, DeletionMarker> read =
-                OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, -1);
+                OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, kind.childOrder(), -1);
             assertNoDeletionBranchRecorded(read);
             assertTriesEqual(expected, read);
         }
@@ -562,7 +565,7 @@ public class OnDiskDeletionAwareTrieTest
             {
                 write(intersected, out);
                 OnDiskDeletionAwareTrie<LivePoint, DeletionMarker> read =
-                    OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, -1);
+                    OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, kind.childOrder(), -1);
                 for (Direction direction : Direction.values())
                     assertEquals(message, mergedEntries(intersected, direction), mergedEntries(read, direction));
                 if (deletionBranches(intersected) > deletionBranches(read))
@@ -725,7 +728,7 @@ public class OnDiskDeletionAwareTrieTest
         }
 
         File plainFile = new File(java.io.File.createTempFile("plainlive", ".trie"));
-        OnDiskTrieWriter.write(plain, false, LIVE, plainFile, kind.nodeWriterType);
+        OnDiskTrieWriter.write(plain, false, LIVE, plainFile, kind.nodeWriterType, kind.walkDirection);
 
         assertArrayEquals("Live-only data must serialize identically with and without deletion awareness",
                           Files.readAllBytes(plainFile.toPath()),
@@ -817,7 +820,7 @@ public class OnDiskDeletionAwareTrieTest
         {
             write(source, out);
             OnDiskDeletionAwareTrie<LivePoint, DeletionMarker> read =
-                OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, -1);
+                OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, kind.childOrder(), -1);
             for (int transition = 0; transition <= 0xFF; ++transition)
                 for (int length = 3; length <= KEY_LENGTH + 1; ++length)
                     assertApplicableDeletionEqual(source, read, wideKey(transition, length));
@@ -859,7 +862,7 @@ public class OnDiskDeletionAwareTrieTest
 
                     // The root node ends where the buffer does, as it did before the shift.
                     OnDiskDeletionAwareTrie<LivePoint, DeletionMarker> read =
-                        OnDiskDeletionAwareTrie.open(shifted, LIVE, MARKER, VERSION, -1);
+                        OnDiskDeletionAwareTrie.open(shifted, LIVE, MARKER, VERSION, kind.childOrder(), -1);
                     assertTriesEqual(source, read);
                     assertDeletionBranchesEqual(source, read);
                 }
@@ -900,7 +903,7 @@ public class OnDiskDeletionAwareTrieTest
                 ByteBuffer corrupt = buffer.duplicate();
                 corrupt.put(pointerPos, (byte) delta);
                 OnDiskDeletionAwareTrie<LivePoint, DeletionMarker> read =
-                    OnDiskDeletionAwareTrie.open(corrupt, LIVE, MARKER, VERSION, -1);
+                    OnDiskDeletionAwareTrie.open(corrupt, LIVE, MARKER, VERSION, kind.childOrder(), -1);
                 // With verification on, taking the cursor already reads the branch pointer.
                 UncheckedIOException e = assertThrows(UncheckedIOException.class,
                                                       () -> read.cursor(Direction.FORWARD).deletionBranchCursor(Direction.FORWARD));
@@ -928,7 +931,7 @@ public class OnDiskDeletionAwareTrieTest
             assertEquals("slot is empty", 0, buffer.get(codePos - 1));
 
             OnDiskDeletionAwareTrie<LivePoint, DeletionMarker> read =
-                OnDiskDeletionAwareTrie.open(buffer, LIVE, MARKER, VERSION, -1);
+                OnDiskDeletionAwareTrie.open(buffer, LIVE, MARKER, VERSION, kind.childOrder(), -1);
             assertTriesEqual(source, read);
             assertDeletionBranchesEqual(source, read);
         }
@@ -949,7 +952,7 @@ public class OnDiskDeletionAwareTrieTest
         {
             write(source, out);
             OnDiskDeletionAwareTrie<LivePoint, DeletionMarker> read =
-                OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, -1);
+                OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, kind.childOrder(), -1);
             assertDeletionBranchTailsEqual(source, read);
         }
     }
@@ -973,7 +976,7 @@ public class OnDiskDeletionAwareTrieTest
         assertTrue("The trie must not fit in one buffer, was " + file.length() + " bytes",
                    file.length() > DEFAULT_BUFFER_SIZE);
 
-        try (FileTries.DeletionAware<LivePoint, DeletionMarker> read = FileTries.openDeletionAware(file, LIVE, MARKER))
+        try (FileTries.DeletionAware<LivePoint, DeletionMarker> read = FileTries.openDeletionAware(file, LIVE, MARKER, kind.childOrder()))
         {
             assertTriesEqual(source, read);
             assertDeletionBranchesEqual(source, read);
@@ -1003,7 +1006,7 @@ public class OnDiskDeletionAwareTrieTest
 
         ChannelProxy channel = new ChannelProxy(file);
         TrieUtil.CountingRebuffererFactory factory = new TrieUtil.CountingRebuffererFactory(FileTries.openChunkReader(channel));
-        try (FileTries.DeletionAware<LivePoint, DeletionMarker> read = new FileTries.DeletionAware<>(factory, channel, LIVE, MARKER))
+        try (FileTries.DeletionAware<LivePoint, DeletionMarker> read = new FileTries.DeletionAware<>(factory, channel, LIVE, MARKER, kind.childOrder()))
         {
             for (DataPoint point : points)
             {
@@ -1041,7 +1044,7 @@ public class OnDiskDeletionAwareTrieTest
 
         ChannelProxy channel = new ChannelProxy(file);
         TrieUtil.CountingRebuffererFactory factory = new TrieUtil.CountingRebuffererFactory(FileTries.openChunkReader(channel));
-        try (FileTries.DeletionAware<LivePoint, DeletionMarker> read = new FileTries.DeletionAware<>(factory, channel, LIVE, MARKER))
+        try (FileTries.DeletionAware<LivePoint, DeletionMarker> read = new FileTries.DeletionAware<>(factory, channel, LIVE, MARKER, kind.childOrder()))
         {
             InMemoryDeletionAwareTrie<LivePoint, DeletionMarker> rootDeletion = DataPoint.fromList(points, false, true);
             Map<String, Runnable> reads = new LinkedHashMap<>();
@@ -1110,7 +1113,7 @@ public class OnDiskDeletionAwareTrieTest
         {
             write(DataPoint.fromList(points), out);
             OnDiskDeletionAwareTrie<LivePoint, DeletionMarker> read =
-                OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, -1);
+                OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, kind.childOrder(), -1);
 
             InMemoryDeletionAwareTrie<LivePoint, DeletionMarker> target = InMemoryDeletionAwareTrie.shortLived(VERSION);
             InMemoryDeletionAwareTrie<LivePoint, DeletionMarker>.Mutator<LivePoint, DeletionMarker> mutator =
@@ -1164,10 +1167,10 @@ public class OnDiskDeletionAwareTrieTest
         assertTrue("Only " + rejected + " corrupt tries rejected", rejected > 50);
     }
 
-    private static void walkRandomly(Random rand, byte[] bytes, int maxSteps)
+    private void walkRandomly(Random rand, byte[] bytes, int maxSteps)
     {
         OnDiskDeletionAwareTrie<LivePoint, DeletionMarker> trie =
-            OnDiskDeletionAwareTrie.open(ByteBuffer.wrap(bytes), LIVE_UNTRUSTED, MARKER_UNTRUSTED, VERSION, -1);
+            OnDiskDeletionAwareTrie.open(ByteBuffer.wrap(bytes), LIVE_UNTRUSTED, MARKER_UNTRUSTED, VERSION, kind.childOrder(), -1);
         Direction direction = rand.nextBoolean() ? Direction.FORWARD : Direction.REVERSE;
         int[] steps = new int[1];
         // Not verified: corrupt bytes can list transitions out of order, which the reader does not check.

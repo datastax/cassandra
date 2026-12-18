@@ -202,6 +202,35 @@ public class TriePartitionUpdateSerializerTest extends CQLTester
         assertEquals(update, read);
     }
 
+    /// The trie can be written from a forward walk, which gives it nodes that list their children in the other order.
+    /// The update's flags say so, and the update must read back the same.
+    @Test
+    public void testRoundTripWithTrieWalkedForward() throws Throwable
+    {
+        createRichTable();
+        TriePartitionUpdate update = richUpdate();
+        byte[] reverse = serialize(update);
+        byte[] forward;
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            TriePartitionUpdateSerializer.serialize(update, out, VERSION, Direction.FORWARD);
+            forward = out.toByteArray();
+        }
+
+        // The flags follow the key, key0 after its length.
+        int flags = 5;
+        assertEquals(0, reverse[flags] & 0x80);
+        assertEquals(0x80, forward[flags] & 0x80);
+        assertFalse("The fixture must have nodes with several children", Arrays.equals(Arrays.copyOfRange(reverse, flags + 1, reverse.length),
+                                                                                       Arrays.copyOfRange(forward, flags + 1, forward.length)));
+
+        TriePartitionUpdate read = deserialize(forward);
+        assertEquals(update.deletionInfo(), read.deletionInfo());
+        assertEquals(update.staticRow(), read.staticRow());
+        assertEquals(update, read);
+        assertEquals(update, deserialize(reverse));
+    }
+
     @Test
     public void testRoundTripOfEmptyUpdate() throws Throwable
     {
@@ -1636,7 +1665,8 @@ public class TriePartitionUpdateSerializerTest extends CQLTester
         }
 
         TriePartitionUpdate empty = TriePartitionUpdate.asTrieUpdate(PartitionUpdate.emptyUpdate(currentTableMetadata(), update.partitionKey()));
-        for (int flag = 0x02; flag <= 0x80; flag <<= 1)
+        // 0x80 is not one of them: it gives the order of the children in the trie's nodes.
+        for (int flag = 0x02; flag <= 0x40; flag <<= 1)
         {
             assertUpdateFlagIgnored(update, flag, false);
             assertUpdateFlagIgnored(empty, flag, true);

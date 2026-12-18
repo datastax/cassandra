@@ -57,7 +57,8 @@ delta that is subtracted from the position at the start of the current node's da
 pointer of a deletion-aware trie (see the generic content nodes below). We use a variable number of bytes per pointer
 (encoded in the node code, or for a deletion branch pointer in the slot's length) to store this delta. The first child
 of a node is normally written last, thus it immediately precedes the parent's data -- in other words its delta is
-always 0 and does not need to be stored.
+always 0 and does not need to be stored. (A trie can also be written with the last child of every node in this place;
+the node descriptions below are for the normal order, and "Child order" gives what changes for the other.)
 
 When the nodes are packed into pages, a parent can end up being placed away from its first child. In this case the
 parent is immediately preceded by a relay node, which takes the first child's place and supplies its position.
@@ -259,6 +260,31 @@ with "e", and the third child (at position 4) -- with "i".
 Each of these children contain a chain (respectively with 4, 1 and 1 transitions) and a leaf node (at positions 10, 6
 and 2) with their respective payload.
 
+### Child order
+
+In the description above the first child of a node is the one closest to it: it is the child with the implicit
+pointer in chain, sparse and bitmap nodes, and the transitions of a sparse node and the pointers of sparse, bitmap and
+dense nodes list the children from the first to the last, going away from the node code. This is what a trie gets when
+it is written from a reverse walk, where the first child of a node is the last one to be completed, and what the
+page-aware construction always produces.
+
+A trie can also have the last child of every node closest to it. This is the result of writing each node as soon as
+it is completed when the trie is walked forward, e.g. because its source cannot be walked in reverse. Such a trie is
+the mirror image of the above as far as the children are concerned: the last child has the implicit pointer, and the
+lists go from the last child to the first. The transitions of a sparse node are thus in ascending order in the file,
+the pointers of a bitmap node belong to the transitions of the bitmap from the highest downwards, and a dense node is
+`<pointer 0><pointer 1>...<pointer 254><pointer 255> 11101bbb`, with the pointer for the FF transition next to the
+node code. Only the nodes that do not list several children are the same in both orders.
+
+The order applies to the whole trie, including its deletion branches, and is not recorded in it. Like the kind of
+content that the trie holds, it must be given to the readers (`OnDiskCursor.ChildOrder`) by whatever stores the trie;
+the serialized form of a partition update, for example, has a flag for it.
+
+Written from a forward walk, the example above is
+`01 01·72 6F 74 63 43·02 01·65 40·03 01·65 40·08 04 61 65 69 84·72 74 41`.
+The sparse node is again at position 21, and its children are in the opposite order in the file: "i" (at position 15)
+immediately precedes it, "e" is at position 11 (15 - 4) and "a" at position 7 (15 - 8).
+
 ## Features
 
 ### Node types
@@ -328,7 +354,7 @@ On-disk trie construction is done by `OnDiskBaseTrieWriter` and its subclasses, 
 tries and `OnDiskDeletionAwareTrieWriter` for deletion-aware ones. The procedure is the classic incremental trie
 construction mechanism, with a couple of quirks.
 
-The trie is walked depth-first in reverse order, maintaining the path we took, as well as a write-time representations
+The trie is walked depth-first, usually in reverse, maintaining the path we took, as well as write-time representations
 of the information we have collected for nodes on the current path. Once we enter a node, we walk its deletion branch 
 (if this is a deletion-aware trie and there is one) and save it in this representation together with the node's
 content. We then walk its children recursively. This gives us a reference for each child. If the recursion stops on 
@@ -374,6 +400,10 @@ node.
 Because chain and prefix nodes have their child/augmented node immediately before them in the file, the
 writing method above gives us a valid layout. The file position after we have completed this writing is returned 
 back to the parent as the child pointer.
+
+The child that immediately precedes a node is the one that was completed last. This is the first child of the node if
+the trie is walked in reverse. If it is walked forward, it is the last child, and the result is a trie with the other
+order of children (see "Child order" above).
 
 Note that it is possible to see nodes with no children and no content (e.g. as the result of intersection that matched
 only up to some prefix of existing data). Such a node is not created, or not written: nothing is written for that
@@ -431,8 +461,10 @@ This is the same method as the one used for the trie indexes of the BTI sstable 
 to the features of this format.
 
 To do this, the page-aware node writer does not write nodes when they are completed, but keeps them in memory, 
-attached to their parents, for as long as the branch that they form is no bigger than a page. When a node is 
-completed whose branch is larger than a page, the node writer _lays out_ its children:
+attached to their parents, for as long as the branch that they form is no bigger than a page. (As it has the children
+of a node in memory when the node is completed, it always lists them starting with the first, whichever direction the
+trie is walked in.) When a node is completed whose branch is larger than a page, the node writer _lays out_ its
+children:
 - It takes the child with the largest branch that still fits in the remainder of the current page, and writes that 
   branch as the immediate construction would: all buffered descendants first, in order, then the child itself.
 - If none of the children fits, it pads the file to the next page boundary and continues with the largest child.

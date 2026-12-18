@@ -129,7 +129,23 @@ public abstract class OnDiskDeletionAwareTrieWriter<T, D extends RangeState<D>> 
                                                           DataOutputPlus out,
                                                           OnDiskNodeWriter.Type nodeWriterType) throws IOException
     {
-        return new FromCursor<>(nodeWriterType.create(out, contentSerializer), deletionSerializer).writeFrom(trie);
+        return write(trie, contentSerializer, deletionSerializer, out, nodeWriterType, Direction.REVERSE);
+    }
+
+    /// Serialize a deletion-aware trie from a walk in the given direction, with the layout the given type of node
+    /// writer produces. The readers of the result must be given the order of children that
+    /// [OnDiskNodeWriter.Type#childOrder] gives for the direction.
+    ///
+    /// @return the position of the root, which is the position of `out` when this returns, or 0 if the trie is empty,
+    ///         as [OnDiskTrieWriter#write] returns it.
+    public static <T, D extends RangeState<D>> long write(DeletionAwareTrie<T, D> trie,
+                                                          OnDiskTrieWriter.DataSerializer<T> contentSerializer,
+                                                          OnDiskTrieWriter.DataSerializer<D> deletionSerializer,
+                                                          DataOutputPlus out,
+                                                          OnDiskNodeWriter.Type nodeWriterType,
+                                                          Direction walkDirection) throws IOException
+    {
+        return new FromCursor<>(nodeWriterType.create(out, contentSerializer), deletionSerializer).writeFrom(trie, walkDirection);
     }
 
     /// Serialize a deletion-aware trie from its basic cursor with the layout the given type of node writer produces.
@@ -137,7 +153,7 @@ public abstract class OnDiskDeletionAwareTrieWriter<T, D extends RangeState<D>> 
     /// given as a [BasicDeletionAwareTrie]. See the class documentation for what it costs with
     /// [OnDiskNodeWriter.Type#IMMEDIATE].
     ///
-    /// Like all tries, the source is written from a walk in [Direction#REVERSE], which it must be able to give.
+    /// The source is written from a walk in [Direction#REVERSE], which it must be able to give.
     ///
     /// @return the position of the root, which is the position of `out` when this returns, or 0 if the trie is empty,
     ///         as [OnDiskTrieWriter#write] returns it.
@@ -147,7 +163,19 @@ public abstract class OnDiskDeletionAwareTrieWriter<T, D extends RangeState<D>> 
                                                           DataOutputPlus out,
                                                           OnDiskNodeWriter.Type nodeWriterType) throws IOException
     {
-        return new FromBasicCursor<>(nodeWriterType.create(out, contentSerializer), deletionSerializer).writeFrom(trie);
+        return write(trie, contentSerializer, deletionSerializer, out, nodeWriterType, Direction.REVERSE);
+    }
+
+    /// As above, from a walk in the given direction. The readers of the result must be given the order of children
+    /// that [OnDiskNodeWriter.Type#childOrder] gives for the direction.
+    public static <T, D extends RangeState<D>> long write(BasicDeletionAwareTrie<T, D> trie,
+                                                          OnDiskTrieWriter.DataSerializer<T> contentSerializer,
+                                                          OnDiskTrieWriter.DataSerializer<D> deletionSerializer,
+                                                          DataOutputPlus out,
+                                                          OnDiskNodeWriter.Type nodeWriterType,
+                                                          Direction walkDirection) throws IOException
+    {
+        return new FromBasicCursor<>(nodeWriterType.create(out, contentSerializer), deletionSerializer).writeFrom(trie, walkDirection);
     }
 
     /// Returns the writer of the deletion branches, creating it if this is the first.
@@ -192,14 +220,13 @@ public abstract class OnDiskDeletionAwareTrieWriter<T, D extends RangeState<D>> 
         /// only completes nodes on ascent — which is why the writers are driven by [OnDiskBaseTrieWriter#step]. The
         /// same applies to a deletion branch, which is walked by the branch writer's [OnDiskTrieWriter#writeFrom].
         ///
-        /// Writes in [Direction#REVERSE] like [OnDiskTrieWriter#write], so the root ends up last and the trie
-        /// is read from the end of the stream.
+        /// The root ends up last, and the trie is read from the end of the stream.
         ///
         /// @return the position of the root, which is where the output is left, or 0 if the trie is empty.
-        long writeFrom(DeletionAwareTrie<T, D> trie) throws IOException
+        long writeFrom(DeletionAwareTrie<T, D> trie, Direction walkDirection) throws IOException
         {
-            start();
-            try (DeletionAwareCursor<T, D> c = trie.cursor(Direction.REVERSE))
+            start(walkDirection);
+            try (DeletionAwareCursor<T, D> c = trie.cursor(walkDirection))
             {
                 long position = c.getPositionAndAssertFresh();
                 do
@@ -277,15 +304,14 @@ public abstract class OnDiskDeletionAwareTrieWriter<T, D extends RangeState<D>> 
 
         /// Serialize the given trie. A writer can write several tries this way, one after the other.
         ///
-        /// Writes in [Direction#REVERSE] like [OnDiskTrieWriter#write], so the root ends up last and the trie
-        /// is read from the end of the stream.
+        /// The root ends up last, and the trie is read from the end of the stream.
         ///
         /// @return the position of the root, which is where the output is left, or 0 if the trie is empty.
-        long writeFrom(BasicDeletionAwareTrie<T, D> trie) throws IOException
+        long writeFrom(BasicDeletionAwareTrie<T, D> trie, Direction walkDirection) throws IOException
         {
-            start();
+            start(walkDirection);
             branchDepth = -1;
-            try (BasicDeletionAwareCursor<T, D> c = trie.basicCursor(Direction.REVERSE))
+            try (BasicDeletionAwareCursor<T, D> c = trie.basicCursor(walkDirection))
             {
                 long position = c.getPositionAndAssertFresh();
                 do
@@ -314,7 +340,7 @@ public abstract class OnDiskDeletionAwareTrieWriter<T, D extends RangeState<D>> 
         /// The walk is at the root of a deletion branch: prepare both writers for it.
         private void enterBranch(long position)
         {
-            branchWriter().start();
+            branchWriter().start(Cursor.direction(position));
             startInterleavedBranch();
             branchRootPosition = position;
             branchDepth = Cursor.depth(position);

@@ -21,6 +21,8 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.TreeSet;
 
+import org.apache.commons.lang3.ArrayUtils;
+
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.utils.Hex;
@@ -39,6 +41,10 @@ import org.apache.cassandra.utils.Hex;
 /// A node written after its children have been laid out no longer has its first child immediately before it, where
 /// the chain, sparse and bitmap node types expect to find it. Such a node is preceded by a relay node (see
 /// [OnDiskWriteNodeType.WithRelay]) that gives the position of the first child.
+///
+/// As the children of a node are in memory when the node is completed, they are always listed and, when written with
+/// their node, placed with the first child closest to it ([OnDiskCursor.ChildOrder#FIRST_CLOSEST]), whichever
+/// direction the trie is walked in.
 ///
 /// ### Nested tries
 ///
@@ -98,6 +104,10 @@ public final class OnDiskNodeWriterPageAware<T> extends OnDiskNodeWriter<T>
     /// nested writer, this is also where the root of a finished trie waits for [#attachBranch].
     private Buffered lastCompleted;
 
+    /// True if the trie is walked forward, i.e. if the children of a node are attached in ascending order of their
+    /// transitions.
+    private boolean forwardWalk = false;
+
     // Scratch space for passing the children of a node to the encoders.
     private long[] scratchPositions = new long[4];
     private byte[] scratchTransitions = new byte[4];
@@ -153,12 +163,15 @@ public final class OnDiskNodeWriterPageAware<T> extends OnDiskNodeWriter<T>
             children[childCount++] = child;
         }
 
-        /// Returns the children collected so far, or null if there are none, and leaves the node without children.
-        Buffered[] takeChildren()
+        /// Returns the children collected so far in descending order of their transitions, or null if there are none,
+        /// and leaves the node without children. `ascending` tells which order they were collected in.
+        Buffered[] takeChildren(boolean ascending)
         {
             if (childCount == 0)
                 return null;
             Buffered[] taken = Arrays.copyOf(children, childCount);
+            if (ascending)
+                ArrayUtils.reverse(taken);
             // clear the used part of the array to avoid retaining the completed branches
             Arrays.fill(children, 0, childCount, null);
             childCount = 0;
@@ -270,7 +283,7 @@ public final class OnDiskNodeWriterPageAware<T> extends OnDiskNodeWriter<T>
     {
         PathNode<T> source = (PathNode<T>) pathNode;
         Buffered node = new Buffered();
-        node.children = source.takeChildren();
+        node.children = source.takeChildren(forwardWalk);
         node.alternateBranch = source.alternateBranch;
         node.descentContent = serialize(source.descentContent);
         node.ascentContent = serialize(source.ascentContent);
@@ -405,9 +418,16 @@ public final class OnDiskNodeWriterPageAware<T> extends OnDiskNodeWriter<T>
     }
 
     @Override
-    void reset()
+    void reset(Direction walkDirection)
     {
         lastCompleted = null;
+        forwardWalk = walkDirection.isForward();
+    }
+
+    @Override
+    OnDiskCursor.ChildOrder childOrder()
+    {
+        return OnDiskCursor.ChildOrder.FIRST_CLOSEST;
     }
 
     // Sizing

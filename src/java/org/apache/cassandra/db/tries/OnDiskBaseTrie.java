@@ -29,15 +29,18 @@ implements BaseTrie<T, C, Q>
     final RebuffererFactory rebuffererFactory;
     final OnDiskCursor.DataDeserializer<T> deserializer;
     final ByteComparable.Version byteComparableVersion;
+    /// The order in which the trie was written to list the children of its nodes.
+    final OnDiskCursor.ChildOrder childOrder;
     final long root;
 
     /// A negative `root` stands for the end of the data, which is where the writer puts the root of a trie that takes
     /// up the whole buffer or file.
-    OnDiskBaseTrie(RebuffererFactory rebuffererFactory, OnDiskCursor.DataDeserializer<T> deserializer, ByteComparable.Version byteComparableVersion, long root)
+    OnDiskBaseTrie(RebuffererFactory rebuffererFactory, OnDiskCursor.DataDeserializer<T> deserializer, ByteComparable.Version byteComparableVersion, OnDiskCursor.ChildOrder childOrder, long root)
     {
         this.rebuffererFactory = rebuffererFactory;
         this.deserializer = deserializer;
         this.byteComparableVersion = byteComparableVersion;
+        this.childOrder = childOrder;
         this.root = root >= 0 ? root : rebuffererFactory.fileLength();
     }
 

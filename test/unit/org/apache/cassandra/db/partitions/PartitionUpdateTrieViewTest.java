@@ -50,8 +50,12 @@ import org.apache.cassandra.db.rows.UnfilteredRowIteratorSerializer;
 import org.apache.cassandra.db.tries.BasicCursorWalks;
 import org.apache.cassandra.db.tries.BasicCursorWalks.Step;
 import org.apache.cassandra.db.tries.Direction;
+import org.apache.cassandra.db.tries.OnDiskDeletionAwareTrie;
+import org.apache.cassandra.db.tries.OnDiskDeletionAwareTrieWriter;
+import org.apache.cassandra.db.tries.TrieUtil;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
+import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
@@ -119,6 +123,7 @@ public class PartitionUpdateTrieViewTest
             RandomPartitionUpdates generator = new RandomPartitionUpdates(metadata, factory, rand, distinctDeletions);
             PartitionUpdate update = generator.update();
             compare(update, Direction.FORWARD, true);
+            compareWritten(update);
         }
     }
 
@@ -253,6 +258,51 @@ public class PartitionUpdateTrieViewTest
 
         // Taking multiple steps must give the same positions.
         assertEquals(message, actual, filterOutUnproductive(BasicCursorWalks.walkMultiple(PartitionUpdateTrieView.of(update).basicCursor(direction))));
+    }
+
+    /// The view written in the on-disk trie format must read back with the content of the conversion. The view can
+    /// only be walked forward, so this is done by the writers that take a forward walk.
+    private void compareWritten(PartitionUpdate update)
+    {
+        for (TrieUtil.OnDiskWriterKind kind : TrieUtil.MAIN_ON_DISK_WRITER_KINDS)
+            if (kind.walkDirection.isForward())
+                compareWritten(update, kind);
+    }
+
+    private void compareWritten(PartitionUpdate update, TrieUtil.OnDiskWriterKind kind)
+    {
+        // Content is written as its index in this list.
+        List<Object> written = new ArrayList<>();
+        try (DataOutputBuffer out = kind.newOutput())
+        {
+            long root = OnDiskDeletionAwareTrieWriter.<Object, TrieTombstoneMarker>write(PartitionUpdateTrieView.of(update),
+                                                                                         (o, content) -> writeIndexed(o, content, written),
+                                                                                         (o, marker) -> writeIndexed(o, marker, written),
+                                                                                         out,
+                                                                                         kind.nodeWriterType,
+                                                                                         kind.walkDirection);
+            OnDiskDeletionAwareTrie<Object, TrieTombstoneMarker> read =
+                OnDiskDeletionAwareTrie.open(out.asNewBuffer(),
+                                             (in, length) -> written.get(in.readInt()),
+                                             (in, length) -> (TrieTombstoneMarker) written.get(in.readInt()),
+                                             TrieBackedPartition.BYTE_COMPARABLE_VERSION,
+                                             kind.childOrder(),
+                                             root);
+            // The markers that the view has and the conversion does not (see compare) are written with the rest.
+            assertEquals(kind + ": " + update,
+                         BasicCursorWalks.walk(TriePartitionUpdate.asMergableTrie(update).basicCursor(Direction.FORWARD)),
+                         filterOutUnproductive(BasicCursorWalks.walk(read.basicCursor(Direction.FORWARD))));
+        }
+        catch (IOException e)
+        {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static void writeIndexed(DataOutputPlus out, Object content, List<Object> written) throws IOException
+    {
+        out.writeInt(written.size());
+        written.add(content);
     }
 
     List<Step> filterOutUnproductive(List<Step> data)

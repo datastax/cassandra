@@ -25,9 +25,13 @@ import org.apache.cassandra.io.util.DataOutputPlus;
 /// Writes every node as soon as the walk leaves it: the node itself, then the chain of transitions that leads to it.
 ///
 /// Nothing is kept but the positions of the children of the nodes on the trie writer's path, and nothing is allocated per
-/// node. Because a node is always written directly after the last of its children, the first child of a node
+/// node. Because a node is always written directly after the last of its children to be completed, that child
 /// immediately precedes it and the furthest is the one completed first, so this needs neither a relay nor a search
 /// for the furthest child. The pages of the output are ignored.
+///
+/// The child that is completed last is the first child of the node if the trie is walked in reverse, and the last one
+/// if it is walked forward. The latter gives a trie whose nodes list their children starting with the last
+/// ([OnDiskCursor.ChildOrder#LAST_CLOSEST]), which its readers must be told.
 ///
 /// A nested trie is written like any other, at the time it is walked: its root is known when its walk completes, and
 /// attaching it to a node only records that position. Because a node must be written directly after the last of its
@@ -53,6 +57,8 @@ public final class OnDiskNodeWriterImmediate<T> extends OnDiskNodeWriter<T>
     private DataOutputBuffer held;
     /// The depth of the node whose descendants are being held, -1 if none.
     private int heldBelowDepth = -1;
+
+    private OnDiskCursor.ChildOrder childOrder = OnDiskCursor.ChildOrder.FIRST_CLOSEST;
 
     public OnDiskNodeWriterImmediate(DataOutputPlus out, OnDiskTrieWriter.DataSerializer<T> serializer)
     {
@@ -169,7 +175,8 @@ public final class OnDiskNodeWriterImmediate<T> extends OnDiskNodeWriter<T>
         int count = node.childCount;
         long basePos = target.position();
         // Children are recorded in the order they were written, so the first is the furthest away and the last is
-        // immediately before this node (delta 0, which the sparse, bitmap and chain types leave implicit).
+        // immediately before this node (delta 0, which the sparse, bitmap and chain types leave implicit). Which of
+        // the two has the smallest transition depends on the direction of the walk, see childOrder.
         if (node.childPositions[count - 1] != basePos)
             throw new IllegalStateException("Last written child at " + node.childPositions[count - 1] +
                                             " does not immediately precede its parent at " + basePos);
@@ -235,9 +242,21 @@ public final class OnDiskNodeWriterImmediate<T> extends OnDiskNodeWriter<T>
     }
 
     @Override
-    void reset()
+    void reset(Direction walkDirection)
     {
         lastRoot = 0;
         assert heldBelowDepth < 0 : "Previous trie did not finish";
+        childOrder = childOrderFor(walkDirection);
+    }
+
+    @Override
+    OnDiskCursor.ChildOrder childOrder()
+    {
+        return childOrder;
+    }
+
+    static OnDiskCursor.ChildOrder childOrderFor(Direction walkDirection)
+    {
+        return walkDirection.isForward() ? OnDiskCursor.ChildOrder.LAST_CLOSEST : OnDiskCursor.ChildOrder.FIRST_CLOSEST;
     }
 }

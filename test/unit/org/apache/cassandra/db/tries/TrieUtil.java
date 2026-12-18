@@ -1041,20 +1041,29 @@ public class TrieUtil
         }
     }
 
-    /// A way of serializing tries that the on-disk trie tests are run with: a node writer and the kind of output it
-    /// is to write to.
+    /// A way of serializing tries that the on-disk trie tests are run with: a node writer, the kind of output it
+    /// is to write to and the direction that the trie is walked in to write it.
     public static class OnDiskWriterKind
     {
         public final String name;
         public final OnDiskNodeWriter.Type nodeWriterType;
         /// The size of the pages of the output; 0 if it has no pages.
         public final int pageSize;
+        public final Direction walkDirection;
 
-        OnDiskWriterKind(String name, OnDiskNodeWriter.Type nodeWriterType, int pageSize)
+        OnDiskWriterKind(String name, OnDiskNodeWriter.Type nodeWriterType, int pageSize, Direction walkDirection)
         {
             this.name = name;
             this.nodeWriterType = nodeWriterType;
             this.pageSize = pageSize;
+            this.walkDirection = walkDirection;
+        }
+
+        /// The order in which the nodes of the tries written this way list their children, which they must be opened
+        /// with.
+        public OnDiskCursor.ChildOrder childOrder()
+        {
+            return nodeWriterType.childOrder(walkDirection);
         }
 
         public DataOutputBuffer newOutput()
@@ -1074,20 +1083,31 @@ public class TrieUtil
         }
     }
 
-    public static final OnDiskWriterKind IMMEDIATE = new OnDiskWriterKind("IMMEDIATE", OnDiskNodeWriter.Type.IMMEDIATE, 0);
+    public static final OnDiskWriterKind IMMEDIATE = new OnDiskWriterKind("IMMEDIATE", OnDiskNodeWriter.Type.IMMEDIATE, 0, Direction.REVERSE);
+
+    /// The immediate writer fed from a forward walk, which gives nodes whose last child is the closest to them.
+    public static final OnDiskWriterKind IMMEDIATE_FORWARD = new OnDiskWriterKind("IMMEDIATE_FORWARD", OnDiskNodeWriter.Type.IMMEDIATE, 0, Direction.FORWARD);
 
     public static OnDiskWriterKind pageAware(int pageSize)
     {
-        return new OnDiskWriterKind("PAGE_AWARE_" + pageSize, OnDiskNodeWriter.Type.PAGE_AWARE, pageSize);
+        return new OnDiskWriterKind("PAGE_AWARE_" + pageSize, OnDiskNodeWriter.Type.PAGE_AWARE, pageSize, Direction.REVERSE);
+    }
+
+    /// The page-aware writer fed from a forward walk, which must give the same nodes as from a reverse one.
+    public static OnDiskWriterKind pageAwareForward(int pageSize)
+    {
+        return new OnDiskWriterKind("PAGE_AWARE_" + pageSize + "_FORWARD", OnDiskNodeWriter.Type.PAGE_AWARE, pageSize, Direction.FORWARD);
     }
 
     /// The writer kinds to run on-disk trie tests with. The small page sizes make even small tries span many pages;
     /// the smallest is below the size of many single nodes.
     public static final List<OnDiskWriterKind> ON_DISK_WRITER_KINDS = List.of(IMMEDIATE,
+                                                                              IMMEDIATE_FORWARD,
                                                                               pageAware(4096),
                                                                               pageAware(256),
                                                                               pageAware(64),
-                                                                              pageAware(32));
+                                                                              pageAware(32),
+                                                                              pageAwareForward(64));
 
     /// Serializes the trie in memory with the given kind of writer and returns a trie that reads it back.
     public static <T> OnDiskTrie<T> onDiskRoundtrip(Trie<T> trie, boolean isOrdered, OnDiskTrieWriter.DataSerializer<T> serializer, OnDiskCursor.DataDeserializer<T> deserializer, OnDiskWriterKind kind)
@@ -1095,8 +1115,8 @@ public class TrieUtil
         try
         {
             DataOutputBuffer out = kind.newOutput();
-            long root = OnDiskTrieWriter.write(trie, isOrdered, serializer, out, kind.nodeWriterType);
-            return OnDiskTrie.open(out.asNewBuffer(), deserializer, VERSION, isOrdered, root);
+            long root = OnDiskTrieWriter.write(trie, isOrdered, serializer, out, kind.nodeWriterType, kind.walkDirection);
+            return OnDiskTrie.open(out.asNewBuffer(), deserializer, VERSION, isOrdered, kind.childOrder(), root);
         }
         catch (IOException e)
         {
@@ -1110,8 +1130,8 @@ public class TrieUtil
         try
         {
             DataOutputBuffer out = kind.newOutput();
-            long root = OnDiskTrieWriter.write(trie, serializer, out, kind.nodeWriterType);
-            return OnDiskRangeTrie.open(out.asNewBuffer(), deserializer, VERSION, root);
+            long root = OnDiskTrieWriter.write(trie, serializer, out, kind.nodeWriterType, kind.walkDirection);
+            return OnDiskRangeTrie.open(out.asNewBuffer(), deserializer, VERSION, kind.childOrder(), root);
         }
         catch (IOException e)
         {
@@ -1121,7 +1141,7 @@ public class TrieUtil
 
     /// A smaller set of writer kinds for the heavier tests: the immediate writer, and the page-aware one with the
     /// pages of a file and with ones small enough for every test trie to span several.
-    public static final List<OnDiskWriterKind> MAIN_ON_DISK_WRITER_KINDS = List.of(IMMEDIATE, pageAware(4096), pageAware(64));
+    public static final List<OnDiskWriterKind> MAIN_ON_DISK_WRITER_KINDS = List.of(IMMEDIATE, IMMEDIATE_FORWARD, pageAware(4096), pageAware(64), pageAwareForward(64));
 
     /// The writer kinds as the parameters of a parameterized test.
     public static List<Object[]> asParameters(List<OnDiskWriterKind> kinds)
@@ -1144,8 +1164,8 @@ public class TrieUtil
         try
         {
             DataOutputBuffer out = kind.newOutput();
-            OnDiskTrieWriter.write(trie, isOrdered, serializer, out, kind.nodeWriterType);
-            return FileTries.open(toFile(out), deserializer, isOrdered);
+            OnDiskTrieWriter.write(trie, isOrdered, serializer, out, kind.nodeWriterType, kind.walkDirection);
+            return FileTries.open(toFile(out), deserializer, isOrdered, kind.childOrder());
         }
         catch (IOException e)
         {
@@ -1159,8 +1179,8 @@ public class TrieUtil
         try
         {
             DataOutputBuffer out = kind.newOutput();
-            OnDiskTrieWriter.write(trie, serializer, out, kind.nodeWriterType);
-            return FileTries.openRange(toFile(out), deserializer);
+            OnDiskTrieWriter.write(trie, serializer, out, kind.nodeWriterType, kind.walkDirection);
+            return FileTries.openRange(toFile(out), deserializer, kind.childOrder());
         }
         catch (IOException e)
         {

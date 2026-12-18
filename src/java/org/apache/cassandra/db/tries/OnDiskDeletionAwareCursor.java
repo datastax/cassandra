@@ -33,9 +33,10 @@ class OnDiskDeletionAwareCursor<T, D extends RangeState<D>> extends OnDiskCursor
                               RebuffererFactory rebuffererFactory,
                               ByteComparable.Version byteComparableVersion,
                               Direction direction,
+                              ChildOrder childOrder,
                               long root)
     {
-        super(contentDeserializer, rebuffererFactory, byteComparableVersion, direction, ContentStyle.ALTERNATE_BRANCH, root);
+        super(contentDeserializer, rebuffererFactory, byteComparableVersion, direction, ContentStyle.ALTERNATE_BRANCH, childOrder, root);
         this.deletionDeserializer = deletionDeserializer;
     }
 
@@ -52,7 +53,8 @@ class OnDiskDeletionAwareCursor<T, D extends RangeState<D>> extends OnDiskCursor
         long root = alternateBranch();
         if (root == NO_CHILD)
             return null;
-        return new OnDiskRangeCursor<>(deletionDeserializer, rebuffererFactory, byteComparableVersion, direction, root);
+        // A deletion branch is written by the same walk as the trie it is in, and thus has the same child order.
+        return new OnDiskRangeCursor<>(deletionDeserializer, rebuffererFactory, byteComparableVersion, direction, childOrder, root);
     }
 
     @Override

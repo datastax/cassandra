@@ -103,6 +103,41 @@ public class OnDiskTrieWriterTest
                     write(trie(false, "tractor", 1, "tree", 2, "trie", 3), false));
     }
 
+    /// The same example written from a forward walk, as `OnDiskTrie.md` gives it under "Child order": the children of
+    /// the sparse node are in the opposite order, in the file and in the node, and the last one has the implicit
+    /// pointer. It must read back as the same trie when the reader is given that order.
+    @Test
+    public void testDocumentedExampleWithLastChildClosest() throws Exception
+    {
+        InMemoryTrie<Integer> trie = trie(false, "tractor", 1, "tree", 2, "trie", 3);
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            long root = OnDiskTrieWriter.write(trie, false, BYTE_SERIALIZER, out, OnDiskNodeWriter.Type.IMMEDIATE, Direction.FORWARD);
+            assertBytes("01 01 72 6f 74 63 43  02 01 65 40  03 01 65 40  08 04 61 65 69 84  72 74 41", out.toByteArray());
+            assertEquals(OnDiskCursor.ChildOrder.LAST_CLOSEST, OnDiskNodeWriter.Type.IMMEDIATE.childOrder(Direction.FORWARD));
+
+            OnDiskCursor.DataDeserializer<Integer> deserializer = (in, length) -> (int) in.readByte();
+            TrieUtil.assertTriesEqual(trie, OnDiskTrie.open(out.asNewBuffer(), deserializer, VERSION, false, OnDiskCursor.ChildOrder.LAST_CLOSEST, root));
+        }
+    }
+
+    /// The page-aware writer lists the children of a node starting with the first whichever way the trie is walked.
+    /// For a trie that fits a page it writes them in that order too, and thus the same bytes for both directions.
+    @Test
+    public void testPageAwareWriterGivesFirstChildClosestFromForwardWalk() throws Exception
+    {
+        InMemoryTrie<Integer> trie = trie(false, "tractor", 1, "tree", 2, "trie", 3, "trip", 4, "a", 5, "b", 6);
+        byte[][] written = new byte[2][];
+        for (Direction direction : Direction.values())
+            try (DataOutputBuffer out = new TrieUtil.PagedDataOutputBuffer(4096))
+            {
+                assertEquals(OnDiskCursor.ChildOrder.FIRST_CLOSEST, OnDiskNodeWriter.Type.PAGE_AWARE.childOrder(direction));
+                OnDiskTrieWriter.write(trie, false, BYTE_SERIALIZER, out, OnDiskNodeWriter.Type.PAGE_AWARE, direction);
+                written[direction.ordinal()] = out.toByteArray();
+            }
+        assertBytes(Hex.bytesToHex(written[Direction.REVERSE.ordinal()]), written[Direction.FORWARD.ordinal()]);
+    }
+
     /// The leaf node example from `OnDiskTrie.md`, `00 00 00 01 04`: a 32-bit integer payload with value 1.
     @Test
     public void testDocumentedLeafExample() throws Exception
@@ -200,6 +235,32 @@ public class OnDiskTrieWriterTest
         {
             OnDiskTrieWriter.write(trie, false, SIZED_SERIALIZER, out);
             assertBytes(expected.toString(), out.toByteArray());
+        }
+    }
+
+    /// The same written from a forward walk: the pointers are in the opposite order as well as the leaves. Reading
+    /// back from the code they go from the one for FF, whose leaf the node now immediately follows, to the one for
+    /// 01, and then the `FF` of the absent 00 child. It must read back as the same trie when the reader is given
+    /// that order.
+    @Test
+    public void testDenseNodeLayoutWithLastChildClosest() throws Exception
+    {
+        InMemoryTrie<Integer> trie = InMemoryTrie.shortLived(VERSION);
+        StringBuilder expected = new StringBuilder();
+        for (int i = 1; i < 256; ++i)
+        {
+            trie.putRecursive(ByteComparable.preencoded(VERSION, new byte[]{ (byte) i }), 0, (x, y) -> y);
+            expected.append("00 ");     // the leaves, each an empty leaf code
+        }
+        expected.append("FF ");         // no child for 00
+        for (int i = 254; i >= 0; --i)
+            expected.append(String.format("%02x ", i));     // pointers for 01 up to FF
+        expected.append("E8");
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            long root = OnDiskTrieWriter.write(trie, false, SIZED_SERIALIZER, out, OnDiskNodeWriter.Type.IMMEDIATE, Direction.FORWARD);
+            assertBytes(expected.toString(), out.toByteArray());
+            TrieUtil.assertTriesEqual(trie, OnDiskTrie.open(out.asNewBuffer(), SIZE_DESERIALIZER, VERSION, false, OnDiskCursor.ChildOrder.LAST_CLOSEST, root));
         }
     }
 
