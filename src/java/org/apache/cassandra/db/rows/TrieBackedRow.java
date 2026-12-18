@@ -75,7 +75,8 @@ import static org.apache.cassandra.db.partitions.TrieBackedPartition.noExistingS
 import static org.apache.cassandra.db.partitions.TrieBackedPartition.noIncomingSelfDeletion;
 
 /// Immutable implementation of a [Row] object, where the data structure is represented by a trie.
-/// Stores either [Cell], or [TrieCellData] (if the row comes from a memtable trie).
+/// Stores [CellData]: a [Cell], a [TrieCellData] if the row comes from a memtable trie, or a [BufferCellData] if it
+/// comes from a deserialized partition update.
 ///
 /// Trie-backed rows using a mapping of column ids to numbers that is to be obtained from the table metadata. Currently,
 /// we don't support mixing different column sets in trie rows, thus all rows in use in one object (partition, memtable)
@@ -146,6 +147,46 @@ public class TrieBackedRow extends AbstractRow
         for (ColumnData cd : row)
             builder.addColumn(cd);
         return builder.build();
+    }
+
+    /// Rebuild a row whose data keys its columns by indices other than the ones `metadata` gives them -- the indices of
+    /// the node that serialized it, when the schemas of the two nodes disagree, or of the metadata it was built or read
+    /// with, when a schema change has renumbered the columns since -- as a row keyed by `metadata`.
+    ///
+    /// `columns` are the columns the row may have, and `sourceColumnIds` (see [#columnIds]) gives the index each of
+    /// them is keyed by in `data`. Columns that `metadata` does not have, i.e. ones dropped on this node or since, are
+    /// left out.
+    public static TrieBackedRow withColumnIndexes(TableMetadata metadata,
+                                                  Clustering<?> clustering,
+                                                  DeletionAwareTrie<Object, TrieTombstoneMarker> data,
+                                                  Columns columns,
+                                                  Object2IntHashMap<ColumnIdentifier> sourceColumnIds)
+    {
+        TrieBackedRow source = create(columns, sourceColumnIds, clustering, data);
+        Builder builder = builder(metadata, clustering);
+        builder.addPrimaryKeyLivenessInfo(source.primaryKeyLivenessInfo());
+        builder.addRowDeletion(source.deletion());
+        for (ColumnMetadata column : columns)
+        {
+            if (builder.columnIds.getValue(column.name) == COLUMN_NOT_PRESENT)
+                continue;
+            ColumnData columnData = source.getColumnData(column);
+            if (columnData != null)
+                builder.addColumn(columnData);
+        }
+        return builder.build();
+    }
+
+    /// The map from column name to the index the column is keyed by that [#withColumnIndexes] takes, for the given
+    /// columns and their indices, in the same order.
+    public static Object2IntHashMap<ColumnIdentifier> columnIds(Columns columns, int[] indexes)
+    {
+        assert columns.size() == indexes.length;
+        Object2IntHashMap<ColumnIdentifier> columnIds = new Object2IntHashMap<>(COLUMN_NOT_PRESENT);
+        int i = 0;
+        for (ColumnMetadata column : columns)
+            columnIds.put(column.name, indexes[i++]);
+        return columnIds;
     }
 
     /// Returns false if the given object is a level marker with no meaning of its own. Used to drop unproductive
@@ -224,6 +265,13 @@ public class TrieBackedRow extends AbstractRow
         this.columnIds = columnIds;
         this.clustering = clustering;
         this.data = data;
+    }
+
+    /// The map from column name to the index a row with the given columns keys each of them by in its trie, shared by
+    /// everything that uses the same `Columns` instance, so it must not be modified.
+    public static Object2IntHashMap<ColumnIdentifier> columnIdsMap(Columns columns)
+    {
+        return columnsMapCache.computeIfAbsent(columns, TrieBackedRow::makeColumnIdsMap);
     }
 
     private static Object2IntHashMap<ColumnIdentifier> makeColumnIdsMap(Columns columns)

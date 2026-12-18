@@ -18,7 +18,9 @@
 
 package org.apache.cassandra.db.tries;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -33,6 +35,7 @@ import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Function;
+import java.util.function.ObjLongConsumer;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -45,15 +48,25 @@ import com.google.common.collect.Sets;
 import com.google.common.collect.Streams;
 import org.junit.Assert;
 
+import org.apache.cassandra.io.util.ChannelProxy;
+import org.apache.cassandra.io.util.DataInputPlus;
+import org.apache.cassandra.io.util.DataOutputBuffer;
+import org.apache.cassandra.io.util.DataOutputPlus;
+import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.io.util.Rebufferer;
+import org.apache.cassandra.io.util.RebuffererFactory;
+import org.apache.cassandra.io.util.WrappingRebufferer;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.Hex;
 import org.apache.cassandra.utils.Pair;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 import org.apache.cassandra.utils.bytecomparable.ByteSource;
+import org.apache.cassandra.utils.vint.VIntCoding;
 
 import static org.apache.cassandra.utils.bytecomparable.ByteComparable.EMPTY;
 import static org.apache.cassandra.utils.bytecomparable.ByteComparable.Preencoded;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 public class TrieUtil
@@ -595,6 +608,12 @@ public class TrieUtil
                     else
                         throw new UnsupportedOperationException("tailTrie on test cursor");
                 }
+
+                @Override
+                public void close()
+                {
+                    // nothing to release
+                }
             }
         };
     }
@@ -622,14 +641,45 @@ public class TrieUtil
         }
 
         for (Direction dir : Direction.values())
-            try
+            try (var expectedCursor = expected.cursor(dir);
+                 var actualCursor = actual.cursor(dir))
             {
-                assertCursorWalksEqual(expected.cursor(dir), actual.cursor(dir));
+                assertCursorWalksEqual(expectedCursor, actualCursor);
             }
             catch (Throwable t)
             {
-                System.err.println("Expected\n" + expected.cursor(dir).process(new TrieDumper.DeletionAware<>(Object::toString, Object::toString)));
-                System.err.println("Actual\n" + actual.cursor(dir).process(new TrieDumper.DeletionAware<>(Object::toString, Object::toString)));
+                System.err.println("Expected\n" + expected.process(dir, new TrieDumper.DeletionAware<>(Object::toString, Object::toString)));
+                System.err.println("Actual\n" + actual.process(dir, new TrieDumper.DeletionAware<>(Object::toString, Object::toString)));
+                throw t;
+            }
+    }
+
+    /// Assert two tries are equal, performing exactly the same walks in both cursor directions.
+    public static <T> void assertTriesEqual(BaseTrie<T, ?, ?> expected, BaseTrie<T, ?, ?> actual)
+    {
+        if (expected == null || actual == null)
+        {
+            assertEquals(expected, actual);
+            return;
+        }
+
+        for (Direction dir : Direction.values())
+            try (var expectedCursor = expected.cursor(dir);
+                 var actualCursor = actual.cursor(dir))
+            {
+                assertCursorWalksEqual(expectedCursor, actualCursor);
+            }
+            catch (Throwable t)
+            {
+                try
+                {
+                    System.err.println("Expected\n" + expected.process(dir, new TrieDumper.DeletionAware<>(Object::toString, Object::toString)));
+                    System.err.println("Actual\n" + actual.process(dir, new TrieDumper.DeletionAware<>(Object::toString, Object::toString)));
+                }
+                catch (Throwable t2)
+                {
+                    t.addSuppressed(t2);
+                }
                 throw t;
             }
     }
@@ -640,17 +690,19 @@ public class TrieUtil
         long actualPos = actual.encodedPosition();
         while (true)
         {
-            assertEquals("Actual pos " + Cursor.toString(actualPos) + " != " + Cursor.toString(expectedPos), expectedPos, actualPos);
+            assertEquals("Actual pos " + cursorPositionAsString(actual, actualPos) + " != " + cursorPositionAsString(expected, expectedPos), expectedPos, actualPos);
             if (Cursor.isExhausted(actualPos))
                 return;
             T expectedContent = expected.content();
             T actualContent = actual.content();
             assertEquals("Content", expectedContent, actualContent);
-            RangeCursor<D> expectedDeletionBranch = expected.deletionBranchCursor(Cursor.direction(expectedPos));
-            RangeCursor<D> actualDeletionBranch = actual.deletionBranchCursor(Cursor.direction(actualPos));
-            assertEquals("Deletion branch present", expectedDeletionBranch != null, actualDeletionBranch != null);
-            if (expectedDeletionBranch != null)
-                assertCursorWalksEqual(expectedDeletionBranch, actualDeletionBranch);
+            try (RangeCursor<D> expectedDeletionBranch = expected.deletionBranchCursor(Cursor.direction(expectedPos));
+                 RangeCursor<D> actualDeletionBranch = actual.deletionBranchCursor(Cursor.direction(actualPos)))
+            {
+                assertEquals("Deletion branch present", expectedDeletionBranch != null, actualDeletionBranch != null);
+                if (expectedDeletionBranch != null)
+                    assertCursorWalksEqual(expectedDeletionBranch, actualDeletionBranch);
+            }
             expectedPos = expected.advance();
             actualPos = actual.advance();
         }
@@ -662,7 +714,7 @@ public class TrieUtil
         long actualPos = actual.encodedPosition();
         while (true)
         {
-            assertEquals("Actual pos " + Cursor.toString(actualPos) + " != " + Cursor.toString(expectedPos), expectedPos, actualPos);
+            assertEquals("Actual pos " + cursorPositionAsString(actual, actualPos) + " != " + cursorPositionAsString(expected, expectedPos), expectedPos, actualPos);
             if (Cursor.isExhausted(actualPos))
                 return;
             T expectedContent = expected.content();
@@ -671,6 +723,14 @@ public class TrieUtil
             expectedPos = expected.advance();
             actualPos = actual.advance();
         }
+    }
+
+    public static String cursorPositionAsString(Cursor<?> cursor, long pos)
+    {
+        if (cursor instanceof VerificationCursor.Plain)
+            return cursor.toString();
+        else
+            return Cursor.toString(pos);
     }
 
 
@@ -687,14 +747,15 @@ public class TrieUtil
             expected = DeletionAwareTrie.empty(VERSION);
 
         for (Direction dir : Direction.values())
-            try
+            try (var expectedCursor = expected.cursor(dir);
+                 var actualCursor = actual.cursor(dir))
             {
-                assertCursorContentEqual(expected.cursor(dir), actual.cursor(dir));
+                assertCursorContentEqual(expectedCursor, actualCursor);
             }
             catch (Throwable t)
             {
-                System.err.println("Expected\n" + expected.cursor(dir).process(new TrieDumper.DeletionAware<>(Object::toString, Object::toString)));
-                System.err.println("Actual\n" + actual.cursor(dir).process(new TrieDumper.DeletionAware<>(Object::toString, Object::toString)));
+                System.err.println("Expected\n" + expected.process(dir, new TrieDumper.DeletionAware<>(Object::toString, Object::toString)));
+                System.err.println("Actual\n" + actual.process(dir, new TrieDumper.DeletionAware<>(Object::toString, Object::toString)));
                 throw t;
             }
     }
@@ -707,55 +768,74 @@ public class TrieUtil
         long actualPos = actual.encodedPosition();
         T expectedContent = expected.content();
         T actualContent = actual.content();
-        RangeCursor<D> expectedDeletionBranch = expected.deletionBranchCursor(expected.direction());
-        RangeCursor<D> actualDeletionBranch = actual.deletionBranchCursor(actual.direction());
-        while (true)
+        RangeCursor<D> expectedDeletionBranch = null;
+        RangeCursor<D> actualDeletionBranch = null;
+        try
         {
-            assertEquals("Actual pos " + Cursor.toString(actualPos) + " != " + Cursor.toString(expectedPos), 0, Cursor.compare(expectedPos, actualPos));
-            assertEquals("Path", Hex.bytesToHex(expectedPath.getTrimmedPathBytes()), Hex.bytesToHex(actualPath.getTrimmedPathBytes()));
-            assertEquals("Content", expectedContent, actualContent);
-            if (expectedDeletionBranch != null ^ actualDeletionBranch != null)
+            expectedDeletionBranch = expected.deletionBranchCursor(expected.direction());
+            actualDeletionBranch = actual.deletionBranchCursor(actual.direction());
+
+            while (true)
             {
-                if (expectedDeletionBranch == null)
-                    expectedDeletionBranch = RangeCursor.empty(expected.direction(), VERSION);
-                else if (actualDeletionBranch == null)
-                    actualDeletionBranch = RangeCursor.empty(actual.direction(), VERSION);
+                assertEquals("Actual pos " + Cursor.toString(actualPos) + " != " + Cursor.toString(expectedPos), 0, Cursor.compare(expectedPos, actualPos));
+                assertEquals("Path", Hex.bytesToHex(expectedPath.getTrimmedPathBytes()), Hex.bytesToHex(actualPath.getTrimmedPathBytes()));
+                assertEquals("Content", expectedContent, actualContent);
+                if (expectedDeletionBranch != null ^ actualDeletionBranch != null)
+                {
+                    if (expectedDeletionBranch == null)
+                        expectedDeletionBranch = RangeCursor.empty(expected.direction(), VERSION);
+                    else if (actualDeletionBranch == null)
+                        actualDeletionBranch = RangeCursor.empty(actual.direction(), VERSION);
+                }
+                // Close the branches of this position before the walk opens those of the next one. Handed over here,
+                // they are no longer closed by the finally below.
+                try (RangeCursor<D> expectedBranch = expectedDeletionBranch;
+                     RangeCursor<D> actualBranch = actualDeletionBranch)
+                {
+                    expectedDeletionBranch = null;
+                    actualDeletionBranch = null;
+                    if (expectedBranch != null)
+                        assertCursorContentEqual(expectedBranch, actualBranch);
+                }
+
+                if (Cursor.isExhausted(actualPos))
+                    return;
+
+                expectedContent = null;
+                do
+                {
+                    expectedPos = advanceMultipleIntoReceiver(expected, expectedPath, expectedPos);
+                    if (!Cursor.isExhausted(expectedPos))
+                    {
+                        expectedContent = expected.content();
+                        expectedDeletionBranch = expected.deletionBranchCursor(expected.direction());
+                    }
+                    else
+                        break;
+                }
+                while (expectedContent == null && expectedDeletionBranch == null);
+
+                actualContent = null;
+                do
+                {
+                    actualPos = advanceMultipleIntoReceiver(actual, actualPath, actualPos);
+                    if (!Cursor.isExhausted(actualPos))
+                    {
+                        actualContent = actual.content();
+                        actualDeletionBranch = actual.deletionBranchCursor(actual.direction());
+                    }
+                    else
+                        break;
+                }
+                while (actualContent == null && actualDeletionBranch == null);
             }
+        }
+        finally
+        {
             if (expectedDeletionBranch != null)
-                assertCursorContentEqual(expectedDeletionBranch, actualDeletionBranch);
-
-            if (Cursor.isExhausted(actualPos))
-                return;
-
-            expectedContent = null;
-            expectedDeletionBranch = null;
-            do
-            {
-                expectedPos = advanceMultipleIntoReceiver(expected, expectedPath, expectedPos);
-                if (!Cursor.isExhausted(expectedPos))
-                {
-                    expectedContent = expected.content();
-                    expectedDeletionBranch = expected.deletionBranchCursor(expected.direction());
-                }
-                else
-                    break;
-            }
-            while (expectedContent == null && expectedDeletionBranch == null);
-
-            actualContent = null;
-            actualDeletionBranch = null;
-            do
-            {
-                actualPos = advanceMultipleIntoReceiver(actual, actualPath, actualPos);
-                if (!Cursor.isExhausted(actualPos))
-                {
-                    actualContent = actual.content();
-                    actualDeletionBranch = actual.deletionBranchCursor(actual.direction());
-                }
-                else
-                    break;
-            }
-            while (actualContent == null && actualDeletionBranch == null);
+                expectedDeletionBranch.close();
+            if (actualDeletionBranch != null)
+                actualDeletionBranch.close();
         }
 
     }
@@ -801,6 +881,407 @@ public class TrieUtil
             assertEquals("Content", expectedContent, actualContent);
             expectedContent = expected.advanceToContent(expectedPath);
             actualContent = actual.advanceToContent(actualPath);
+        }
+    }
+
+    static void testSkipOverBranch(String[] testsAsStrings, Function<String, Preencoded> mapping, Trie<String> trie)
+    {
+        testsAsStrings = Arrays.copyOf(testsAsStrings, testsAsStrings.length);
+        Arrays.sort(testsAsStrings, (x, y) -> mapping.apply(x).compareTo(mapping.apply(y)));
+        Preencoded[] tests = Arrays.stream(testsAsStrings).map(mapping).toArray(Preencoded[]::new);
+        for (int testIndex = 0; testIndex < tests.length; ++testIndex)
+        {
+            Preencoded key = tests[testIndex];
+            for (Direction d : Direction.values())
+            {
+                Cursor<String> c = trie.cursor(d);
+                assertTrue(c.descendAlong(key.getPreencodedBytes()) || d.isForward() == testsAsStrings[testIndex].endsWith("^"));
+
+                long skipBranch = Cursor.positionForSkippingBranch(c.encodedPosition());
+                long pos = c.skipTo(skipBranch);
+                boolean exhausted = Cursor.isExhausted(pos);
+
+                String next = exhausted ? null : c.content();
+                if (next == null && !exhausted)
+                    next = c.advanceToContent(null);
+                int nextIndex = testIndex + d.increase;
+                while (d.inLoop(nextIndex, 0, tests.length - 1) && isPrefix(key, tests[nextIndex]))
+                    nextIndex += d.increase;
+                String expected = d.inLoop(nextIndex, 0, tests.length - 1) ? testsAsStrings[nextIndex] : null;
+                assertEquals("Value after skipping branch at " + testsAsStrings[testIndex] + " " + d, expected, next);
+            }
+        }
+    }
+
+    static boolean isPrefix(Preencoded prefix, Preencoded value)
+    {
+        ByteSource ps = prefix.getPreencodedBytes();
+        ByteSource vs = value.getPreencodedBytes();
+        while (true)
+        {
+            int nextp = ps.next();
+            int nextv = vs.next();
+            if (nextp == ByteSource.END_OF_STREAM)
+                return true;
+            if (nextp != nextv)
+                return false;
+        }
+    }
+
+    static class IntegerSerDe implements OnDiskTrieWriter.DataSerializer<Integer>, OnDiskCursor.DataDeserializer<Integer>
+    {
+        @Override
+        public void serialize(DataOutputPlus out, Integer value) throws IOException
+        {
+            out.writeInt(value);
+        }
+
+        @Override
+        public Integer deserialize(DataInputPlus rdr, int length) throws IOException
+        {
+            return rdr.readInt();
+        }
+    }
+    public static final IntegerSerDe INTEGER_SERDE = new IntegerSerDe();
+
+    static class StringSerDe implements OnDiskTrieWriter.DataSerializer<String>, OnDiskCursor.DataDeserializer<String>
+    {
+        @Override
+        public void serialize(DataOutputPlus out, String value) throws IOException
+        {
+            out.write(value.getBytes(StandardCharsets.UTF_8));
+        }
+
+        @Override
+        public String deserialize(DataInputPlus rdr, int length) throws IOException
+        {
+            byte[] bytes = new byte[length];
+            rdr.readFully(bytes);
+            return new String(bytes, 0, length, StandardCharsets.UTF_8);
+        }
+    }
+    public static final StringSerDe STRING_SERDE = new StringSerDe();
+
+    static class RangeSerDe implements OnDiskTrieWriter.DataSerializer<TestRangeState>, OnDiskCursor.DataDeserializer<TestRangeState>
+    {
+        @Override
+        public void serialize(DataOutputPlus out, TestRangeState value) throws IOException
+        {
+            out.writeVInt32(value.leftSide);
+            out.writeVInt32(value.rightSide);
+            out.writeBoolean(value.appliesAfter);
+            out.write(value.position.asByteComparableArray(VERSION));
+        }
+
+        @Override
+        public TestRangeState deserialize(DataInputPlus rdr, int length) throws IOException
+        {
+            int leftSide = rdr.readVInt32();
+            int rightSide = rdr.readVInt32();
+            boolean appliesAfter = rdr.readBoolean();
+            length -= VIntCoding.computeVIntSize(leftSide) + VIntCoding.computeVIntSize(rightSide) + 1;
+
+            byte[] bytes = new byte[length];
+            rdr.readFully(bytes);
+
+            return new TestRangeState(ByteComparable.preencoded(VERSION, bytes), appliesAfter, leftSide, rightSide);
+        }
+    }
+    public static final RangeSerDe RANGE_SERDE = new RangeSerDe();
+
+    /// An in-memory output divided in pages of the given size, to exercise page-aware writers with pages much smaller
+    /// than the ones of real files. Like a plain file, positions are continuous and padding is made of real bytes.
+    ///
+    /// The padding is not made of zeroes by default: a zero byte is a valid node (a leaf with empty content), so a
+    /// reader that strays into zero padding would not notice. The byte `0xFF` reads as a relay whose pointer cannot be
+    /// followed.
+    public static class PagedDataOutputBuffer extends DataOutputBuffer
+    {
+        public static final byte PADDING = (byte) 0xFF;
+
+        final int pageSize;
+        final byte padding;
+
+        public PagedDataOutputBuffer(int pageSize)
+        {
+            this(pageSize, PADDING);
+        }
+
+        public PagedDataOutputBuffer(int pageSize, byte padding)
+        {
+            this.pageSize = pageSize;
+            this.padding = padding;
+        }
+
+        @Override
+        public int maxBytesInPage()
+        {
+            return pageSize;
+        }
+
+        @Override
+        public int bytesLeftInPage()
+        {
+            return pageSize - (int) (position() % pageSize);
+        }
+
+        @Override
+        public long paddedPosition()
+        {
+            long position = position();
+            return position + (pageSize - position % pageSize) % pageSize;
+        }
+
+        @Override
+        public void padToPageBoundary() throws IOException
+        {
+            byte[] pad = new byte[(int) (paddedPosition() - position())];
+            Arrays.fill(pad, padding);
+            write(pad);
+        }
+    }
+
+    /// A way of serializing tries that the on-disk trie tests are run with: a node writer and the kind of output it
+    /// is to write to.
+    public static class OnDiskWriterKind
+    {
+        public final String name;
+        public final OnDiskNodeWriter.Type nodeWriterType;
+        /// The size of the pages of the output; 0 if it has no pages.
+        public final int pageSize;
+
+        OnDiskWriterKind(String name, OnDiskNodeWriter.Type nodeWriterType, int pageSize)
+        {
+            this.name = name;
+            this.nodeWriterType = nodeWriterType;
+            this.pageSize = pageSize;
+        }
+
+        public DataOutputBuffer newOutput()
+        {
+            return pageSize > 0 ? new PagedDataOutputBuffer(pageSize) : new DataOutputBuffer();
+        }
+
+        public boolean isPageAware()
+        {
+            return pageSize > 0;
+        }
+
+        @Override
+        public String toString()
+        {
+            return name;
+        }
+    }
+
+    public static final OnDiskWriterKind IMMEDIATE = new OnDiskWriterKind("IMMEDIATE", OnDiskNodeWriter.Type.IMMEDIATE, 0);
+
+    public static OnDiskWriterKind pageAware(int pageSize)
+    {
+        return new OnDiskWriterKind("PAGE_AWARE_" + pageSize, OnDiskNodeWriter.Type.PAGE_AWARE, pageSize);
+    }
+
+    /// The writer kinds to run on-disk trie tests with. The small page sizes make even small tries span many pages;
+    /// the smallest is below the size of many single nodes.
+    public static final List<OnDiskWriterKind> ON_DISK_WRITER_KINDS = List.of(IMMEDIATE,
+                                                                              pageAware(4096),
+                                                                              pageAware(256),
+                                                                              pageAware(64),
+                                                                              pageAware(32));
+
+    /// Serializes the trie in memory with the given kind of writer and returns a trie that reads it back.
+    public static <T> OnDiskTrie<T> onDiskRoundtrip(Trie<T> trie, boolean isOrdered, OnDiskTrieWriter.DataSerializer<T> serializer, OnDiskCursor.DataDeserializer<T> deserializer, OnDiskWriterKind kind)
+    {
+        try
+        {
+            DataOutputBuffer out = kind.newOutput();
+            long root = OnDiskTrieWriter.write(trie, isOrdered, serializer, out, kind.nodeWriterType);
+            return OnDiskTrie.open(out.asNewBuffer(), deserializer, VERSION, isOrdered, root);
+        }
+        catch (IOException e)
+        {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /// Serializes the range trie in memory with the given kind of writer and returns a trie that reads it back.
+    public static <S extends RangeState<S>> OnDiskRangeTrie<S> onDiskRoundtrip(RangeTrie<S> trie, OnDiskTrieWriter.DataSerializer<S> serializer, OnDiskCursor.DataDeserializer<S> deserializer, OnDiskWriterKind kind)
+    {
+        try
+        {
+            DataOutputBuffer out = kind.newOutput();
+            long root = OnDiskTrieWriter.write(trie, serializer, out, kind.nodeWriterType);
+            return OnDiskRangeTrie.open(out.asNewBuffer(), deserializer, VERSION, root);
+        }
+        catch (IOException e)
+        {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /// A smaller set of writer kinds for the heavier tests: the immediate writer, and the page-aware one with the
+    /// pages of a file and with ones small enough for every test trie to span several.
+    public static final List<OnDiskWriterKind> MAIN_ON_DISK_WRITER_KINDS = List.of(IMMEDIATE, pageAware(4096), pageAware(64));
+
+    /// The writer kinds as the parameters of a parameterized test.
+    public static List<Object[]> asParameters(List<OnDiskWriterKind> kinds)
+    {
+        return kinds.stream().map(kind -> new Object[]{ kind }).collect(Collectors.toList());
+    }
+
+    /// Puts what was written to the given output in a new temporary file.
+    public static File toFile(DataOutputBuffer out) throws IOException
+    {
+        File file = new File(java.io.File.createTempFile("ondisk", ".trie"));
+        java.nio.file.Files.write(file.toPath(), out.toByteArray());
+        return file;
+    }
+
+    /// Serializes the trie with the given kind of writer and returns a trie that reads it back from a file. The file
+    /// holds what the writer produced for the kind's output, whatever the size of its pages.
+    public static <T> FileTries.Plain<T> onDiskFileRoundtrip(Trie<T> trie, boolean isOrdered, OnDiskTrieWriter.DataSerializer<T> serializer, OnDiskCursor.DataDeserializer<T> deserializer, OnDiskWriterKind kind)
+    {
+        try
+        {
+            DataOutputBuffer out = kind.newOutput();
+            OnDiskTrieWriter.write(trie, isOrdered, serializer, out, kind.nodeWriterType);
+            return FileTries.open(toFile(out), deserializer, isOrdered);
+        }
+        catch (IOException e)
+        {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /// Serializes the range trie with the given kind of writer and returns a trie that reads it back from a file.
+    public static <S extends RangeState<S>> FileTries.Range<S> onDiskFileRoundtrip(RangeTrie<S> trie, OnDiskTrieWriter.DataSerializer<S> serializer, OnDiskCursor.DataDeserializer<S> deserializer, OnDiskWriterKind kind)
+    {
+        try
+        {
+            DataOutputBuffer out = kind.newOutput();
+            OnDiskTrieWriter.write(trie, serializer, out, kind.nodeWriterType);
+            return FileTries.openRange(toFile(out), deserializer);
+        }
+        catch (IOException e)
+        {
+            throw new RuntimeException(e);
+        }
+    }
+
+    public static FileTries.Plain<Integer> onDiskRoundtripIntegers(Trie<Integer> trie, boolean isOrdered)
+    {
+        return onDiskRoundtrip(trie, isOrdered, INTEGER_SERDE, INTEGER_SERDE);
+    }
+
+    public static FileTries.Plain<String> onDiskRoundtripStrings(Trie<String> trie, boolean isOrdered)
+    {
+        return onDiskRoundtrip(trie, isOrdered, STRING_SERDE, STRING_SERDE);
+    }
+
+    public static <T> FileTries.Plain<T> onDiskRoundtrip(Trie<T> trie, boolean isOrdered, OnDiskTrieWriter.DataSerializer<T> serializer, OnDiskCursor.DataDeserializer<T> deserializer)
+    {
+        try
+        {
+            File file = OnDiskTrieWriter.write(trie, isOrdered, serializer, new File(java.io.File.createTempFile("intersection", ".trie")));
+            return FileTries.open(file, deserializer, isOrdered);
+        }
+        catch (IOException e)
+        {
+            throw new RuntimeException(e);
+        }
+    }
+
+    public static FileTries.Range<TestRangeState> onDiskRoundtrip(RangeTrie<TestRangeState> trie)
+    {
+        return onDiskRoundtrip(trie, RANGE_SERDE, RANGE_SERDE);
+    }
+
+    public static <S extends RangeState<S>> FileTries.Range<S> onDiskRoundtrip(RangeTrie<S> trie, OnDiskTrieWriter.DataSerializer<S> serializer, OnDiskCursor.DataDeserializer<S> deserializer)
+    {
+        try
+        {
+            File file = OnDiskTrieWriter.write(trie, serializer, new File(java.io.File.createTempFile("intersection", ".trie")));
+            return FileTries.openRange(file, deserializer);
+        }
+        catch (IOException e)
+        {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /// Walks the cursor the ways a reader of a damaged commit-log record or message payload can: advancing, skipping to
+    /// random positions the cursor accepts, and closing it before it is exhausted, after which a tail taken from it is
+    /// walked the same way. Content is read at every position, `atPosition` is called there, and the cursor is closed
+    /// on every path.
+    ///
+    /// The steps taken, including those of the tails and of whatever `atPosition` walks, are counted in `steps`; a walk
+    /// that takes more than `maxSteps` fails, as a reader caught in a loop would never finish.
+    @SuppressWarnings("unchecked")  // a cursor's tail is a cursor of the same kind
+    static <C extends Cursor<?>> void walkRandomlyAndClose(Random rand, C cursor, int[] steps, int maxSteps,
+                                                           ObjLongConsumer<C> atPosition)
+    {
+        try
+        {
+            Direction direction = cursor.direction();
+            int[] path = new int[16];
+            long position = cursor.encodedPosition();
+            while (!Cursor.isExhausted(position))
+            {
+                if (++steps[0] > maxSteps)
+                    fail("Walk did not finish in " + maxSteps + " steps");
+                int depth = Cursor.depth(position);
+                if (depth > path.length)
+                    path = Arrays.copyOf(path, Math.max(depth, path.length * 2));
+                if (depth > 0)
+                    path[depth - 1] = Cursor.incomingTransition(position);
+                if ((position & Cursor.MAY_HAVE_CONTENT_BIT) != 0)
+                    cursor.content();
+                atPosition.accept(cursor, position);
+
+                boolean onReturnPath = Cursor.isOnReturnPath(position);
+                // Mostly advance, so that the walk covers most of the trie before it skips past it or stops.
+                int choice = rand.nextInt(256);
+                if (choice == 0)
+                {
+                    cursor.close();
+                    // A tail can be taken from a closed cursor, but not on the return path.
+                    if (!onReturnPath && rand.nextBoolean())
+                        walkRandomlyAndClose(rand, (C) cursor.tailCursor(rand.nextBoolean() ? Direction.FORWARD : Direction.REVERSE),
+                                             steps, maxSteps, atPosition);
+                    return;
+                }
+                else if (choice <= 4)
+                {
+                    position = cursor.skipTo(Cursor.positionForSkippingBranch(position));
+                }
+                else if (choice <= 8 && !onReturnPath)
+                {
+                    position = cursor.skipTo(Cursor.encode(depth + 1, rand.nextInt(256), direction));
+                }
+                else if (choice <= 12 && depth > 0)
+                {
+                    // Move to a depth the walk has reached, to a transition after the one it took there.
+                    int targetDepth = 1 + rand.nextInt(depth);
+                    int visited = path[targetDepth - 1];
+                    int remaining = direction.select(0xFF - visited, visited);
+                    long target = remaining == 0
+                                  ? Cursor.positionForSkippingBranch(Cursor.encode(targetDepth, visited, direction))
+                                  : Cursor.encode(targetDepth, visited + direction.select(1, -1) * (1 + rand.nextInt(remaining)), direction);
+                    position = cursor.skipTo(target);
+                }
+                else if (choice <= 14 && !onReturnPath)
+                {
+                    position = cursor.skipTo((position & ~Cursor.FLAGS_MASK) | Cursor.ON_RETURN_PATH_BIT);
+                }
+                else
+                {
+                    position = cursor.advance();
+                }
+            }
+        }
+        finally
+        {
+            cursor.close();
         }
     }
 
@@ -943,6 +1424,12 @@ public class TrieUtil
         }
 
         @Override
+        public void close()
+        {
+            // nothing to release
+        }
+
+        @Override
         public String toString()
         {
             StringBuilder stringBuilder = new StringBuilder();
@@ -958,4 +1445,87 @@ public class TrieUtil
             return stringBuilder.toString();
         }
     }
+
+    /// A [RebuffererFactory] that counts the rebufferers it has handed out and not been given back, so that a test
+    /// can tell whether the cursors made over it were closed.
+    public static class CountingRebuffererFactory implements RebuffererFactory
+    {
+        private final RebuffererFactory wrapped;
+        public int outstanding;
+
+        public CountingRebuffererFactory(RebuffererFactory wrapped)
+        {
+            this.wrapped = wrapped;
+        }
+
+        @Override
+        public Rebufferer instantiateRebufferer(boolean isScan)
+        {
+            ++outstanding;
+            return new WrappingRebufferer(wrapped.instantiateRebufferer(isScan))
+            {
+                @Override
+                public void closeReader()
+                {
+                    --outstanding;
+                    super.closeReader();
+                }
+            };
+        }
+
+        @Override
+        public int chunkSize()
+        {
+            return wrapped.chunkSize();
+        }
+
+        @Override
+        public void invalidateIfCached(long position)
+        {
+            wrapped.invalidateIfCached(position);
+        }
+
+        @Override
+        public ChannelProxy channel()
+        {
+            return wrapped.channel();
+        }
+
+        @Override
+        public long fileLength()
+        {
+            return wrapped.fileLength();
+        }
+
+        @Override
+        public double getCrcCheckChance()
+        {
+            return wrapped.getCrcCheckChance();
+        }
+
+        @Override
+        public long remainingBytes(long position)
+        {
+            return wrapped.remainingBytes(position);
+        }
+
+        @Override
+        public long positionForSkip(long currentPosition, int bytesToSkip)
+        {
+            return wrapped.positionForSkip(currentPosition, bytesToSkip);
+        }
+
+        @Override
+        public long adjustPosition(long position)
+        {
+            return wrapped.adjustPosition(position);
+        }
+
+        @Override
+        public void close()
+        {
+            wrapped.close();
+        }
+    }
+
 }

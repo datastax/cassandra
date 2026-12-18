@@ -67,8 +67,8 @@ public final class Batch
     /**
      * Creates a 'remote' batch - with all enclosed mutations in encoded form (as ByteBuffer instances)
      *
-     * The mutations keep the bytes they arrived with: at the current messaging version, or in a DSE 6 mode at the
-     * storage messaging version (12).
+     * The mutations keep the bytes they arrived with, at the storage messaging version, which outside a DSE 6 mode is
+     * also the current messaging version (see {@link Batch#serializer}).
      */
     @SuppressWarnings("RedundantTypeArguments")
     public static Batch createRemote(TimeUUID id, long creationTime, Collection<ByteBuffer> mutations)
@@ -147,14 +147,15 @@ public final class Batch
             long creationTime = in.readLong();
 
             /*
-             * If version doesn't match the current one, we cannot not just read the encoded mutations verbatim,
-             * so we decode them instead, to deal with compatibility. In a DSE 6 mode the bytes are kept only at the
-             * storage version, at which the batchlog stores them: otherwise they are encoded again, so that the rows
-             * DSE 6 reads after a rollback have the form of a LIVE deletion it expects (SerializationHeader).
+             * Encoded mutations are stored by the batchlog labelled with the storage version, so we keep them verbatim
+             * only when the batch arrived at that version and, outside a DSE 6 mode, when it is also the current
+             * version, at which the consumers of a received batch decode them. Otherwise we decode them, and the
+             * batchlog encodes them again at the version it labels them with; in a DSE 6 mode that also gives the rows
+             * DSE 6 reads after a rollback the form of a LIVE deletion it expects (SerializationHeader).
              */
-            int verbatimVersion = DseCompat.isDse6() ? StorageCompatibilityMode.current().storageMessagingVersion()
-                                                     : MessagingService.current_version;
-            return version == verbatimVersion
+            int storageVersion = StorageCompatibilityMode.current().storageMessagingVersion();
+            int verbatimVersion = DseCompat.isDse6() ? storageVersion : MessagingService.current_version;
+            return version == verbatimVersion && version == storageVersion
                  ? createRemote(id, creationTime, readEncodedMutations(in))
                  : createLocal(id, creationTime, decodeMutations(in, version));
         }

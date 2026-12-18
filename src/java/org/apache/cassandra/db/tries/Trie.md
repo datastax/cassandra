@@ -286,6 +286,23 @@ flipped for reverse iteration to ensure that it is visited after the descent pat
 Return path positions are valid positions for jumps, and will be stopped on if a `skipTo` call finds one to be closest
 to the requested position. They cannot have children.
 
+A plain trie, ordered or not, has at most one content value per node, and presents it on the descent path, before the
+node's branch, when walked forward; an ordered trie only differs in presenting it after the branch when walked in
+reverse. A plain trie never presents content to the right of a branch, i.e. on the return path of a forward walk, and
+never has content on both sides of the same node. Only range tries and trie sets do (see [Range tries](#range-tries)),
+because their boundaries can apply after a branch. This is why the in-memory and on-disk plain tries store a single
+content slot per node, as does the data of deletion-aware tries.
+
+Something that does not satisfy this is not a plain trie, even if it is presented through the `Trie` interface, and
+converting it to one of the stored plain tries is an error. An example is the merged view of a deletion-aware trie
+(`DeletionAwareTrie.mergedTrie`), which presents the deletion boundaries that apply after a branch on its return path.
+`InMemoryTrie` and `InMemoryDeletionAwareTrie` throw an `IllegalArgumentException` when the walk of a trie given to
+`apply` (and thus `putSingleton`) reaches a position on the return path. As the check is made during the walk, the
+trie may then hold part of what precedes that position. `putRecursive` throws the same, before changing anything, if
+asked to place content after a branch in anything other than a range trie. `OnDiskTrieWriter` is told which kind of
+trie it writes with a content style (`UNORDERED` and `ORDERED` for plain tries, `RANGE` for range tries), throws the
+same for content a plain trie of that style cannot have, and the on-disk readers reject such content as corrupt.
+
 Their usages will be further detailed in the [sections on sets](#trie-sets); there are also
 [alternative approaches we considered during development](#return-stop-alternatives).
 
@@ -316,6 +333,17 @@ unconditionally set the flag to ensure that if the user needs the content they w
 We currently have two such feature flags: `MAY_HAVE_CONTENT` and `MAY_HAVE_DELETION_BRANCH`. Note that when comparing
 two encoded positions, these and any other flags need to be ignored, i.e. encoded positions must be compared using the
 `Cursor.compare` method.
+
+### Closing cursors
+
+As cursors may reference resources (e.g. a file for on-disk tries), they must be closed after use. A closed cursor can
+no longer be advanced, but we allow for one specific use of closed cursors: calling `Cursor.tailCursor` and 
+`RangeCursor.precedingStateCursor` on a closed cursor is supported.
+
+This is done to make it possible to construct tail tries. `Cursor` is `Closeable`, but `Trie` is not, and it must not
+hold resources until a cursor is requested. Because in various places we need to construct tries matching the current
+position in a cursor walk, we support this by wrapping a closed cursor in the resulting `Trie`, and making sure we 
+can take the tail branch from that closed cursor.
 
 ## Merging two tries
 

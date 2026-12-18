@@ -26,7 +26,7 @@ import org.apache.cassandra.utils.ObjectSizes;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 import org.apache.cassandra.utils.concurrent.OpOrder;
 
-public class InMemoryRangeTrie<S extends RangeState<S>> extends InMemoryBaseTrie<S> implements RangeTrie<S>
+public class InMemoryRangeTrie<S extends RangeState<S>> extends InMemoryBaseTrie<S, RangeCursor<S>, RangeTrie<S>> implements RangeTrie<S>
 {
     // constants for space calculations
     private static final long EMPTY_SIZE_ON_HEAP;
@@ -34,7 +34,7 @@ public class InMemoryRangeTrie<S extends RangeState<S>> extends InMemoryBaseTrie
     static
     {
         // Measuring the empty size of long-lived tries, because these are the ones for which we want to track size.
-        InMemoryBaseTrie<?> empty = new InMemoryRangeTrie<>(ByteComparable.Version.OSS50, BufferType.ON_HEAP, ExpectedLifetime.LONG, null);
+        InMemoryRangeTrie<?> empty = new InMemoryRangeTrie<>(ByteComparable.Version.OSS50, BufferType.ON_HEAP, ExpectedLifetime.LONG, null);
         EMPTY_SIZE_ON_HEAP = ObjectSizes.measureDeep(empty);
         empty = new InMemoryRangeTrie<>(ByteComparable.Version.OSS50, BufferType.OFF_HEAP, ExpectedLifetime.LONG, null);
         EMPTY_SIZE_OFF_HEAP = ObjectSizes.measureDeep(empty);
@@ -68,6 +68,13 @@ public class InMemoryRangeTrie<S extends RangeState<S>> extends InMemoryBaseTrie
     public InMemoryRangeCursor<S> makeCursor(Direction direction)
     {
         return new InMemoryRangeCursor<>(this, direction, root);
+    }
+
+    /// Range tries can have boundaries that apply after a branch.
+    @Override
+    protected boolean allowsContentAfterBranch()
+    {
+        return true;
     }
 
     protected long emptySizeOnHeap()
@@ -216,9 +223,6 @@ public class InMemoryRangeTrie<S extends RangeState<S>> extends InMemoryBaseTrie
             // Deletion ranges active at entry and exit must be presented by the tail at its root. To do this, get
             // the closest content in both forward and reverse direction and adjust the content that the tail reports
             // for them.
-            if (content == null)
-                setActiveState(); // prepare and store activeRange if it is needed
-
             S rootDescentContent = getTailRootContent(this.direction, content, activeIsSet, activeRange);
             S rootAscentContent = getTailRootContent(this.direction.opposite(), getAscentPathContent(), false, null);
             if (this.direction != direction)
@@ -277,6 +281,10 @@ public class InMemoryRangeTrie<S extends RangeState<S>> extends InMemoryBaseTrie
             long rootPos = encodedPosition();
             if (rootDescentContent != null)
                 setNodeState(rootPos | MAY_HAVE_CONTENT_BIT, rootDescentContent, root, root);
+            // The superclass constructor has already run updateActiveAndReturn, which may have left
+            // prevContent set from the root's own content. Clear it so the re-run below, which sees
+            // the branch content installed above, starts from the same state a fresh cursor would.
+            prevContent = null;
             updateActiveAndReturn(rootPos);
         }
 
@@ -324,6 +332,27 @@ public class InMemoryRangeTrie<S extends RangeState<S>> extends InMemoryBaseTrie
         }
     }
 
+    /// Map-like put method, using a fast recursive implementation through the key bytes. May run into stack overflow if
+    /// the trie becomes too deep. When the correct position in the trie has been reached, the value will be resolved
+    /// with the given function before being placed in the trie (even if there's no pre-existing content in this trie).
+    ///
+    /// The caller is responsible for making sure that the range state requirements are satisfied (e.g. that all opened
+    /// ranges are properly closed) after performing a sequence of recursive puts.
+    ///
+    /// @param key The trie path/key for the given value.
+    /// @param value The value being put in the memtable trie. Note that it can be of type different than the element
+    /// type for this memtable trie. It's up to the `transformer` to return the final value that will stay in
+    /// the memtable trie.
+    /// @param contentAfterBranch Whether the content should be placed after descendants in forward iteration order.
+    /// @param transformer A function applied to the potentially pre-existing value for the given key, and the new
+    /// value (of a potentially different type), returning the final value that will stay in the memtable trie. Applied
+    /// even if there's no pre-existing value in the memtable trie.
+    public <R> void putRecursive(ByteComparable key, R value, boolean contentAfterBranch, final UpsertTransformer<S, R> transformer)
+    throws TrieSpaceExhaustedException
+    {
+        putRecursiveInternal(key, value, contentAfterBranch, transformer);
+    }
+
     /// Reused storage for the state of application of mutations. This stores the backtracking path, including changes
     /// already applied (e.g. new version of a node that is not yet linked to the current trie) and some that are yet
     /// to be applied (e.g. updated content).
@@ -342,7 +371,7 @@ public class InMemoryRangeTrie<S extends RangeState<S>> extends InMemoryBaseTrie
 
     static class ApplyState<S extends RangeState<S>> extends InMemoryBaseTrie.ApplyState<S>
     {
-        ApplyState(InMemoryBaseTrie<S> trie)
+        ApplyState(InMemoryBaseTrie<S, ?, ?> trie)
         {
             super(trie);
         }
@@ -814,6 +843,10 @@ public class InMemoryRangeTrie<S extends RangeState<S>> extends InMemoryBaseTrie
             {
                 abortMutation();
                 throw t;
+            }
+            finally
+            {
+                releaseMutationCursor();
             }
         }
     }
