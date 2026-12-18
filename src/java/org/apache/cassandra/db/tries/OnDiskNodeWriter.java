@@ -54,6 +54,14 @@ import org.apache.cassandra.io.util.DataOutputPlus;
 ///   branch of a node on the main trie writer's path. From that point on the branch is part of that node, and is written
 ///   with it at the latest.
 ///
+/// A nested trie is written in one of two ways:
+/// - On its own, when the walk of the main trie first reaches the node: it is finished and attached before any of
+///   the node's children is completed.
+/// - Interleaved with the descendants of the node, i.e. with the nodes of the two completed in the order of their
+///   paths. The main writer is told so with [#startInterleavedBranch] when the walk reaches the node. The trie is
+///   then attached when all of the node's descendants are complete, and [#endInterleavedBranch] follows when the node
+///   itself is.
+///
 /// Only one nested trie can be in progress at a time, and it must be attached before another is started.
 public abstract class OnDiskNodeWriter<T>
 {
@@ -143,9 +151,25 @@ public abstract class OnDiskNodeWriter<T>
     /// that is being written by this node writer. `nested` must have been created by [#nested] of this writer, and
     /// the trie must not be empty.
     ///
-    /// With a node writer that writes at once, the branch must be finished and attached before any of the node's
-    /// children is completed.
+    /// None of the node's children is completed yet, unless the trie was written interleaved with the node's
+    /// descendants (see [#startInterleavedBranch]), in which case all of them are.
     abstract void attachBranch(Node<T> node, OnDiskNodeWriter<?> nested);
+
+    /// A nested trie is started for the node at the given depth of the trie writer's path, which has no completed
+    /// children yet, and will be written interleaved with the descendants of that node. The trie writer may not have
+    /// a node at that depth: a node that ends up with no content, no alternate branch and one child is only a part of
+    /// the chain that leads to that child.
+    ///
+    /// This is not followed by [#attachBranch] if the nested trie turns out to be empty.
+    void startInterleavedBranch(int depth)
+    {
+    }
+
+    /// The walk has left the node that [#startInterleavedBranch] was called for, and everything at or below it is
+    /// complete.
+    void endInterleavedBranch()
+    {
+    }
 
     /// Prepare for writing another trie to the same output. Only to be called when no trie is in progress, i.e. before
     /// the first [#complete] or after a [#finish] and, for a nested writer, the [#attachBranch] that goes with it.

@@ -354,6 +354,12 @@ layout of the main trie. The node writer for the deletion branches is thus creat
 _nested_ one, and a deletion branch whose walk has completed is attached to its node in the main trie in the same way 
 as a completed child. The pointer to its root is stored in the node when the node is written.
 
+A source that can only be walked in order (a `BasicDeletionAwareTrie`) presents its deletions together with the live
+content, and only marks the nodes that deletion branches belong to. Its deletion branches cannot be walked ahead of the
+children of their nodes. Instead, every step of the walk under such a node is given to both trie writers, which
+completes the nodes of the deletion branch interleaved with the descendants of the node, and the branch is attached to
+its node when the walk leaves it. The node writer is told when a deletion branch is written this way.
+
 ### Immediate construction
 
 If the collected node has no children, but has content, we write a leaf or non-prefix generic content node (using the
@@ -372,6 +378,12 @@ back to the parent as the child pointer.
 Note that it is possible to see nodes with no children and no content (e.g. as the result of intersection that matched
 only up to some prefix of existing data). Such a node is not created, or not written: nothing is written for that
 branch, and no child is recorded for it in the parent.
+
+A deletion branch is written in the same way while it is walked, which places it before the children of its node when
+it is walked ahead of them. When it is walked together with the descendants of its node, the nodes of the two would
+alternate in the file and separate nodes from the children that must immediately precede them. The descendants of the
+node are then collected in a buffer in memory, and are written out after the deletion branch when the walk leaves the
+node.
 
 For the example above, the construction proceeds like this:
 - We descend along "trie", saving the bytes into the current path array.

@@ -2746,10 +2746,32 @@ public class OnDiskNodeWriterPageAwareTest
         return trie;
     }
 
+    /// Serializes the trie from its deletion-aware cursor or from its basic one, which are walked by different
+    /// writers.
+    private static long write(DeletionAwareTrie<String, TestRangeState> trie, boolean fromBasicCursor, DataOutputPlus out, OnDiskNodeWriter.Type nodeWriterType) throws IOException
+    {
+        BasicDeletionAwareTrie<String, TestRangeState> basicTrie = trie;
+        return fromBasicCursor ? OnDiskDeletionAwareTrieWriter.write(basicTrie, STRING_SERDE, RANGE_SERDE, out, nodeWriterType)
+                               : OnDiskDeletionAwareTrieWriter.write(trie, STRING_SERDE, RANGE_SERDE, out, nodeWriterType);
+    }
+
     /// What the two writers produce for deletion-aware tries: every deletion branch must be reachable from the node it
     /// belongs to, and be a well-formed range trie, placed like any other.
     @Test
     public void testVerifierOnDeletionAwareTries() throws IOException
+    {
+        testVerifierOnDeletionAwareTries(false);
+    }
+
+    /// The same for tries written from their basic cursors, where the nodes of a deletion branch are completed
+    /// interleaved with the descendants of the node it belongs to.
+    @Test
+    public void testVerifierOnDeletionAwareTriesFromBasicCursor() throws IOException
+    {
+        testVerifierOnDeletionAwareTries(true);
+    }
+
+    private void testVerifierOnDeletionAwareTries(boolean fromBasicCursor) throws IOException
     {
         int[] pageSizes = { 0, 32, 64, 100, 256, 4096 };
         for (int pageSize : pageSizes)
@@ -2766,8 +2788,7 @@ public class OnDiskNodeWriterPageAwareTest
                 {
                     DataOutputBuffer out = newOutput(pageSize, i % 4 == 0 ? 13 : 0);
                     long start = out.position();
-                    long root = OnDiskDeletionAwareTrieWriter.write(trie, STRING_SERDE, RANGE_SERDE, out,
-                                                                    pageSize == 0 ? OnDiskNodeWriter.Type.IMMEDIATE : OnDiskNodeWriter.Type.PAGE_AWARE);
+                    long root = write(trie, fromBasicCursor, out, pageSize == 0 ? OnDiskNodeWriter.Type.IMMEDIATE : OnDiskNodeWriter.Type.PAGE_AWARE);
                     assertEquals(out.position(), root);
                     ByteBuffer data = out.buffer();
                     TrieUtil.assertTriesEqual(trie, OnDiskDeletionAwareTrie.open(data.duplicate(), STRING_SERDE, RANGE_SERDE, VERSION, root));
@@ -2842,6 +2863,18 @@ public class OnDiskNodeWriterPageAwareTest
     @Test
     public void testDeletionBranchesArePackedWithTheirNodes() throws IOException
     {
+        testDeletionBranchesArePackedWithTheirNodes(false);
+    }
+
+    /// The same for tries written from their basic cursors.
+    @Test
+    public void testDeletionBranchesArePackedWithTheirNodesFromBasicCursor() throws IOException
+    {
+        testDeletionBranchesArePackedWithTheirNodes(true);
+    }
+
+    private void testDeletionBranchesArePackedWithTheirNodes(boolean fromBasicCursor) throws IOException
+    {
         for (int pageSize : new int[]{ 256, 4096 })
         {
             Random rand = new Random(SEED + 12);
@@ -2850,7 +2883,7 @@ public class OnDiskNodeWriterPageAwareTest
             String message = "Seed " + SEED + " page size " + pageSize;
 
             DataOutputBuffer out = newOutput(pageSize, 0);
-            long root = OnDiskDeletionAwareTrieWriter.write(trie, STRING_SERDE, RANGE_SERDE, out, OnDiskNodeWriter.Type.PAGE_AWARE);
+            long root = write(trie, fromBasicCursor, out, OnDiskNodeWriter.Type.PAGE_AWARE);
             ByteBuffer data = out.buffer();
             TrieUtil.assertTriesEqual(trie, OnDiskDeletionAwareTrie.open(data.duplicate(), STRING_SERDE, RANGE_SERDE, VERSION, root));
 
@@ -2877,7 +2910,8 @@ public class OnDiskNodeWriterPageAwareTest
 
     /// Without chain folding and with room for the whole trie in a page, the page-aware writer gives a
     /// deletion-aware trie the same bytes as the immediate one: the deletion branch of a node is written first,
-    /// followed by the node's children and the node itself.
+    /// followed by the node's children and the node itself. This is so whether the branch is walked before the
+    /// children or, when writing from a basic cursor, together with them.
     @Test
     public void testDeletionAwareWithoutLayoutMatchesImmediate() throws IOException
     {
@@ -2893,10 +2927,19 @@ public class OnDiskNodeWriterPageAwareTest
             long immediateRoot = OnDiskDeletionAwareTrieWriter.write(trie, STRING_SERDE, RANGE_SERDE, immediate);
 
             DataOutputBuffer unfolded = newOutput(HUGE_PAGE, startOffset);
-            long unfoldedRoot = new OnDiskDeletionAwareTrieWriter<>(new OnDiskNodeWriterPageAware<>(unfolded, STRING_SERDE, false), RANGE_SERDE).writeFrom(trie);
+            long unfoldedRoot = new OnDiskDeletionAwareTrieWriter.FromCursor<>(new OnDiskNodeWriterPageAware<>(unfolded, STRING_SERDE, false), RANGE_SERDE).writeFrom(trie);
 
             assertEquals(message, immediateRoot, unfoldedRoot);
             assertArrayEquals(message, immediate.toByteArray(), unfolded.toByteArray());
+
+            immediate = newOutput(0, startOffset);
+            immediateRoot = write(trie, true, immediate, OnDiskNodeWriter.Type.IMMEDIATE);
+
+            unfolded = newOutput(HUGE_PAGE, startOffset);
+            unfoldedRoot = new OnDiskDeletionAwareTrieWriter.FromBasicCursor<>(new OnDiskNodeWriterPageAware<>(unfolded, STRING_SERDE, false), RANGE_SERDE).writeFrom(trie);
+
+            assertEquals(message + " from basic cursor", immediateRoot, unfoldedRoot);
+            assertArrayEquals(message + " from basic cursor", immediate.toByteArray(), unfolded.toByteArray());
         }
     }
 }

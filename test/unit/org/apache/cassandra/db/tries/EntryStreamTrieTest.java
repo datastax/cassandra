@@ -16,6 +16,7 @@
 
 package org.apache.cassandra.db.tries;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -24,16 +25,21 @@ import java.util.Random;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
+import org.junit.BeforeClass;
 import org.junit.Ignore;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.tries.BasicCursorWalks.Step;
+import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 
 import static org.apache.cassandra.db.tries.DataPoint.fromList;
 import static org.apache.cassandra.db.tries.DataPoint.toList;
+import static org.apache.cassandra.db.tries.OnDiskDeletionAwareTrieTest.LIVE;
+import static org.apache.cassandra.db.tries.OnDiskDeletionAwareTrieTest.MARKER;
 import static org.apache.cassandra.db.tries.TrieUtil.VERSION;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -58,6 +64,13 @@ public class EntryStreamTrieTest extends DeletionAwareTestBase
         PER_RUN,
         /// As `PER_RUN`, and also marking every position with a deletion as a branch root, i.e. nested in its run's.
         NESTED
+    }
+
+    @BeforeClass
+    public static void setUpOnDisk()
+    {
+        // The on-disk readers pull in BufferPools, whose static initializer needs configuration.
+        DatabaseDescriptor.toolInitialization();
     }
 
     /// The cursor must present the entries of the stream, with the intermediate positions leading to them, as a cursor
@@ -305,6 +318,31 @@ public class EntryStreamTrieTest extends DeletionAwareTestBase
                     throw new AssertionError(e);
                 }
                 assertEquals(expected, toList(trie));
+            });
+    }
+
+    /// A stream trie can only be walked in order, which is all that writing it in the on-disk format takes. The walks
+    /// of deletion-aware tries replayed as entry streams, in the direction that the writers walk, must read back as
+    /// the tries they came from.
+    @Test
+    public void testWrite()
+    {
+        qt().forAll(dataPointListGen(), integers().all())
+            .checkAssert((points, seed) -> {
+                InMemoryDeletionAwareTrie<LivePoint, DeletionMarker> source = fromList(points);
+                List<Entry> entries = BasicCursorWalks.walk(source.basicCursor(Direction.REVERSE)).stream().map(Entry::of).collect(Collectors.toList());
+                for (TrieUtil.OnDiskWriterKind kind : TrieUtil.MAIN_ON_DISK_WRITER_KINDS)
+                {
+                    try (DataOutputBuffer out = kind.newOutput())
+                    {
+                        long root = OnDiskDeletionAwareTrieWriter.write(trie(entries, new Random(seed)), LIVE, MARKER, out, kind.nodeWriterType);
+                        TrieUtil.assertTriesEqual(source, OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, root));
+                    }
+                    catch (IOException e)
+                    {
+                        throw new AssertionError(kind.toString(), e);
+                    }
+                }
             });
     }
 

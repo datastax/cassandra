@@ -19,6 +19,7 @@ package org.apache.cassandra.db.tries;
 import java.io.IOException;
 import java.util.Arrays;
 
+import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.io.util.DataOutputPlus;
 
 /// Writes every node as soon as the walk leaves it: the node itself, then the chain of transitions that leads to it.
@@ -29,8 +30,11 @@ import org.apache.cassandra.io.util.DataOutputPlus;
 /// for the furthest child. The pages of the output are ignored.
 ///
 /// A nested trie is written like any other, at the time it is walked: its root is known when its walk completes, and
-/// attaching it to a node only records that position. Because the node must be written directly after the last of its
-/// children, the nested trie has to be walked before the children are.
+/// attaching it to a node only records that position. Because a node must be written directly after the last of its
+/// children, the nested trie has to precede the descendants of its node in the output. This is the case when it is
+/// walked on its own before them. When it is written interleaved with them (see [#startInterleavedBranch]), the
+/// descendants are held back in a buffer, and written out between the nested trie and the node when the walk leaves
+/// the node.
 ///
 /// Unlike [OnDiskNodeWriterPageAware], this does not fold the transition to a node's only child into the chain that
 /// starts the child (see [OnDiskNodeWriterPageAware#complete]): by the time a node is found to have no other
@@ -43,9 +47,17 @@ public final class OnDiskNodeWriterImmediate<T> extends OnDiskNodeWriter<T>
     /// 0 if there is none.
     private long lastRoot = 0;
 
+    /// Where nodes are written: the output, or `held` for the descendants of a node whose nested trie is written
+    /// interleaved with them.
+    private DataOutputPlus target;
+    private DataOutputBuffer held;
+    /// The depth of the node whose descendants are being held, -1 if none.
+    private int heldBelowDepth = -1;
+
     public OnDiskNodeWriterImmediate(DataOutputPlus out, OnDiskTrieWriter.DataSerializer<T> serializer)
     {
         super(out, serializer);
+        target = out;
     }
 
     /// A node on the current path, with the children that have been completed and written so far. One instance per
@@ -113,6 +125,11 @@ public final class OnDiskNodeWriterImmediate<T> extends OnDiskNodeWriter<T>
     void complete(Node<T> pathNode, byte[] path, int chainStart, int chainEnd) throws IOException
     {
         PathNode<T> node = (PathNode<T>) pathNode;
+        // The node's parent is at depth chainStart - 1. If that is above the node whose descendants are held, the walk
+        // has left that node and everything held is below this one.
+        if (chainStart <= heldBelowDepth)
+            releaseHeld(node);
+
         boolean hasChildren = node.childCount > 0;
         boolean hasPayload = node.descentContent != null || node.ascentContent != null || node.alternateBranch > 0;
         assert hasChildren || hasPayload;
@@ -121,17 +138,36 @@ public final class OnDiskNodeWriterImmediate<T> extends OnDiskNodeWriter<T>
             writeChildren(node);
 
         if (hasPayload)
-            OnDiskWriteNodeType.writePayload(out, serializer, node.descentContent, node.ascentContent, node.alternateBranch, hasChildren);
+            OnDiskWriteNodeType.writePayload(target, serializer, node.descentContent, node.ascentContent, node.alternateBranch, hasChildren);
 
         node.reset();
 
-        OnDiskWriteNodeType.writeChain(out, path, chainStart, chainEnd);
+        OnDiskWriteNodeType.writeChain(target, path, chainStart, chainEnd);
+    }
+
+    /// Stop holding nodes back and write out the held ones. They are all descendants of the given node, which is the
+    /// one they were held for or, if the trie writer has no node there, the only one directly below it. (If nothing
+    /// was held, it can also be a node above.)
+    private void releaseHeld(PathNode<T> node) throws IOException
+    {
+        if (held.getLength() > 0)
+        {
+            assert node.depth >= heldBelowDepth;
+            // The node's children were given positions in the buffer.
+            long shift = out.position();
+            for (int i = 0; i < node.childCount; ++i)
+                node.childPositions[i] += shift;
+            out.write(held.unsafeGetBufferAndFlip());
+            held.clear();
+        }
+        heldBelowDepth = -1;
+        target = out;
     }
 
     private void writeChildren(PathNode<T> node) throws IOException
     {
         int count = node.childCount;
-        long basePos = out.position();
+        long basePos = target.position();
         // Children are recorded in the order they were written, so the first is the furthest away and the last is
         // immediately before this node (delta 0, which the sparse, bitmap and chain types leave implicit).
         if (node.childPositions[count - 1] != basePos)
@@ -140,19 +176,20 @@ public final class OnDiskNodeWriterImmediate<T> extends OnDiskNodeWriter<T>
         long furthestDelta = basePos - node.childPositions[0];
         assert furthestDelta >= 0;
         OnDiskWriteNodeType type = OnDiskWriteNodeType.selectChildrenType(furthestDelta, count);
-        type.writeChildren(out, node.childPositions, node.childTransitions, count, basePos);
+        type.writeChildren(target, node.childPositions, node.childTransitions, count, basePos);
     }
 
     @Override
     void attachCompleted(Node<T> parent, int transition)
     {
         // The node just completed, together with the chain that leads to it, is the last thing written.
-        ((PathNode<T>) parent).addChild(transition, out.position());
+        ((PathNode<T>) parent).addChild(transition, target.position());
     }
 
     @Override
     long finish()
     {
+        assert heldBelowDepth < 0 : "Trie finished with nodes held back";
         return lastRoot = out.position();
     }
 
@@ -173,13 +210,34 @@ public final class OnDiskNodeWriterImmediate<T> extends OnDiskNodeWriter<T>
 
         PathNode<T> pathNode = (PathNode<T>) node;
         assert pathNode.alternateBranch == 0;
-        assert pathNode.childCount == 0 : "Alternate branch written after the children of its node";
+        assert pathNode.childCount == 0 || pathNode.depth == heldBelowDepth : "Alternate branch written after the children of its node";
         pathNode.alternateBranch = root;
+    }
+
+    @Override
+    void startInterleavedBranch(int depth)
+    {
+        assert heldBelowDepth < 0 : "Nested trie started inside another";
+        if (held == null)
+            held = new DataOutputBuffer();
+        heldBelowDepth = depth;
+        target = held;
+    }
+
+    @Override
+    void endInterleavedBranch()
+    {
+        // Anything held was released when the node above it was completed. If nothing was completed at or below the
+        // node that the nested trie was started for, this is what ends the holding.
+        assert held.getLength() == 0 : "Nodes held back past the node they were held for";
+        heldBelowDepth = -1;
+        target = out;
     }
 
     @Override
     void reset()
     {
         lastRoot = 0;
+        assert heldBelowDepth < 0 : "Previous trie did not finish";
     }
 }

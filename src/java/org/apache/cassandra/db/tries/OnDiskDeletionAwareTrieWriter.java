@@ -20,9 +20,10 @@ package org.apache.cassandra.db.tries;
 
 import java.io.IOException;
 
+import org.agrona.DirectBuffer;
 import org.apache.cassandra.io.util.DataOutputPlus;
 
-/// Serializes a [DeletionAwareTrie] using the [OnDiskTrieWriter] on-disk trie format.
+/// Serializes a deletion-aware trie using the [OnDiskTrieWriter] on-disk trie format.
 ///
 /// ## Where the deletion branch pointer lives
 ///
@@ -74,15 +75,20 @@ import org.apache.cassandra.io.util.DataOutputPlus;
 ///
 /// ## Ordering
 ///
-/// [OnDiskBaseTrieWriter] completes nodes bottom-up as the walk ascends, so every pointer that is
-/// written points backwards. [DeletionAwareCursor#process] visits a node's content, then its
-/// deletion branch, then descends into its children, and the node itself is completed
-/// after its children. The deletion branch is walked, and attached to the node, when the walk
-/// reaches the node, before any of its children. Whichever way the node writer goes about it, the
-/// branch is therefore written before the node that references it, and the pointer stored for its root is a
-/// non-negative backward delta like every other. (A node writer that writes at once also needs the branch to come
-/// before the children, to keep the last of them adjacent to the node.)
-public class OnDiskDeletionAwareTrieWriter<T, D extends RangeState<D>> extends OnDiskBaseTrieWriter<T>
+/// [OnDiskBaseTrieWriter] completes nodes bottom-up as the walk ascends, so every pointer that is written points
+/// backwards. For the pointer to a deletion branch to be one too, the branch must be written before its node; a node
+/// writer that writes at once also needs it to come before the node's children, to keep the last of them adjacent to
+/// the node. How this comes about depends on the cursor that the trie is written from, which is what the two
+/// subclasses differ in:
+/// - [FromCursor] walks a [DeletionAwareCursor] and, when the walk reaches a node with a deletion branch, the whole
+///   of the branch before any of the node's children. This satisfies both requirements as it is, and is how a
+///   [DeletionAwareTrie] is written.
+/// - [FromBasicCursor] walks a [BasicDeletionAwareCursor], which presents the deletions together with the live
+///   content, for sources that can only be walked in order. The nodes of a branch are then completed interleaved
+///   with the descendants of its node, and the branch is attached when the walk leaves the node.
+///   [OnDiskNodeWriterPageAware] places nodes regardless of the order they are completed in, but
+///   [OnDiskNodeWriterImmediate] has to hold the descendants of the node in memory until the branch is complete.
+public abstract class OnDiskDeletionAwareTrieWriter<T, D extends RangeState<D>> extends OnDiskBaseTrieWriter<T>
 {
     final OnDiskTrieWriter.DataSerializer<D> deletionSerializer;
 
@@ -123,77 +129,217 @@ public class OnDiskDeletionAwareTrieWriter<T, D extends RangeState<D>> extends O
                                                           DataOutputPlus out,
                                                           OnDiskNodeWriter.Type nodeWriterType) throws IOException
     {
-        return new OnDiskDeletionAwareTrieWriter<>(nodeWriterType.create(out, contentSerializer), deletionSerializer).writeFrom(trie);
+        return new FromCursor<>(nodeWriterType.create(out, contentSerializer), deletionSerializer).writeFrom(trie);
     }
 
-    /// Serialize the given trie. A writer can write several tries this way, one after the other.
+    /// Serialize a deletion-aware trie from its basic cursor with the layout the given type of node writer produces.
+    /// This is for sources that can only be walked in order; a [DeletionAwareTrie] is written this way only if it is
+    /// given as a [BasicDeletionAwareTrie]. See the class documentation for what it costs with
+    /// [OnDiskNodeWriter.Type#IMMEDIATE].
     ///
-    /// [DeletionAwareCursor#process] cannot drive this: it never reports ascents, and [OnDiskBaseTrieWriter]
-    /// only completes nodes on ascent — which is why the writers are driven by [OnDiskBaseTrieWriter#step]. The same
-    /// applies to a deletion branch, which is walked by the branch writer's [OnDiskTrieWriter#writeFrom].
+    /// Like all tries, the source is written from a walk in [Direction#REVERSE], which it must be able to give.
     ///
-    /// Writes in [Direction#REVERSE] like [OnDiskTrieWriter#write], so the root ends up last and the trie
-    /// is read from the end of the stream.
-    ///
-    /// @return the position of the root, which is where the output is left, or 0 if the trie is empty.
-    long writeFrom(DeletionAwareTrie<T, D> trie) throws IOException
+    /// @return the position of the root, which is the position of `out` when this returns, or 0 if the trie is empty,
+    ///         as [OnDiskTrieWriter#write] returns it.
+    public static <T, D extends RangeState<D>> long write(BasicDeletionAwareTrie<T, D> trie,
+                                                          OnDiskTrieWriter.DataSerializer<T> contentSerializer,
+                                                          OnDiskTrieWriter.DataSerializer<D> deletionSerializer,
+                                                          DataOutputPlus out,
+                                                          OnDiskNodeWriter.Type nodeWriterType) throws IOException
     {
-        start();
-        try (DeletionAwareCursor<T, D> c = trie.cursor(Direction.REVERSE))
-        {
-            long position = c.getPositionAndAssertFresh();
-            do
-            {
-                emitAt(c, position);
-                position = step(c, position);
-            }
-            while (!Cursor.isExhausted(position));
-        }
-        // An empty trie leaves the stream untouched and has no root.
-        return rootPosition;
+        return new FromBasicCursor<>(nodeWriterType.create(out, contentSerializer), deletionSerializer).writeFrom(trie);
     }
 
-    /// Report the content and, if present, the whole deletion branch at the cursor's position.
-    private void emitAt(DeletionAwareCursor<T, D> c, long position) throws IOException
-    {
-        T content = BasicCursor.content(c, position);
-        if (content != null)
-        {
-            // The ascent-side slot is the branch pointer's (see the class documentation); live content on the return path
-            // would be written into it and read back as a pointer.
-            if (Cursor.isOnReturnPath(position))
-                throw new IllegalArgumentException("Deletion-aware tries can only be serialized with live content on the descent " +
-                                                   "path; content " + content + " is presented on the return path at " +
-                                                   Cursor.toString(position));
-
-            descentContent(content);
-        }
-
-        // Both the branch and the content must be given while the walk is still at this position: they are attached
-        // to the node the walk is on, so they cannot be deferred past the next ascent.
-        try (RangeCursor<D> branch = DeletionAwareCursor.deletionBranchCursor(c, position))
-        {
-            if (branch != null)
-                writeDeletionBranch(branch);
-        }
-    }
-
-    /// Walk the deletion branch the given fresh cursor presents into the branch writer, and attach it to the node the
-    /// walk of the live trie is on.
-    private void writeDeletionBranch(RangeCursor<D> branch) throws IOException
+    /// Returns the writer of the deletion branches, creating it if this is the first.
+    OnDiskTrieWriter<D> branchWriter()
     {
         // Always written as a range trie, independently of the live trie: a deletion branch is one, and it is read
         // back through OnDiskRangeCursor, which reads the RANGE content style.
         if (branchWriter == null)
             branchWriter = new OnDiskTrieWriter<>(nodeWriter.nested(deletionSerializer), OnDiskCursor.ContentStyle.RANGE);
-        // A nested trie in the same stream. Its nodes are written before the node that will reference them, so
-        // the pointer to its root is a backward one like every other.
-        branchWriter.writeFrom(branch);
-        // A branch can be entered and produce nothing: `intersect` gives one when the set matches only a
-        // prefix of the branch's data (see testDeletionBranchEmptiedByIntersection). It writes nothing and has no
-        // root, and the node must not be given a branch then: a recorded root would make the reader
-        // set MAY_HAVE_DELETION_BRANCH_BIT and decode the byte before it as a node code.
-        if (branchWriter.hasRoot)
-            alternateBranch(branchWriter);
+        return branchWriter;
+    }
+
+    /// Attach the live content that the cursor has at the given position, if any, to the node the walk is at.
+    void liveContent(BasicCursor<T> c, long position)
+    {
+        T content = BasicCursor.content(c, position);
+        if (content == null)
+            return;
+
+        // The ascent-side slot is the branch pointer's (see the class documentation); live content on the return path
+        // would be written into it and read back as a pointer.
+        if (Cursor.isOnReturnPath(position))
+            throw new IllegalArgumentException("Deletion-aware tries can only be serialized with live content on the descent " +
+                                               "path; content " + content + " is presented on the return path at " +
+                                               Cursor.toString(position));
+
+        descentContent(content);
+    }
+
+    /// Writes a trie from its [DeletionAwareCursor], walking each deletion branch on its own when the walk reaches
+    /// the node it belongs to.
+    static final class FromCursor<T, D extends RangeState<D>> extends OnDiskDeletionAwareTrieWriter<T, D>
+    {
+        FromCursor(OnDiskNodeWriter<T> nodeWriter, OnDiskTrieWriter.DataSerializer<D> deletionSerializer)
+        {
+            super(nodeWriter, deletionSerializer);
+        }
+
+        /// Serialize the given trie. A writer can write several tries this way, one after the other.
+        ///
+        /// [DeletionAwareCursor#process] cannot drive this: it never reports ascents, and [OnDiskBaseTrieWriter]
+        /// only completes nodes on ascent — which is why the writers are driven by [OnDiskBaseTrieWriter#step]. The
+        /// same applies to a deletion branch, which is walked by the branch writer's [OnDiskTrieWriter#writeFrom].
+        ///
+        /// Writes in [Direction#REVERSE] like [OnDiskTrieWriter#write], so the root ends up last and the trie
+        /// is read from the end of the stream.
+        ///
+        /// @return the position of the root, which is where the output is left, or 0 if the trie is empty.
+        long writeFrom(DeletionAwareTrie<T, D> trie) throws IOException
+        {
+            start();
+            try (DeletionAwareCursor<T, D> c = trie.cursor(Direction.REVERSE))
+            {
+                long position = c.getPositionAndAssertFresh();
+                do
+                {
+                    // Both the content and the branch must be given while the walk is still at this position: they
+                    // are attached to the node the walk is on, so they cannot be deferred past the next ascent.
+                    liveContent(c, position);
+                    try (RangeCursor<D> branch = DeletionAwareCursor.deletionBranchCursor(c, position))
+                    {
+                        if (branch != null)
+                            writeDeletionBranch(branch);
+                    }
+                    position = step(c, position);
+                }
+                while (!Cursor.isExhausted(position));
+            }
+            // An empty trie leaves the stream untouched and has no root.
+            return rootPosition;
+        }
+
+        /// Walk the deletion branch the given fresh cursor presents into the branch writer, and attach it to the
+        /// node the walk of the live trie is on.
+        private void writeDeletionBranch(RangeCursor<D> branch) throws IOException
+        {
+            // A nested trie in the same stream. Its nodes are written before the node that will reference them, so
+            // the pointer to its root is a backward one like every other.
+            branchWriter().writeFrom(branch);
+            // A branch can be entered and produce nothing: `intersect` gives one when the set matches only a
+            // prefix of the branch's data (see testDeletionBranchEmptiedByIntersection). It writes nothing and has
+            // no root, and the node must not be given a branch then: a recorded root would make the reader
+            // set MAY_HAVE_DELETION_BRANCH_BIT and decode the byte before it as a node code.
+            if (branchWriter.hasRoot)
+                alternateBranch(branchWriter);
+        }
+    }
+
+    /// Writes a trie from its [BasicDeletionAwareCursor], which marks the roots of the deletion branches. While the
+    /// walk is under one, every step is given to both this writer and the writer of the branch, with the positions
+    /// that the latter sees made relative to the root. Each of the two only creates nodes for the content it is
+    /// given.
+    ///
+    /// As this writer is also taken through the paths that lead only to deletions, it can be left with nodes that
+    /// have one child and nothing else, like the writer of any trie with branches that lead to no content (see
+    /// [OnDiskNodeWriterPageAware#complete]). The result is thus not always the same bytes as [FromCursor]'s.
+    static final class FromBasicCursor<T, D extends RangeState<D>> extends OnDiskDeletionAwareTrieWriter<T, D>
+    {
+        /// The position of the root of the deletion branch that the walk is in, and its depth, -1 if it is not in one.
+        private long branchRootPosition;
+        private int branchDepth = -1;
+        /// The last position given to the branch writer.
+        private long branchPosition;
+
+        /// Gives the transitions that the cursor takes inside a deletion branch to both writers.
+        private final BasicCursor.TransitionsReceiver bothWriters = new BasicCursor.TransitionsReceiver()
+        {
+            @Override
+            public void addPathByte(int nextByte)
+            {
+                FromBasicCursor.this.addPathByte(nextByte);
+                branchWriter.addPathByte(nextByte);
+            }
+
+            @Override
+            public void addPathBytes(DirectBuffer buffer, int pos, int count)
+            {
+                FromBasicCursor.this.addPathBytes(buffer, pos, count);
+                branchWriter.addPathBytes(buffer, pos, count);
+            }
+        };
+
+        FromBasicCursor(OnDiskNodeWriter<T> nodeWriter, OnDiskTrieWriter.DataSerializer<D> deletionSerializer)
+        {
+            super(nodeWriter, deletionSerializer);
+        }
+
+        /// Serialize the given trie. A writer can write several tries this way, one after the other.
+        ///
+        /// Writes in [Direction#REVERSE] like [OnDiskTrieWriter#write], so the root ends up last and the trie
+        /// is read from the end of the stream.
+        ///
+        /// @return the position of the root, which is where the output is left, or 0 if the trie is empty.
+        long writeFrom(BasicDeletionAwareTrie<T, D> trie) throws IOException
+        {
+            start();
+            branchDepth = -1;
+            try (BasicDeletionAwareCursor<T, D> c = trie.basicCursor(Direction.REVERSE))
+            {
+                long position = c.getPositionAndAssertFresh();
+                do
+                {
+                    if (branchDepth < 0 && BasicDeletionAwareCursor.isDeletionBranchRoot(position))
+                        enterBranch(position);
+
+                    liveContent(c, position);
+                    D deletion = BasicDeletionAwareCursor.deletion(c, position);
+                    if (deletion != null)
+                    {
+                        if (branchDepth < 0)
+                            throw new IllegalArgumentException("Deletion " + deletion + " is presented outside a deletion branch at " +
+                                                               Cursor.toString(position));
+                        branchWriter.content(deletion, position);
+                    }
+
+                    position = branchDepth < 0 ? step(c, position) : stepInBranch(c, position);
+                }
+                while (!Cursor.isExhausted(position));
+            }
+            // An empty trie leaves the stream untouched and has no root.
+            return rootPosition;
+        }
+
+        /// The walk is at the root of a deletion branch: prepare both writers for it.
+        private void enterBranch(long position)
+        {
+            branchWriter().start();
+            startInterleavedBranch();
+            branchRootPosition = position;
+            branchDepth = Cursor.depth(position);
+            branchPosition = Cursor.rootPosition(Cursor.direction(position));
+        }
+
+        /// Advance the cursor inside a deletion branch, giving the step to both writers, and attach the branch if
+        /// the walk has left it. Returns the new position.
+        private long stepInBranch(BasicDeletionAwareCursor<T, D> c, long prevPosition) throws IOException
+        {
+            long position = c.advanceMultiple(bothWriters);
+            // The position as the branch sees it, which is exhausted if the walk has left the branch.
+            branchPosition = branchWriter.moveTo(DepthAdjustedCursor.fromAdjustedDepth(position, branchRootPosition),
+                                                 branchPosition);
+            if (!Cursor.isExhausted(branchPosition))
+                return moveTo(position, prevPosition);
+
+            // A branch can be entered and produce nothing, e.g. when an intersection leaves none of its content. It
+            // writes nothing and has no root, and the node must not be given a branch then.
+            if (branchWriter.hasRoot)
+                interleavedAlternateBranch(branchWriter, branchDepth);
+            branchDepth = -1;
+            position = moveTo(position, prevPosition);
+            endInterleavedBranch();
+            return position;
+        }
     }
 }
