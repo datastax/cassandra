@@ -22,6 +22,7 @@ import java.io.IOException;
 
 import javax.annotation.concurrent.NotThreadSafe;
 
+import org.apache.cassandra.index.sai.QueryContext;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.io.IndexFileUtils;
 import org.apache.cassandra.index.sai.disk.io.IndexInputReader;
@@ -29,12 +30,17 @@ import org.apache.cassandra.index.sai.utils.SAICodecUtils;
 import org.apache.cassandra.io.util.FileHandle;
 import org.apache.cassandra.io.util.FileUtils;
 
+import static org.apache.lucene.codecs.CodecUtil.footerLength;
+
 /**
  * Reads the component written by {@link org.apache.cassandra.index.sai.disk.v1.trie.DocLengthsWriter}.
  */
 @NotThreadSafe
 public class DocLengthsReader implements Closeable
 {
+    // Check for a timed out query every 64 KiB of lengths
+    private static final long CHECKPOINT_MASK = (1 << 16) - 1;
+
     private final IndexInputReader input;
     private final long offset;
     private final long upperBound;
@@ -57,6 +63,21 @@ public class DocLengthsReader implements Closeable
             return 0;
         input.seek(position);
         return input.readInt();
+    }
+
+    long totalTermCount(QueryContext queryContext) throws IOException
+    {
+        // Sparse row IDs have zero-length entries, so the payload can be longer than numRows.
+        long end = upperBound - footerLength();
+        long total = 0;
+        input.seek(offset);
+        for (long position = offset; position < end; position += Integer.BYTES)
+        {
+            if (((position - offset) & CHECKPOINT_MASK) == 0)
+                queryContext.checkpoint();
+            total += input.readInt();
+        }
+        return total;
     }
 
     @Override

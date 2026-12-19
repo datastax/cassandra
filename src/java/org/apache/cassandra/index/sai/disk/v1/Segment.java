@@ -19,7 +19,10 @@ package org.apache.cassandra.index.sai.disk.v1;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Objects;
@@ -34,6 +37,8 @@ import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.QueryContext;
 import org.apache.cassandra.index.sai.SSTableContext;
 import org.apache.cassandra.index.sai.disk.PrimaryKeyMap;
+import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
+import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.v2.V2VectorIndexSearcher;
 import org.apache.cassandra.index.sai.disk.v3.V3OnDiskFormat;
 import org.apache.cassandra.index.sai.iterators.KeyRangeIterator;
@@ -44,6 +49,8 @@ import org.apache.cassandra.index.sai.utils.PrimaryKeyWithSortKey;
 import org.apache.cassandra.index.sai.utils.RangeUtil;
 import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.utils.CloseableIterator;
+import org.apache.cassandra.utils.MonotonicClock;
+import org.apache.cassandra.utils.concurrent.UncheckedInterruptedException;
 
 /**
  * Each segment represents an on-disk index structure (kdtree/terms/postings) flushed by memory limit or token boundaries,
@@ -53,6 +60,9 @@ import org.apache.cassandra.utils.CloseableIterator;
 public class Segment implements Closeable
 {
     private static final Logger logger = org.slf4j.LoggerFactory.getLogger(Segment.class);
+
+    // Waiters check their query's timeout at the precision of the clock it is measured with
+    private static final long TERM_COUNT_LOCK_POLL_NANOS = Math.max(MonotonicClock.Global.approxTime.error(), TimeUnit.MILLISECONDS.toNanos(1));
 
     private final Token.KeyBound minKeyBound;
     private final Token.KeyBound maxKeyBound;
@@ -66,6 +76,8 @@ public class Segment implements Closeable
     public final SSTableContext sstableContext;
 
     private final IndexSearcher index;
+    private volatile long computedTermCount = SegmentMetadata.INVALID_TOTAL_TERM_COUNT;
+    private final ReentrantLock termCountLock;
 
     public Segment(IndexContext indexContext, SSTableContext sstableContext, PerIndexFiles indexFiles, SegmentMetadata metadata) throws IOException
     {
@@ -76,6 +88,7 @@ public class Segment implements Closeable
         this.primaryKeyMapFactory = sstableContext.primaryKeyMapFactory();
         this.indexFiles = indexFiles;
         this.metadata = metadata;
+        this.termCountLock = newTermCountLock();
 
         var version = indexFiles.usedPerIndexComponents().version();
         IndexSearcher searcher = version.onDiskFormat().newIndexSearcher(sstableContext, indexContext, indexFiles, metadata);
@@ -101,6 +114,7 @@ public class Segment implements Closeable
         this.primaryKeyMapFactory = primaryKeyMapFactory;
         this.indexFiles = indexFiles;
         this.metadata = metadata;
+        this.termCountLock = newTermCountLock();
         this.minKeyBound = null;
         this.maxKeyBound = null;
         this.index = null;
@@ -113,6 +127,7 @@ public class Segment implements Closeable
         this.primaryKeyMapFactory = null;
         this.indexFiles = null;
         this.metadata = null;
+        this.termCountLock = null;
         this.minKeyBound = minKey.minKeyBound();
         this.maxKeyBound = maxKey.maxKeyBound();
         this.index = null;
@@ -125,6 +140,62 @@ public class Segment implements Closeable
     public boolean intersects(AbstractBounds<PartitionPosition> keyRange)
     {
         return RangeUtil.intersects(minKeyBound, maxKeyBound, keyRange);
+    }
+
+    public boolean hasDocLengths()
+    {
+        return metadata.componentMetadatas.getOptional(IndexComponentType.DOC_LENGTHS) != null;
+    }
+
+    public long getTermCountFromDocLengths(QueryContext queryContext)
+    {
+        long termCount = computedTermCount;
+        if (termCount != SegmentMetadata.INVALID_TOTAL_TERM_COUNT)
+            return termCount;
+
+        lockTermCount(queryContext);
+        try
+        {
+            if (computedTermCount == SegmentMetadata.INVALID_TOTAL_TERM_COUNT)
+            {
+                var component = metadata.componentMetadatas.get(IndexComponentType.DOC_LENGTHS);
+                try (var reader = new DocLengthsReader(indexFiles.getFile(IndexComponentType.DOC_LENGTHS), component, metadata.version))
+                {
+                    computedTermCount = reader.totalTermCount(queryContext);
+                }
+                catch (IOException e)
+                {
+                    throw new UncheckedIOException(e);
+                }
+            }
+            return computedTermCount;
+        }
+        finally
+        {
+            termCountLock.unlock();
+        }
+    }
+
+    // A query waiting for another query's read gives up at its own timeout
+    private void lockTermCount(QueryContext queryContext)
+    {
+        try
+        {
+            do
+            {
+                queryContext.checkpoint();
+            }
+            while (!termCountLock.tryLock(TERM_COUNT_LOCK_POLL_NANOS, TimeUnit.NANOSECONDS));
+        }
+        catch (InterruptedException e)
+        {
+            throw new UncheckedInterruptedException(e);
+        }
+    }
+
+    private ReentrantLock newTermCountLock()
+    {
+        return metadata.version.onOrAfter(Version.ED) || !hasDocLengths() ? null : new ReentrantLock();
     }
 
     public long indexFileCacheSize()

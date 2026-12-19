@@ -1,5 +1,6 @@
 5.0.9
  * Fix the cqlsh tests' venv setup and the deb/rpm packages for the db-all artifact name (CNDB-20668)
+ * Add -Dcassandra.sai.bm25_compute_ec_term_count to rank BM25 consistently across replicas holding SAI ec indexes and replicas holding ed or later indexes (CNDB-20714)
  * Fix flaky SAI primary key map tests by waiting for the index builds before writing (CNDB-17084)
  * Report cancelled read command execution to coordinator as a RequestFailure.TIMEOUT (CASSANDRA-21468)
  * Remove inFlightEcho entry on ECHO_REQ failure (CASSANDRA-21428)
