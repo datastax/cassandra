@@ -396,8 +396,9 @@ public class BigMeWriterTest extends CQLTester
     }
 
     /**
-     * The scrub of the same sstable fails rather than skipping the partitions it cannot write, which would lose their
-     * data, and leaves the sstable in place; so does a garbage collection, without the disk failure policy.
+     * The scrub of the same sstable, which validates the data ({@code nodetool scrub}'s default), fails rather than
+     * skipping the partitions it cannot write, which would lose their data, and leaves the sstable in place; so does a
+     * garbage collection, without the disk failure policy.
      */
     @Test
     public void aDse51SSTableWithCellsNewerThanTheDropOfTheirColumnIsNotScrubbed() throws Throwable
@@ -410,7 +411,8 @@ public class BigMeWriterTest extends CQLTester
         JVMStabilityInspector.setDiskErrorHandler(diskErrors::add);
         try
         {
-            assertThatThrownBy(() -> CompactionManager.instance.performScrub(cfs, new IScrubber.Options.Builder().build(), 1))
+            IScrubber.Options options = new IScrubber.Options.Builder().checkData().build();
+            assertThatThrownBy(() -> CompactionManager.instance.performScrub(cfs, options, 1))
             .rootCause()
             .isInstanceOf(UnwritableDroppedColumnException.class)
             .hasMessageStartingWith("Dropped column u has data newer than its drop");
