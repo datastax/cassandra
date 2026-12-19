@@ -26,6 +26,7 @@ import javax.annotation.Nullable;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.BooleanType;
+import org.apache.cassandra.db.marshal.EmptyType;
 import org.apache.cassandra.db.marshal.InetAddressType;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.LongType;
@@ -45,6 +46,9 @@ import org.apache.cassandra.utils.ByteBufferUtil;
  * every mode, so that what DSE 5.1 wrote is read. DSE 6 defines the two tables with the five and the columns of
  * {@link #DSE6_COLUMNS}: its compactions, after a rollback, rewrite the sstables this node wrote with all of them in
  * the header, and those are read the same way.
+ * <p>
+ * DSE 5.1 also defines {@code system."IndexInfo"} as a compact table, whose {@code value} is of type {@code empty}: the
+ * sstables written for it record that type ({@link #columnInDse51SSTable}).
  */
 public final class Dse51SystemTables
 {
@@ -56,6 +60,7 @@ public final class Dse51SystemTables
     private static final Map<ByteBuffer, ColumnIdentifier> NAMES = names();
     private static final TableId LOCAL_ID = TableId.forSystemTable(SchemaConstants.SYSTEM_KEYSPACE_NAME,
                                                                    SystemKeyspace.LOCAL);
+    private static final String INDEX_INFO_VALUE = "value";
     private static final TableId LEGACY_PEERS_ID = TableId.forSystemTable(SchemaConstants.SYSTEM_KEYSPACE_NAME,
                                                                           SystemKeyspace.LEGACY_PEERS);
 
@@ -122,6 +127,19 @@ public final class Dse51SystemTables
             return null;
         return ColumnMetadata.droppedColumn(metadata.keyspace, metadata.name, identifier,
                                             ALL_COLUMNS.get(identifier.toString()), ColumnMetadata.Kind.REGULAR, null);
+    }
+
+    /**
+     * {@code column} as an sstable written for DSE 5.1 records it: the {@code value} of {@code system."IndexInfo"}, a
+     * blob here, of type {@code empty}, as DSE 5.1 reads its cells; any other column as it is. Only an empty value is
+     * written with that type, as DSE 5.1 writes them.
+     */
+    public static ColumnMetadata columnInDse51SSTable(ColumnMetadata column)
+    {
+        if (column.ksName.equals(SchemaConstants.SYSTEM_KEYSPACE_NAME) &&
+            column.cfName.equals(SystemKeyspace.BUILT_INDEXES) && column.name.toString().equals(INDEX_INFO_VALUE))
+            return column.withNewType(EmptyType.instance);
+        return column;
     }
 
     /**

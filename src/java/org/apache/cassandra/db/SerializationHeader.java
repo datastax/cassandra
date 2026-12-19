@@ -195,7 +195,8 @@ public class SerializationHeader
      * for DSE 5.1, it also leaves out the dropped columns that the header of a rewritten sstable lists, as DSE 5.1's
      * own headers hold the table's columns only: the type of a dropped non-frozen UDT is a non-frozen tuple, which
      * DSE 5.1 does not read. The cells of a dropped column older than its drop are not read; a row that still has
-     * data of such a column, newer than the drop, fails the write ({@link UnfilteredSerializer}).
+     * data of such a column, newer than the drop, fails the write ({@link UnfilteredSerializer}). The columns DSE 5.1
+     * defines with another type have that type ({@link Dse51SystemTables#columnInDse51SSTable}).
      */
     public SerializationHeader forSSTableVersion(Version version)
     {
@@ -203,21 +204,23 @@ public class SerializationHeader
         boolean pre40 = isForSSTable && version.hasPre40Encoding();
         if (pre40 == pre40LiveDeletionTime)
             return this;
-        RegularAndStaticColumns written = pre40 && DseCompat.writesForDse51() ? withoutDroppedColumns(columns)
-                                                                              : columns;
-        return new SerializationHeader(isForSSTable, keyType, clusteringTypes, written, stats, typeMap,
-                                       udtColumnsAsWritten, pre40);
-    }
-
-    private static RegularAndStaticColumns withoutDroppedColumns(RegularAndStaticColumns columns)
-    {
-        RegularAndStaticColumns without = columns;
+        if (!pre40 || !DseCompat.writesForDse51())
+            return new SerializationHeader(isForSSTable, keyType, clusteringTypes, columns, stats, typeMap,
+                                           udtColumnsAsWritten, pre40);
+        RegularAndStaticColumns.Builder written = RegularAndStaticColumns.builder();
+        // the types the cells are written with, those of a header read from an sstable included
+        Map<ByteBuffer, AbstractType<?>> writtenTypes = typeMap == null ? null : new HashMap<>(typeMap);
         for (ColumnMetadata column : columns)
         {
             if (column.isDropped())
-                without = without.without(column);
+                continue;
+            ColumnMetadata inDse51 = Dse51SystemTables.columnInDse51SSTable(column);
+            written.add(inDse51);
+            if (writtenTypes != null && inDse51 != column)
+                writtenTypes.put(column.name.bytes, inDse51.type);
         }
-        return without;
+        return new SerializationHeader(isForSSTable, keyType, clusteringTypes, written.build(), stats, writtenTypes,
+                                       udtColumnsAsWritten, pre40);
     }
 
     public boolean hasStatic()
