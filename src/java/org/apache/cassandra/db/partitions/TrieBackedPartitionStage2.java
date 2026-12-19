@@ -18,6 +18,7 @@
 
 package org.apache.cassandra.db.partitions;
 
+import java.nio.ByteBuffer;
 import java.util.Iterator;
 import java.util.NavigableSet;
 
@@ -43,6 +44,7 @@ import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.ByteBufferAccessor;
 import org.apache.cassandra.db.rows.AbstractUnfilteredRowIterator;
 import org.apache.cassandra.db.rows.BTreeRow;
+import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.ColumnData;
 import org.apache.cassandra.db.rows.EncodingStats;
 import org.apache.cassandra.db.rows.RangeTombstoneMarker;
@@ -58,6 +60,7 @@ import org.apache.cassandra.db.tries.InMemoryTrie;
 import org.apache.cassandra.db.tries.Trie;
 import org.apache.cassandra.db.tries.TrieEntriesIterator;
 import org.apache.cassandra.db.tries.TrieSpaceExhaustedException;
+import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.AbstractIterator;
 import org.apache.cassandra.utils.ObjectSizes;
@@ -106,6 +109,15 @@ public class TrieBackedPartitionStage2 implements Partition
         final LivenessInfo livenessInfo;
         final DeletionTime deletion;
         final long minLocalDeletionTime;
+
+        /** The value of simple column {@code column} as stored, not copied; null if absent. */
+        public ByteBuffer storedValue(ColumnMetadata column)
+        {
+            assert !column.isComplex() : column;
+            Cell<?> cell = (Cell<?>) BTree.<Object>find(columnsBTree, ColumnMetadata.asymmetricColumnDataComparator,
+                                                        column);
+            return cell != null ? cell.buffer() : null;
+        }
 
         RowData(Object[] columnsBTree, LivenessInfo livenessInfo, DeletionTime deletion)
         {

@@ -18,6 +18,7 @@
 
 package org.apache.cassandra.db.memtable;
 
+import java.nio.ByteBuffer;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -29,12 +30,15 @@ import org.apache.cassandra.concurrent.ImmediateExecutor;
 import org.apache.cassandra.concurrent.ScheduledExecutors;
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.ClusteringComparator;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.commitlog.CommitLogPosition;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.index.transactions.UpdateTransaction;
+import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.TableMetadataRef;
 import org.apache.cassandra.utils.Clock;
@@ -77,6 +81,9 @@ public abstract class AbstractAllocatorMemtable extends AbstractMemtableWithComm
     public final Factory initialFactory;
 
     private final long creationNano = Clock.Global.nanoTime();
+
+    // set before any of this memtable's memory is freed, so readers of its cells can tell
+    private volatile boolean discarded;
 
     /**
      * Keeps an estimate of the average row size in this memtable, computed from a small sample of rows.
@@ -217,6 +224,20 @@ public abstract class AbstractAllocatorMemtable extends AbstractMemtableWithComm
         throw new AssertionError("performSnapshot must be implemented if shouldSwitch(SNAPSHOT) can return false.");
     }
 
+    /**
+     * Every allocator memtable keeps its cells in place ({@link #keepsCellValuesInPlace}), so each must read them; see
+     * {@link Memtable#getStoredCellValue}.
+     */
+    @Override
+    public abstract ByteBuffer getStoredCellValue(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column);
+
+    /** Allocator memtables never reuse memory before they are discarded, so every cell they store stays in place. */
+    @Override
+    public boolean keepsCellValuesInPlace()
+    {
+        return true;
+    }
+
     public void switchOut(OpOrder.Barrier writeBarrier, AtomicReference<CommitLogPosition> commitLogUpperBound)
     {
         super.switchOut(writeBarrier, commitLogUpperBound);
@@ -225,8 +246,15 @@ public abstract class AbstractAllocatorMemtable extends AbstractMemtableWithComm
 
     public void discard()
     {
+        discarded = true;
         super.discard();
         allocator.setDiscarded();
+    }
+
+    @Override
+    public boolean isDiscarded()
+    {
+        return discarded;
     }
 
     public String toString()

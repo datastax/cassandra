@@ -18,7 +18,9 @@
 
 package org.apache.cassandra.db.memtable;
 
+import java.nio.ByteBuffer;
 import java.util.concurrent.atomic.AtomicReference;
+import javax.annotation.Nullable;
 import javax.annotation.concurrent.NotThreadSafe;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -423,6 +425,39 @@ public interface Memtable extends Comparable<Memtable>, UnfilteredSource, CellSo
      *                compatibility with memtable implementations built against this release series.
      */
     void markExtraOnHeapUsed(long additionalSpace, OpOrder.Group opGroup);
+
+    /** Returned by {@link #getStoredCellValue} for a cell this memtable does not hold at a fixed location. */
+    ByteBuffer NOT_IN_PLACE = ByteBuffer.allocate(0).asReadOnlyBuffer();
+
+    /**
+     * The value of a cell as this memtable stores it, read in place rather than copied, for an index that refers to
+     * stored values instead of keeping its own copies. If this returns a buffer other than {@link #NOT_IN_PLACE}, the
+     * memtable guarantees that the value stays in the same on-heap buffer or direct memory address, unchanged, for the
+     * memtable's whole lifetime, including if the cell is overwritten or deleted. The buffer must not be modified.
+     * Readers must finish before the memtable is discarded (see {@link #isDiscarded}).
+     *
+     * @return null if the cell is not found, {@link #NOT_IN_PLACE} if it is not held at a fixed location
+     */
+    @Nullable
+    default ByteBuffer getStoredCellValue(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
+    {
+        return NOT_IN_PLACE;
+    }
+
+    /** Whether {@link #getStoredCellValue} reads stored cells in place, rather than always returning {@link #NOT_IN_PLACE}. */
+    default boolean keepsCellValuesInPlace()
+    {
+        return false;
+    }
+
+    /**
+     * Whether this memtable has started discarding, after which its memory, including the cells
+     * {@link #getStoredCellValue} returned, may be freed at any time.
+     */
+    default boolean isDiscarded()
+    {
+        return false;
+    }
 
     /**
      * Adjust the used off-heap space by the given size (e.g. to reflect memory used by a non-table-based index).

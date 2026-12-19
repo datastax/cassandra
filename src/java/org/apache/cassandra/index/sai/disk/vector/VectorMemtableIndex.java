@@ -40,7 +40,6 @@ import org.slf4j.LoggerFactory;
 
 import io.github.jbellis.jvector.graph.SearchResult;
 import io.github.jbellis.jvector.util.Bits;
-import io.github.jbellis.jvector.vector.VectorSimilarityFunction;
 import io.github.jbellis.jvector.vector.VectorizationProvider;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
 import io.github.jbellis.jvector.vector.types.VectorTypeSupport;
@@ -100,6 +99,46 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
         super(indexContext, mt);
         this.columnQueryMetrics = (ColumnQueryMetrics.VectorIndexMetrics) indexContext.getColumnQueryMetrics();
         this.graph = new CassandraOnHeapGraph<>(indexContext, true, mt);
+    }
+
+    /** Whether this index builds its graph with compressed codes and reranks with full-precision vectors. */
+    @VisibleForTesting
+    public boolean hasStreamingIndex()
+    {
+        return graph.hasStreamingIndex();
+    }
+
+    /** The number of distinct vectors that keep their own full-precision copy rather than reading the memtable's. */
+    @VisibleForTesting
+    public int vectorsHoldingCopies()
+    {
+        return graph.vectorsHoldingCopies();
+    }
+
+    /**
+     * The model this index's streaming index started from; null when it started cold, and for full-precision indexes.
+     * 
+     */
+    @VisibleForTesting
+    public Object streamingIndexStartModel()
+    {
+        return graph.streamingIndexStartModel();
+    }
+
+    /**
+     * Whether the streaming index has a training or encoding waiting or under way; see {@link CassandraOnHeapGraph}.
+     * 
+     */
+    @VisibleForTesting
+    public boolean isStreamingIndexTraining()
+    {
+        return graph.isStreamingIndexTraining();
+    }
+
+    /** Stops the streaming index's background work before the memtable frees its vectors; see {@link IndexContext}. */
+    public void closeStreamingIndex()
+    {
+        graph.closeStreamingIndex();
     }
 
     @Override
@@ -372,13 +411,13 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
     {
         columnQueryMetrics.onBruteForceNodesReranked(keys.size());
         // Use a sorting iterator because we often don't need to consume the entire iterator
-        var similarityFunction = indexContext.getIndexWriterConfig().getSimilarityFunction();
+        var scorer = graph.scorerFor(queryVector, indexContext.getIndexWriterConfig().getSimilarityFunction());
         return SortingIterator.createCloseable(Comparator.naturalOrder(),
                                                keys,
                                                key ->
                                                {
                                                    context.checkpoint();
-                                                   return scoreKey(similarityFunction, queryVector, key, Float.NEGATIVE_INFINITY);
+                                                   return scoreKey(scorer, key, Float.NEGATIVE_INFINITY);
                                                },
                                                Runnables.doNothing());
     }
@@ -388,21 +427,21 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
                                             float threshold,
                                             Collection<PrimaryKeyWithSortKey> collector)
     {
-        var similarityFunction = indexContext.getIndexWriterConfig().getSimilarityFunction();
+        var scorer = graph.scorerFor(queryVector, indexContext.getIndexWriterConfig().getSimilarityFunction());
         for (var key : keys)
         {
-            var scored = scoreKey(similarityFunction, queryVector, key, threshold);
+            var scored = scoreKey(scorer, key, threshold);
             if (scored != null)
                 collector.add(scored);
         }
     }
 
-    private PrimaryKeyWithScore scoreKey(VectorSimilarityFunction similarityFunction, VectorFloat<?> queryVector, PrimaryKey key, float threshold)
+    private PrimaryKeyWithScore scoreKey(CassandraOnHeapGraph.VectorScorer scorer, PrimaryKey key, float threshold)
     {
         var vector = graph.vectorForKey(key);
         if (vector == null)
             return null;
-        var score = similarityFunction.compare(queryVector, vector);
+        var score = scorer.similarityTo(vector);
         if (score < threshold)
             return null;
         return new PrimaryKeyWithScore(indexContext, memtable, key, score);

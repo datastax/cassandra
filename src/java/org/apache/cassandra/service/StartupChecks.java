@@ -160,6 +160,7 @@ public class StartupChecks
                                                                       checkLegacyAuthTables,
                                                                       checkYamlConfig,
                                                                       checkTableSettings,
+                                                                      checkSaiVectorSettings,
                                                                       new DataResurrectionCheck());
 
     private final static String WARN_SUFFIX = " This will impact your level of production support.";
@@ -910,6 +911,25 @@ public class StartupChecks
             if (!DatabaseDescriptor.getGuardrailsConfig().getWriteConsistencyLevelsDisallowed().contains(ConsistencyLevel.ANY))
                 logger.warn("Guardrails value \"{}\" for write_consistency_levels_disallowed does not contain \"ANY\". {}",
                             StringUtils.join(DatabaseDescriptor.getGuardrailsConfig().getWriteConsistencyLevelsDisallowed(), ','), WARN_SUFFIX);
+        }
+    };
+
+    public static final StartupCheck checkSaiVectorSettings = new StartupCheck()
+    {
+        @Override
+        public void execute(StartupChecksOptions options) throws StartupException
+        {
+            if (options.isDisabled(getStartupCheckType()))
+                return;
+            var kind = CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_QUANTIZATION;
+            List<String> kinds = List.of("fp", "aint8");
+            if (kinds.stream().noneMatch(kind.getString()::equalsIgnoreCase))
+                throw new StartupException(StartupException.ERR_WRONG_CONFIG,
+                                           kind.getKey() + " must be one of " + String.join(", ", kinds) + ", got " + kind.getString());
+            var training = CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_TRAINING_VECTORS;
+            if (training.getInt() < 0)
+                throw new StartupException(StartupException.ERR_WRONG_CONFIG,
+                                           training.getKey() + " must not be negative, got " + training.getInt());
         }
     };
 

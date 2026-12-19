@@ -17,6 +17,7 @@
  */
 package org.apache.cassandra.db.memtable;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -27,6 +28,7 @@ import java.util.function.Predicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.DataRange;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.DeletionInfo;
@@ -60,6 +62,7 @@ import org.apache.cassandra.index.transactions.UpdateTransaction;
 import org.apache.cassandra.io.sstable.SSTableReadsListener;
 import org.apache.cassandra.metrics.TableMetrics;
 import org.apache.cassandra.metrics.TrieMemtableMetricsView;
+import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.TableMetadataRef;
 import org.apache.cassandra.utils.ObjectSizes;
@@ -187,6 +190,19 @@ public class TrieMemtableStage2 extends AbstractTrieMemtable
         int shardIndex = boundaries.getShardForKey(key);
         Trie<Object> trie = shards[shardIndex].data.tailTrie(key);
         return createPartition(metadata(), allocator.ensureOnHeap(), key, trie);
+    }
+
+    /**
+     * Cells are cloned into this memtable's allocator when written and never modified after, and their memory is not
+     * released before the memtable is discarded, so they can be read in place until then.
+     */
+    @Override
+    public ByteBuffer getStoredCellValue(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
+    {
+        Object row = storedRowData(partitionKey, clustering, TrieBackedPartitionStage2.STATIC_CLUSTERING_PATH);
+        return row instanceof TrieBackedPartitionStage2.RowData
+               ? ((TrieBackedPartitionStage2.RowData) row).storedValue(column)
+               : null;
     }
 
     private static TrieBackedPartitionStage2 createPartition(TableMetadata metadata, EnsureOnHeap ensureOnHeap, DecoratedKey key, Trie<Object> trie)

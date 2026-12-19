@@ -58,6 +58,7 @@ import org.apache.cassandra.index.sai.disk.format.IndexComponent;
 import org.apache.cassandra.index.sai.disk.format.IndexComponents;
 import org.apache.cassandra.index.sai.disk.format.IndexDescriptor;
 import org.apache.cassandra.index.sai.disk.format.Version;
+import org.apache.cassandra.index.sai.disk.vector.CassandraOnHeapGraph;
 import org.apache.cassandra.index.sai.metrics.IndexGroupMetrics;
 import org.apache.cassandra.index.sai.metrics.TableQueryMetrics;
 import org.apache.cassandra.index.sai.metrics.TableStateMetrics;
@@ -224,6 +225,19 @@ public class StorageAttachedIndexGroup implements Index.Group, INotificationCons
         return indexers.isEmpty() ? null : new StorageAttachedIndex.IndexerAdapter()
         {
             @Override
+            public void begin()
+            {
+                CassandraOnHeapGraph.discardPendingStoredCells();
+            }
+
+            @Override
+            public void finish()
+            {
+                // the memtable has stored this write's cells, so memtable vector indexes can refer to them
+                CassandraOnHeapGraph.attachStoredCells();
+            }
+
+            @Override
             public void insertRow(Row row)
             {
                 forEach(indexer -> indexer.insertRow(row));
@@ -355,7 +369,21 @@ public class StorageAttachedIndexGroup implements Index.Group, INotificationCons
         }
         else if (notification instanceof MemtableDiscardedNotification)
         {
-            indices.forEach(index -> index.getIndexContext().discardMemtable(((MemtableDiscardedNotification) notification).memtable));
+            // every index stops reading the memtable before its memory is freed, even if another index fails to
+            Memtable memtable = ((MemtableDiscardedNotification) notification).memtable;
+            Throwable failure = null;
+            for (StorageAttachedIndex index : indices)
+            {
+                try
+                {
+                    index.getIndexContext().discardMemtable(memtable);
+                }
+                catch (Throwable t)
+                {
+                    failure = Throwables.merge(failure, t);
+                }
+            }
+            Throwables.maybeFail(failure);
         }
     }
 
