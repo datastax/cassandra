@@ -31,6 +31,7 @@ import com.google.common.base.Stopwatch;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import io.github.jbellis.jvector.quantization.AsymmetricHashing;
 import io.github.jbellis.jvector.quantization.ProductQuantization;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.db.marshal.AbstractType;
@@ -380,7 +381,26 @@ public class SSTableIndexWriter implements PerIndexWriter
     {
         SegmentBuilder builder;
 
-        if (indexContext.isVector())
+        if (CassandraOnHeapGraph.writesAshCodes(indexContext, perIndexComponents.version()))
+        {
+            // build a CompactionGraph with the newest ASH model, or, without one, with a model it trains on a sample of
+            // the segment's vectors; otherwise build on heap
+            var ash = CassandraOnHeapGraph.getAshIfPresent(indexContext);
+            // If no ASH model is available in indexes of completed sstables, check if we just wrote one in the previous segment
+            if (ash == null && !segments.isEmpty())
+                ash = maybeReadAshFromLastSegment();
+            if (V3OnDiskFormat.ENABLE_LTM_CONSTRUCTION)
+            {
+                var allRowsHaveVectors = allRowsHaveVectorsInWrittenSegments(indexContext);
+                // the segment measures whether its own vectors are unit length
+                builder = new SegmentBuilder.VectorOffHeapSegmentBuilder(perIndexComponents, rowIdOffset, keyCount, ash, false, allRowsHaveVectors, limiter);
+            }
+            else
+            {
+                builder = new SegmentBuilder.VectorOnHeapSegmentBuilder(perIndexComponents, rowIdOffset, keyCount, limiter);
+            }
+        }
+        else if (indexContext.isVector())
         {
             // if we have a PQ instance available, we can use it to build a CompactionGraph;
             // otherwise, build on heap (which will create PQ for next time, if we have enough vectors)
@@ -433,6 +453,34 @@ public class SSTableIndexWriter implements PerIndexWriter
             }
         }
         return true;
+    }
+
+    /** The ASH model of the last segment this build wrote, or null if that segment has none (e.g. too few rows). */
+    private AsymmetricHashing maybeReadAshFromLastSegment() throws IOException
+    {
+        var ashMetadata = segments.get(segments.size() - 1).componentMetadatas.getOptional(IndexComponentType.ASH);
+        if (ashMetadata == null)
+            return null;
+
+        var fhBuilder = StorageProvider.instance.indexBuildTimeFileHandleBuilderFor(perIndexComponents.get(IndexComponentType.ASH));
+        try (var fh = fhBuilder.complete();
+             var reader = fh.createReader())
+        {
+            // the same header as the PQ component, then the model, whether or not the codes follow it (unfused)
+            reader.seek(ashMetadata.offset);
+            if (reader.readInt() == CassandraDiskAnn.PQ_MAGIC)
+            {
+                reader.readInt(); // skip over version
+                reader.readBoolean(); // skip over unitVectors
+            }
+            else
+            {
+                reader.seek(ashMetadata.offset);
+            }
+            if (CompressionType.values()[reader.readByte()] != CompressionType.ASH)
+                return null;
+            return AsymmetricHashing.load(reader);
+        }
     }
 
     private CassandraOnHeapGraph.PqInfo maybeReadPqFromLastSegment() throws IOException

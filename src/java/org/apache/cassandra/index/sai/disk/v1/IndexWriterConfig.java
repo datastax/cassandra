@@ -52,6 +52,8 @@ public class IndexWriterConfig
     public static final String ENABLE_HIERARCHY = "enable_hierarchy";
     public static final String QUANTIZATION = "quantization";
     public static final String QUANTIZED_BYTES = "quantized_bytes";
+    public static final String QUANTIZED_DIMS = "quantized_dims";
+    public static final String BITS_PER_DIM = "bits_per_dim";
     public static final String SIMILARITY_FUNCTION = "similarity_function";
     public static final String SOURCE_MODEL = "source_model";
     public static final String OPTIMIZE_FOR = "optimize_for"; // unused, retained for compatibility w/ old schemas
@@ -63,6 +65,9 @@ public class IndexWriterConfig
     public static final int DEFAULT_CONSTRUCTION_BEAM_WIDTH = 100;
     public static final boolean DEFAULT_ENABLE_HIERARCHY = false;
     public static final Quantization DEFAULT_QUANTIZATION = Quantization.PQ;
+    public static final int DEFAULT_BITS_PER_DIM = 2;
+    // the most stored bits per projected dimension that ASH supports
+    public static final int MAXIMUM_BITS_PER_DIM = 9;
 
     public static final int MAX_TOP_K = SAI_VECTOR_SEARCH_MAX_TOP_K.getInt();
 
@@ -105,12 +110,16 @@ public class IndexWriterConfig
     private final boolean enableHierarchy; // defaults to false
     private final Quantization quantizationType; // defaults to PQ
     private final Integer quantizedBytes; // PQ code bytes; see getPreferredCompression
+    private final Integer quantizedDims; // projected dimensions of ASH codes; see getQuantizedDims
+    private final Integer bitsPerDim; // stored bits per projected dimension of ASH codes; defaults to 2
 
     /** How an index quantizes its vectors on disk, set with the {@code quantization} index option. */
     public enum Quantization
     {
         /** Product quantization of {@code quantized_bytes} bytes, else sized by the source model. */
-        PQ
+        PQ,
+        /** ASH codes of {@code quantized_dims} projected dimensions, {@code bits_per_dim} bits each. */
+        ASH
     }
 
     public IndexWriterConfig(String indexName,
@@ -151,7 +160,7 @@ public class IndexWriterConfig
                              boolean enableHierarchy)
     {
         this(indexName, bkdPostingsSkip, bkdPostingsMinLeaves, maximumNodeConnections, constructionBeamWidth,
-             similarityFunction, sourceModel, neighborhoodOverflow, alpha, enableHierarchy, DEFAULT_QUANTIZATION, null);
+             similarityFunction, sourceModel, neighborhoodOverflow, alpha, enableHierarchy, DEFAULT_QUANTIZATION, null, null, null);
     }
 
     public IndexWriterConfig(String indexName,
@@ -165,7 +174,9 @@ public class IndexWriterConfig
                              Float alpha,
                              boolean enableHierarchy,
                              Quantization quantization,
-                             Integer quantizedBytes)
+                             Integer quantizedBytes,
+                             Integer quantizedDims,
+                             Integer bitsPerDim)
     {
         this.indexName = indexName;
         this.bkdPostingsSkip = bkdPostingsSkip;
@@ -179,6 +190,8 @@ public class IndexWriterConfig
         this.enableHierarchy = enableHierarchy;
         this.quantizationType = quantization;
         this.quantizedBytes = quantizedBytes;
+        this.quantizedDims = quantizedDims;
+        this.bitsPerDim = bitsPerDim;
     }
 
     public String getIndexName()
@@ -270,6 +283,23 @@ public class IndexWriterConfig
                && (quantizedBytes == null || vc.getCompressedSize() == quantizedBytes);
     }
 
+    /**
+     * The projected dimensions of ASH codes for vectors of {@code dimension} dimensions: by default half of them from
+     * 256 dimensions up, and all of them below.
+     */
+    public int getQuantizedDims(int dimension)
+    {
+        if (quantizedDims != null)
+            return quantizedDims;
+        return dimension >= 256 ? dimension / 2 : dimension;
+    }
+
+    /** The stored bits per projected dimension of ASH codes. */
+    public int getBitsPerDim()
+    {
+        return bitsPerDim == null ? DEFAULT_BITS_PER_DIM : bitsPerDim;
+    }
+
     public static IndexWriterConfig fromOptions(String indexName, AbstractType<?> type, Map<String, String> options)
     {
         int minLeaves = DEFAULT_POSTING_LIST_MIN_LEAVES;
@@ -284,9 +314,12 @@ public class IndexWriterConfig
         boolean enableHierarchy = DEFAULT_ENABLE_HIERARCHY;
         Quantization quantization = DEFAULT_QUANTIZATION;
         Integer quantizedBytes = null;
+        Integer quantizedDims = null;
+        Integer bitsPerDim = null;
 
         // the BKD options below skip the vector option checks
-        if (!type.isVector() && (options.get(QUANTIZATION) != null || options.get(QUANTIZED_BYTES) != null))
+        if (!type.isVector() && (options.get(QUANTIZATION) != null || options.get(QUANTIZED_BYTES) != null
+                                 || options.get(QUANTIZED_DIMS) != null || options.get(BITS_PER_DIM) != null))
             throw new InvalidRequestException(String.format("CQL type %s cannot have vector options", type.asCQL3Type()));
 
         if (options.get(POSTING_LIST_LVL_MIN_LEAVES) != null || options.get(POSTING_LIST_LVL_SKIP_OPTION) != null)
@@ -335,7 +368,9 @@ public class IndexWriterConfig
                  options.get(ALPHA) != null ||
                  options.get(ENABLE_HIERARCHY) != null ||
                  options.get(QUANTIZATION) != null ||
-                 options.get(QUANTIZED_BYTES) != null)
+                 options.get(QUANTIZED_BYTES) != null ||
+                 options.get(QUANTIZED_DIMS) != null ||
+                 options.get(BITS_PER_DIM) != null)
         {
             if (!type.isVector())
                 throw new InvalidRequestException(String.format("CQL type %s cannot have vector options", type.asCQL3Type()));
@@ -444,11 +479,16 @@ public class IndexWriterConfig
             }
 
             quantization = parseQuantization(options.get(QUANTIZATION), indexName);
+            if (quantization == Quantization.ASH && ((VectorType<?>) type).dimension < 2)
+                throw new InvalidRequestException(String.format("ASH quantization requires vectors of at least 2 dimensions%s",
+                                                              forIndex(indexName)));
 
             quantizedBytes = quantizationOption(options, QUANTIZED_BYTES, Quantization.PQ, quantization, 1, ((VectorType<?>) type).dimension, indexName);
+            quantizedDims = quantizationOption(options, QUANTIZED_DIMS, Quantization.ASH, quantization, 1, ((VectorType<?>) type).dimension, indexName);
+            bitsPerDim = quantizationOption(options, BITS_PER_DIM, Quantization.ASH, quantization, 1, MAXIMUM_BITS_PER_DIM, indexName);
         }
 
-        return new IndexWriterConfig(indexName, skip, minLeaves, maximumNodeConnections, queueSize, similarityFunction, sourceModel, neighborhoodOverflow, alpha, enableHierarchy, quantization, quantizedBytes);
+        return new IndexWriterConfig(indexName, skip, minLeaves, maximumNodeConnections, queueSize, similarityFunction, sourceModel, neighborhoodOverflow, alpha, enableHierarchy, quantization, quantizedBytes, quantizedDims, bitsPerDim);
     }
 
     /**
@@ -523,7 +563,7 @@ public class IndexWriterConfig
     @Override
     public String toString()
     {
-        return String.format("IndexWriterConfig{%s=%d, %s=%d, %s=%d, %s=%d, %s=%s, %s=%s, %s=%f, %s=%f, %s=%b, %s=%s, %s=%s}",
+        return String.format("IndexWriterConfig{%s=%d, %s=%d, %s=%d, %s=%d, %s=%s, %s=%s, %s=%f, %s=%f, %s=%b, %s=%s, %s=%s, %s=%s, %s=%s}",
                              POSTING_LIST_LVL_SKIP_OPTION, bkdPostingsSkip,
                              POSTING_LIST_LVL_MIN_LEAVES, bkdPostingsMinLeaves,
                              MAXIMUM_NODE_CONNECTIONS, maximumNodeConnections,
@@ -534,6 +574,8 @@ public class IndexWriterConfig
                              ALPHA, alpha,
                              ENABLE_HIERARCHY, enableHierarchy,
                              QUANTIZATION, quantizationType,
-                             QUANTIZED_BYTES, quantizedBytes);
+                             QUANTIZED_BYTES, quantizedBytes,
+                             QUANTIZED_DIMS, quantizedDims,
+                             BITS_PER_DIM, bitsPerDim);
     }
 }

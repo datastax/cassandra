@@ -57,11 +57,13 @@ import io.github.jbellis.jvector.graph.disk.OrdinalMapper;
 import io.github.jbellis.jvector.graph.disk.RandomAccessOnDiskGraphIndexWriter;
 import io.github.jbellis.jvector.graph.disk.feature.Feature;
 import io.github.jbellis.jvector.graph.disk.feature.FeatureId;
+import io.github.jbellis.jvector.graph.disk.feature.FusedASH;
 import io.github.jbellis.jvector.graph.disk.feature.FusedPQ;
 import io.github.jbellis.jvector.graph.disk.feature.InlineVectors;
 import io.github.jbellis.jvector.graph.disk.feature.NVQ;
 import io.github.jbellis.jvector.graph.similarity.BuildScoreProvider;
 import io.github.jbellis.jvector.graph.similarity.DefaultSearchScoreProvider;
+import io.github.jbellis.jvector.quantization.AsymmetricHashing;
 import io.github.jbellis.jvector.quantization.CompressedVectors;
 import io.github.jbellis.jvector.quantization.PQVectors;
 import io.github.jbellis.jvector.quantization.NVQuantization;
@@ -89,10 +91,12 @@ import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.QueryContext;
 import org.apache.cassandra.index.sai.SSTableIndex;
+import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.sai.disk.format.IndexComponent;
 import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
 import org.apache.cassandra.index.sai.disk.format.IndexComponents;
 import org.apache.cassandra.index.sai.disk.format.Version;
+import org.apache.cassandra.index.sai.disk.v1.IndexWriterConfig;
 import org.apache.cassandra.index.sai.disk.v1.Segment;
 import org.apache.cassandra.index.sai.disk.v1.SegmentMetadata;
 import org.apache.cassandra.index.sai.disk.v2.V2VectorIndexSearcher;
@@ -817,7 +821,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
         long termsOffset = SAICodecUtils.headerSize();
         if (indexFile.exists())
             termsOffset += indexFile.length();
-        try (var pqOutput = perIndexComponents.addOrGet(IndexComponentType.PQ).openOutput(true);
+        var codesComponent = writesAshCodes(perIndexComponents.context(), perIndexComponents.version()) ? IndexComponentType.ASH : IndexComponentType.PQ;
+        try (var pqOutput = perIndexComponents.addOrGet(codesComponent).openOutput(true);
              var postingsOutput = perIndexComponents.addOrGet(IndexComponentType.POSTING_LISTS).openOutput(true))
         {
             SAICodecUtils.writeHeader(pqOutput);
@@ -826,9 +831,13 @@ public class CassandraOnHeapGraph<T> implements Accountable
             // Write fused unless we don't meet some criteria (will be determined in the writePQ method)
             boolean writeFusedPQ = JVectorVersionUtil.shouldWriteFused(perIndexComponents.version());
 
-            // compute and write PQ
+            // compute and write PQ, or write the ASH codes the index kept
             long pqOffset = pqOutput.getFilePointer();
-            var compressor = writePQ(pqOutput.asSequentialWriter(), remappedPostings, perIndexComponents.context(), writeFusedPQ);
+            VectorCompressor<?> compressor = null;
+            if (codesComponent == IndexComponentType.ASH)
+                compressor = writeAsh(pqOutput.asSequentialWriter(), remappedPostings, perIndexComponents.version());
+            else
+                compressor = writePQ(pqOutput.asSequentialWriter(), remappedPostings, perIndexComponents.context(), writeFusedPQ);
             long pqLength = pqOutput.getFilePointer() - pqOffset;
 
             // write postings
@@ -878,10 +887,16 @@ public class CassandraOnHeapGraph<T> implements Accountable
                 SAICodecUtils.writeFooter(postingsOutput);
 
                 // add components to the metadata map
-                return createMetadataMap(termsOffset, termsLength, postingsOffset, postingsLength, pqOffset, pqLength);
+                return createMetadataMap(termsOffset, termsLength, postingsOffset, postingsLength, codesComponent, pqOffset, pqLength);
             }
         }
     }
+
+    /**
+     * Page size that graph records are aligned to on JVector file format 7 and later; JVector pads the graph's
+     * header so its records line up with the pages of the whole file.
+     */
+    static final int GRAPH_PAGE_BYTES = 4096;
 
     private RandomAccessOnDiskGraphIndexWriter createIndexWriter(File indexFile, long termsOffset, IndexContext context, Version version, OrdinalMapper ordinalMapper, VectorCompressor<?> compressor, NVQuantization nvq) throws IOException
     {
@@ -902,9 +917,13 @@ public class CassandraOnHeapGraph<T> implements Accountable
             .withVersion(version.onDiskFormat().jvectorFileFormatVersion())
             .withMapper(ordinalMapper)
             .with(nvq != null ? new NVQ(nvq) : new InlineVectors(vectorValues.dimension()));
+        if (version.onDiskFormat().jvectorFileFormatVersion() >= 7)
+            indexWriterBuilder.withPageAlignment(GRAPH_PAGE_BYTES);
 
         if (compressor instanceof ProductQuantization && JVectorVersionUtil.shouldWriteFused(version))
             indexWriterBuilder.with(new FusedPQ(context.getIndexWriterConfig().getAnnMaxDegree(), (ProductQuantization) compressor));
+        else if (compressor instanceof AsymmetricHashing && JVectorVersionUtil.shouldWriteFused(version))
+            indexWriterBuilder.with(new FusedASH(context.getIndexWriterConfig().getAnnMaxDegree(), (AsymmetricHashing) compressor));
 
         var writer = indexWriterBuilder.build();
         recordGraphWriter(writer, parallelThreads, parallelDirectBuffers);
@@ -967,13 +986,14 @@ public class CassandraOnHeapGraph<T> implements Accountable
                            .getBoolean(CassandraRelevantProperties.SAI_ENCODE_AND_WRITE_VECTOR_GRAPH_IN_PARALLEL_USE_DIRECT_BUFFERS.getBoolean()));
     }
 
-    static SegmentMetadata.ComponentMetadataMap createMetadataMap(long termsOffset, long termsLength, long postingsOffset, long postingsLength, long pqOffset, long pqLength)
+    static SegmentMetadata.ComponentMetadataMap createMetadataMap(long termsOffset, long termsLength, long postingsOffset, long postingsLength,
+                                                                  IndexComponentType codesComponent, long pqOffset, long pqLength)
     {
         SegmentMetadata.ComponentMetadataMap metadataMap = new SegmentMetadata.ComponentMetadataMap();
         metadataMap.put(IndexComponentType.TERMS_DATA, -1, termsOffset, termsLength, Map.of());
         metadataMap.put(IndexComponentType.POSTING_LISTS, -1, postingsOffset, postingsLength, Map.of());
         Map<String, String> vectorConfigs = Map.of("SEGMENT_ID", ByteBufferUtil.bytesToHex(ByteBuffer.wrap(StringHelper.randomId())));
-        metadataMap.put(IndexComponentType.PQ, -1, pqOffset, pqLength, vectorConfigs);
+        metadataMap.put(codesComponent, -1, pqOffset, pqLength, vectorConfigs);
         return metadataMap;
     }
 
@@ -1006,6 +1026,12 @@ public class CassandraOnHeapGraph<T> implements Accountable
             }
             features.put(FeatureId.FUSED_PQ, nodeId -> new FusedPQ.State(view, pqVectors::get, nodeId));
         }
+        else if (compressor instanceof AsymmetricHashing)
+        {
+            // writeAsh returns the model only for fused codes; the codes are encoded now, as PQ does above
+            var codes = CompactionGraph.encodeAsh((AsymmetricHashing) compressor, vectorValues);
+            features.put(FeatureId.FUSED_ASH, nodeId -> new FusedASH.State(view, codes, nodeId));
+        }
 
         return features;
     }
@@ -1015,6 +1041,104 @@ public class CassandraOnHeapGraph<T> implements Accountable
      * "Best" means the most recent one that hits the row count target of {@link ProductQuantization#MAX_PQ_TRAINING_SET_SIZE},
      * or the one with the most rows if none are larger than that.
      */
+    /**
+     * Whether the index writes ASH codes in place of PQ: it has ASH quantization, which never changes. Writing an ASH
+     * index with a version below {@link Version#ASH_EARLIEST} fails rather than writing PQ.
+     */
+    public static boolean writesAshCodes(IndexContext context, Version version)
+    {
+        if (!context.isVector() || context.getIndexWriterConfig().getQuantization() != IndexWriterConfig.Quantization.ASH)
+            return false;
+        if (!version.onOrAfter(Version.ASH_EARLIEST))
+            throw new IllegalStateException(context.logMessage(StorageAttachedIndex.ashUnsupportedByCurrentVersionError(version)));
+        return true;
+    }
+
+    /** The size of the ASH codes of an index of vectors of {@code dimension} dimensions, header included. */
+    static int ashEncodedBits(IndexWriterConfig config, int dimension)
+    {
+        return AsymmetricHashing.HEADER_BITS + config.getBitsPerDim() * config.getQuantizedDims(dimension);
+    }
+
+    /**
+     * The ASH model of the newest flushed segment that has one with this index's code size and bits per dimension, so
+     * a flush or compaction starts from it instead of training its own; null if there is none.
+     */
+    public static AsymmetricHashing getAshIfPresent(IndexContext indexContext)
+    {
+        var config = indexContext.getIndexWriterConfig();
+        int encodedBits = ashEncodedBits(config, ((VectorType<?>) indexContext.getValidator()).dimension);
+        var view = indexContext.getReferencedView(TimeUnit.SECONDS.toNanos(5));
+        if (view == null)
+        {
+            logger.warn("Unable to get view of already built indexes for {}", indexContext);
+            return null;
+        }
+
+        try
+        {
+            var indexes = new ArrayList<>(view.getIndexes());
+            indexes.sort(Comparator.comparing(SSTableIndex::getSSTable, CompactionSSTable.maxTimestampDescending));
+            for (SSTableIndex index : indexes)
+            {
+                for (Segment segment : index.getSegments())
+                {
+                    var graph = ((V2VectorIndexSearcher) segment.getIndexSearcher()).graph;
+                    if (graph.getCompression().type != CompressionType.ASH)
+                        continue;
+                    var model = graph.getAsh();
+                    if (model.encodedBits == encodedBits && model.bitsPerDimension == config.getBitsPerDim())
+                        return model;
+                }
+            }
+            return null;
+        }
+        finally
+        {
+            view.release();
+        }
+    }
+
+    /**
+     * Writes the ASH model and the codes of the vectors this index writes, in new-ordinal order. With fused codes, which
+     * the graph holds with each node's neighbors, only the model is written, and it is returned for the graph writer;
+     * otherwise returns null.
+     */
+    private AsymmetricHashing writeAsh(SequentialWriter writer, V5VectorPostingsWriter.RemappedPostings remapped, Version version) throws IOException
+    {
+        AsymmetricHashing ash = ashModelForFlush();
+        writePqHeader(writer, allVectorsAreUnitLength, CompressionType.ASH, version);
+        int format = version.onDiskFormat().jvectorFileFormatVersion();
+        if (JVectorVersionUtil.shouldWriteFused(version))
+        {
+            ash.write(writer, format);
+            return ash;
+        }
+        CompactionGraph.encodeAsh(ash, vectorValues).write(writer, format, newToOld(remapped));
+        return null;
+    }
+
+    /** Each written ordinal's ordinal in this index, {@link OrdinalMapper#OMITTED} at gaps. */
+    private static int[] newToOld(V5VectorPostingsWriter.RemappedPostings remapped)
+    {
+        int[] newToOld = new int[remapped.maxNewOrdinal + 1];
+        for (int i = 0; i < newToOld.length; i++)
+            newToOld[i] = remapped.ordinalMapper.newToOld(i);
+        return newToOld;
+    }
+
+    /**
+     * The ASH model a flush or index build encodes its vectors with, as PQ flushes do: the newest flushed model of the
+     * index's code size, else one trained on the index's vectors.
+     */
+    private AsymmetricHashing ashModelForFlush() throws IOException
+    {
+        var onDisk = getAshIfPresent(context);
+        if (onDisk != null && onDisk.similarityFunction() == similarityFunction)
+            return onDisk;
+        return CompactionGraph.trainAsh(vectorValues, context, similarityFunction);
+    }
+
     public static PqInfo getPqIfPresent(IndexContext indexContext, Function<VectorCompression, Boolean> matcher)
     {
         // Retrieve the first compressed vectors for a segment with at least MAX_PQ_TRAINING_SET_SIZE rows
