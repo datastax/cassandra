@@ -273,14 +273,17 @@ cover the other replicas, so make no grant change between the preflight and the 
   ([RUNBOOK-DSE6.md](RUNBOOK-DSE6.md) section 3b step 3). Like DSE, HCD 2.0 starts with it only when an authorizer
   that requires authorization is configured; DSE's settings that enforce authentication and authorization become
   HCD 2.0's (`AUTH_CONFIG_CHANGE`).
-- **`AUTH_SCHEME`**, blocking: `DSE authentication or role management HCD 2.0 does not have: <list>` (LDAP or Kerberos
-  schemes, LDAP role management, any other `com.datastax.bdp.` class). Move every role to internal authentication on
-  DSE (`default_scheme: internal` without `other_schemes`, `mode: internal`).
+- **`AUTH_SCHEME`**, blocking: `DSE authentication or role management HCD 2.0 does not have: <list>` (with
+  authentication enabled, any scheme other than `internal`, such as LDAP, Kerberos or DSE 6.9's OIDC; a role management
+  `mode` or a value of `mode_by_authentication` other than `internal`; any other `com.datastax.bdp.` class). Move every
+  role to internal authentication on DSE (`default_scheme: internal` without `other_schemes`, `mode: internal`, no
+  `mode_by_authentication` value other than `internal`).
 - **`AUTH_CONFIG_CHANGE`**, warning: `DSE security classes HCD 2.0 does not have: <list>` (`DseAuthenticator`,
   `DseRoleManager`, `DseAuthorizer` in their internal modes; reported only without `AUTH_SCHEME`). Set their HCD 2.0
   counterparts in HCD 2.0's `cassandra.yaml` (runbook section 3b step 3); the roles and grants are kept.
-- **`UNSUPPORTED_AUTH_CLASS`**, warning: `the authenticator <class> is not in HCD 2.0`. Put its jar, built against
-  HCD 2.0, in HCD 2.0's `lib` directory, or use `PasswordAuthenticator`.
+- **`UNSUPPORTED_AUTH_CLASS`**, warning: `the authenticator <class> is not in HCD 2.0` (or `the authorizer ...`, `the
+  role manager ...`). Put its jar, built against HCD 2.0, in HCD 2.0's `lib` directory, or use `PasswordAuthenticator`,
+  `CassandraAuthorizer` or `CassandraRoleManager`.
 - **`TRANSITIONAL_MODE`**, warning: `authentication_options.transitional_mode is <m> in dse.yaml`. Make every client
   log in with valid credentials, then `transitional_mode: disabled`.
 - **`PROXY_GRANT`**, warning: `DSE proxy authentication grants: <list>`. DSE, 5.1 included, grants `PROXY.EXECUTE`

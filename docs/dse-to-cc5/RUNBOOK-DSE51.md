@@ -132,8 +132,8 @@ fast on them:
    does not have, such as `UNMASK` and `SELECT_MASKED`, with the client warning `<permissions> not granted to role
    '<role>' on <resource>: storage_compatibility_mode DSE_5_1 writes only the permissions DSE has`, until the switch to
    `UPGRADING`.
-3. **Authentication:** only DSE's internal scheme. LDAP, Kerberos and LDAP role management block the upgrade
-   (preflight); the classes become `PasswordAuthenticator`, `CassandraRoleManager` and `CassandraAuthorizer` (the
+3. **Authentication:** only DSE's internal scheme and role management. LDAP, Kerberos and any role management mode
+   other than `internal` block the upgrade (preflight); the classes become `PasswordAuthenticator`, `CassandraRoleManager` and `CassandraAuthorizer` (the
    security classes of [RUNBOOK-DSE6.md section 3b step 3](RUNBOOK-DSE6.md#s3b-step3)).
 4. **From the preflight until the end of the upgrade, run no `GRANT`, `REVOKE`, `RESTRICT ROWS` or `UNRESTRICT ROWS`
    and no role change on any node.** An upgraded node checks DSE 5.1's access controls once, at its start, on its own
@@ -1355,7 +1355,7 @@ brackets); "refuses" means an upgraded node also refuses to start, "fails" that 
 | Thrift (`start_rpc`) | section 1 item 3 | blocks [`THRIFT`] |
 | A second native port (`native_transport_port_ssl`) | section 1 item 4 | blocks [`NATIVE_PORTS`] |
 | `-Dcassandra.force_3_0_protocol_version=true`, `-Denable-old-dse-state=true` | remove them from the JVM options | blocks [`JVM_OPTIONS`] |
-| LDAP or Kerberos, LDAP role management, other DSE security classes | internal authentication | blocks [`AUTH_SCHEME`] |
+| LDAP or Kerberos, role management other than internal, other DSE security classes | internal authentication | blocks [`AUTH_SCHEME`] |
 | Encrypted tables | decrypt (`ALTER TABLE … WITH compression = {'class': 'LZ4Compressor'}`, then `nodetool upgradesstables -a` on every node) | blocks [`TDE_TABLE`], refuses |
 | `system_info_encryption` in `dse.yaml` (DSE 5.1 then encrypts `system.batches`, `system.paxos`, its commit log, saved caches and hints files) | `enabled: false` under `system_info_encryption`; step 4's restart on every node, with the `system_key_directory` still in place; then `nodetool upgradesstables -a system batches paxos` on every node, and the wait until the hints files written before are delivered | blocks [`TDE_TABLE`, `HINTS_COMPRESSION` for the files left] |
 | `transparent_data_encryption_options` in `cassandra.yaml` (DSE 5.1 then encrypts its commit log) | `enabled: false`; step 4's restart on every node, with the keystore it names still in place | blocks [`TDE_COMMITLOG`] |

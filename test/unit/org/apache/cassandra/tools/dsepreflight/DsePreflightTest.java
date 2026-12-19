@@ -1096,6 +1096,70 @@ public class DsePreflightTest
         assertThat(run.codes(Finding.Severity.WARNING)).doesNotContain("AUTH_CONFIG_CHANGE");
     }
 
+    /**
+     * DSE 6.9's OIDC, as a scheme or as the role mode, blocks as any scheme or role mode other than internal does,
+     * including a mode by authentication scheme; an internal one is a change only.
+     */
+    @Test
+    public void oidcAndExternalRolesByAuthenticationBlock() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.editYaml("dse.yaml", yaml -> {
+            Map<String, Object> authentication = section(yaml, "authentication_options");
+            authentication.put("default_scheme", "oidc");
+            authentication.put("other_schemes", List.of("internal"));
+            Map<String, Object> roles = section(yaml, "role_management_options");
+            roles.put("mode", "oidc");
+            Map<String, Object> byAuthentication = new LinkedHashMap<>();
+            byAuthentication.put("internal", "ldap");
+            byAuthentication.put("ldap", null);
+            roles.put("mode_by_authentication", byAuthentication);
+        });
+        Run run = assertBlocked(run(node), "AUTH_SCHEME");
+        assertThat(run.messages("AUTH_SCHEME"))
+        .isEqualTo("DSE authentication or role management HCD 2.0 does not have: authentication_options in dse.yaml " +
+                   "uses the schemes [oidc] (default_scheme oidc, other_schemes [internal]), " +
+                   "role_management_options.mode is oidc in dse.yaml, " +
+                   "role_management_options.mode_by_authentication.internal is ldap in dse.yaml");
+
+        // a blank scheme is no scheme
+        node.editYaml("dse.yaml", yaml -> {
+            Map<String, Object> authentication = section(yaml, "authentication_options");
+            authentication.put("default_scheme", "internal");
+            authentication.put("other_schemes", List.of("", "INTERNAL"));
+            Map<String, Object> roles = section(yaml, "role_management_options");
+            roles.put("mode", "internal");
+            Map<String, Object> byAuthentication = new LinkedHashMap<>();
+            byAuthentication.put("internal", "internal");
+            byAuthentication.put("ldap", null);
+            roles.put("mode_by_authentication", byAuthentication);
+        });
+        Run internal = assertReady(run(node));
+        assertThat(internal.messages("AUTH_CONFIG_CHANGE"))
+        .contains("role_manager: CassandraRoleManager (was com.datastax.bdp.cassandra.auth.DseRoleManager in mode " +
+                  "internal)");
+    }
+
+    /** A non-DSE authorizer or role manager that HCD 2.0 does not have warns, as such an authenticator does. */
+    @Test
+    public void securityClassesHcdDoesNotHaveWarn() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.editYaml("cassandra.yaml", yaml -> {
+            yaml.put("authorizer", "com.example.NoSuchAuthorizer");
+            yaml.put("role_manager", "com.example.NoSuchRoleManager");
+        });
+        assertThat(run(node).messages("UNSUPPORTED_AUTH_CLASS"))
+        .isEqualTo("the role manager com.example.NoSuchRoleManager is not in HCD 2.0\n" +
+                   "the authorizer com.example.NoSuchAuthorizer is not in HCD 2.0");
+
+        node.editYaml("cassandra.yaml", yaml -> {
+            yaml.put("authorizer", "CassandraAuthorizer");
+            yaml.put("role_manager", "org.apache.cassandra.auth.CassandraRoleManager");
+        });
+        assertThat(run(node).findings("UNSUPPORTED_AUTH_CLASS")).isEmpty();
+    }
+
     @Test
     public void loneWriteGrantsDsePermissionsAndDelegationsWarn() throws IOException
     {
