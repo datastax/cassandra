@@ -46,8 +46,9 @@ import org.apache.cassandra.utils.JsonUtils;
  * DSE 5.1 that encrypts, one that cannot be built here, a block too large).
  * <p>
  * It serves the DSE 6 nodes too, for the version-1 files HCD 2.0 writes in the DSE 6 modes
- * ({@link #check(Path, String)}): DSE 6 is assumed to frame and set aside these files as DSE 5.1 does, and builds
- * the same compressors.
+ * ({@link #checkForDse6(Path)}): DSE 6 is assumed to frame and set aside these files as DSE 5.1 does, and builds
+ * the same compressors; it decodes each of their hints before checking its checksum, so a hint whose checksum does
+ * not match makes such a file damaged.
  */
 public final class Dse51HintsFileCheck
 {
@@ -108,11 +109,20 @@ public final class Dse51HintsFileCheck
     /** Reads the file, whose descriptor the caller has read; throws when it cannot be read. */
     public static Outcome check(Path file) throws IOException
     {
-        return check(file, "DSE 5.1");
+        return check(file, "DSE 5.1", false);
     }
 
-    /** As {@link #check(Path)}, for the DSE release {@code release} names in the reasons. */
-    public static Outcome check(Path file, String release) throws IOException
+    /** As {@link #check(Path)}, for a file HCD 2.0 wrote in a DSE 6 mode, which DSE 6 decodes to deliver. */
+    public static Outcome checkForDse6(Path file) throws IOException
+    {
+        return check(file, "DSE 6", true);
+    }
+
+    /**
+     * As {@link #check(Path)}, for the DSE release {@code release} names in the reasons; with
+     * {@code decodedBeforeChecksum}, that release decodes each hint before checking its checksum.
+     */
+    private static Outcome check(Path file, String release, boolean decodedBeforeChecksum) throws IOException
     {
         long fileSize = Files.size(file);
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(file))))
@@ -136,7 +146,7 @@ public final class Dse51HintsFileCheck
                                    null);
             // DSE 5.1's descriptor reader fails on a null compression, and the node stops at start
             if (!params.containsKey("compression"))
-                return readEntries(in, null);
+                return readEntries(in, null, decodedBeforeChecksum);
             Object compression = params.get("compression");
             if (!(compression instanceof Map))
                 return damaged("its compression " + compression + " is not a class with options");
@@ -169,12 +179,17 @@ public final class Dse51HintsFileCheck
             {
                 return new Outcome(null, "its compressor " + name + " cannot be built here: " + e, null);
             }
-            return readEntries(in, new Blocks(in, compressor, descriptorSize, fileSize));
+            return readEntries(in, new Blocks(in, compressor, descriptorSize, fileSize), decodedBeforeChecksum);
         }
     }
 
-    /** The entries, as DSE 5.1 frames them, through the blocks of a compressed file if not null. */
-    private static Outcome readEntries(DataInputStream file, @Nullable Blocks blocks) throws IOException
+    /**
+     * The entries, as DSE 5.1 frames them, through the blocks of a compressed file if not null. A hint whose checksum
+     * does not match is dropped, or, with {@code decodedBeforeChecksum}, damages the file: decoding its damaged bytes can
+     * fail the read of the whole file.
+     */
+    private static Outcome readEntries(DataInputStream file, @Nullable Blocks blocks, boolean decodedBeforeChecksum)
+    throws IOException
     {
         DataInputStream in = blocks == null ? file : new DataInputStream(blocks);
         long position = 0;
@@ -211,7 +226,12 @@ public final class Dse51HintsFileCheck
                         left -= read;
                     }
                     if ((int) crc.getValue() != in.readInt())
+                    {
+                        if (decodedBeforeChecksum)
+                            return damaged("a hint whose checksum does not match, at byte " + entryStart +
+                                           " of its entries");
                         mismatches++;
+                    }
                     position += 8 + size + 4;
                 }
                 catch (EOFException e)

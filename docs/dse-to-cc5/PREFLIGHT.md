@@ -507,14 +507,16 @@ settings is checked by the aggregate (section 4).
   whole: <file> (<reason>)`, and **`HINTS_TRUNCATED`**, warning: `hints files of HCD 2.0 of which DSE drops some hints:
   <file> (<reason>)`, on a node that ran HCD 2.0: each version-1 file of HCD 2.0 is read to its end, after its
   descriptor (a descriptor cut short, of another version or whose checksums or parameters are damaged is
-  `HINTS_DAMAGED`: DSE fails on it when it loads its hints). A file a crash cut (`a partial entry at byte <n> of its
+  `HINTS_DAMAGED`: DSE fails on it when it loads its hints). A hint whose checksum does not match is `HINTS_DAMAGED`
+  too: DSE 6 decodes each hint of these files before checking its checksum, and a damaged one can fail the delivery
+  of the whole file. A file a crash cut (`a partial entry at byte <n> of its
   entries`) is `HINTS_TRUNCATED`: DSE delivers the hints before the cut, logs WARN `Unexpected EOF replaying hints
   (<file>), likely due to unflushed hint file on shutdown; continuing` and deletes the file; the writes of the hints
   after the cut come back with the repair. `HINTS_DAMAGED`: in the file check of a rollback, in place or from the
   snapshot, report it; with the upgrade owner's go-ahead, move the file, its `.crc32` and its `-Statistics.hints` out of
   the hints directory (its writes that reached another replica come back with the repair, those acknowledged at
   consistency `ANY` only by the hint are lost); without it, stop and report: either rollback keeps the file, and DSE
-  fails at its start on it.
+  fails on it, at its start or when it delivers it.
 - **`HINTS_UNVERIFIED`**, blocking: `hints files of HCD 2.0 this check cannot read to their end: <file> (<reason>)`,
   on a node that ran HCD 2.0: a version-1 file of HCD 2.0 that the check cannot read here (a file it may not open, a
   read that fails, a compressor the tool's JVM cannot build, a codec that fails to load, a compressed block larger than

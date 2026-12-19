@@ -1380,7 +1380,8 @@ public class DsePreflightTest
 
     /**
      * A version-1 hints file HCD 2.0 wrote in the DSE 6.9 mode is read to its end: one a crash cut warns that DSE drops
-     * the hints after the cut, one that cannot be read warns that DSE does not deliver it whole.
+     * the hints after the cut, one that cannot be read or holds a hint whose checksum does not match warns that DSE
+     * does not deliver it whole.
      */
     @Test
     public void hintsFilesOfHcdThatDseDeliversInPartWarn() throws IOException
@@ -1396,6 +1397,17 @@ public class DsePreflightTest
         assertThat(cut.messages("HINTS_TRUNCATED"))
         .startsWith("hints files of HCD 2.0 of which DSE drops some hints: " + name + " (a partial entry at byte ");
         assertThat(cut.codes(Finding.Severity.WARNING)).doesNotContain("HINTS_DAMAGED");
+
+        // DSE 6 decodes a hint of these files before checking its checksum: a damaged body can fail the whole file
+        byte[] body = whole.clone();
+        body[body.length - 5] ^= 1; // the last byte of the last hint
+        Files.write(file, body);
+        Run mismatch = assertReady(run(node));
+        assertThat(mismatch.messages("HINTS_DAMAGED"))
+        .startsWith("hints files of HCD 2.0 that cannot be read to their end, which DSE does not deliver whole: " +
+                    name + " (a hint whose checksum does not match, at byte ");
+        assertThat(mismatch.codes(Finding.Severity.WARNING)).doesNotContain("HINTS_TRUNCATED");
+        Files.write(file, whole);
 
         Path renamed = node.hints.resolve(name.replaceFirst("-\\d+-1\\.hints$", "-1-1.hints"));
         Files.move(file, renamed);

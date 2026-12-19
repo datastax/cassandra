@@ -1844,7 +1844,7 @@ final class NodeInspector
         Dse51HintsFileCheck.Outcome outcome;
         try
         {
-            outcome = Dse51HintsFileCheck.check(file.toPath(), "DSE 6");
+            outcome = Dse51HintsFileCheck.checkForDse6(file.toPath());
         }
         catch (IOException | RuntimeException | LinkageError e)
         {
