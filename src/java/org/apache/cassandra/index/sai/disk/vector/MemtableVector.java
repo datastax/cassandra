@@ -77,12 +77,12 @@ public final class MemtableVector implements VectorFloat<float[]>, FloatArray
     }
 
     /**
-     * The stored copy's heap array, or null for native memory, unless the memtable has started discarding, when its
-     * memory may be freed.
+     * The stored copy's heap array, or null for native memory. Every read of native memory goes through here, so a
+     * read after the memtable is discarded, which frees that memory, throws; a heap array stays valid.
      */
     private Object stored()
     {
-        if (memtable.isDiscarded())
+        if (storedArray == null && memtable.isDiscarded())
             throw new IllegalStateException("A vector index read a stored vector of " + memtable +
                                             " after the memtable was discarded");
         return storedArray;
