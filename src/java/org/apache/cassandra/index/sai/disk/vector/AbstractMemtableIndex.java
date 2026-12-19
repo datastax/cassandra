@@ -35,7 +35,7 @@ public abstract class AbstractMemtableIndex implements MemtableIndex
 
     private final int flushThresholdMaxRows;
 
-    public AbstractMemtableIndex(IndexContext indexContext, Memtable memtable, Version version)
+    protected AbstractMemtableIndex(IndexContext indexContext, Memtable memtable, Version version)
     {
         this.indexContext = indexContext;
         this.memtable = memtable;

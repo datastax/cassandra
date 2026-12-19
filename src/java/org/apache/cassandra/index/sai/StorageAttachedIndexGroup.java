@@ -707,10 +707,10 @@ public class StorageAttachedIndexGroup implements Index.Group, INotificationCons
     public Version getMinVersion()
     {
         Version minVersion = null;
-        for (Version version : sstableVersions(baseCfs, this))
+        for (Version sstableVersion : sstableVersions(baseCfs, this))
         {
-            if (minVersion == null || version.compareTo(minVersion) < 0)
-                minVersion = version;
+            if (minVersion == null || sstableVersion.compareTo(minVersion) < 0)
+                minVersion = sstableVersion;
         }
         return minVersion;
     }
