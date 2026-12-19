@@ -976,9 +976,9 @@ public class Dse51RollbackInspectionTest
         DsePreflightTest.Run defaults = assertReady(node);
         assertThat(defaults.messages("DEFAULTS_ASSUMED"))
         .isEqualTo("DSE's cassandra.yaml does not set these directories, DSE's defaults are assumed: " +
-                   "saved_caches_directory: " + Dse51RollbackInspection.DEFAULT_SAVED_CACHES);
+                   "saved_caches_directory: " + NodeLayout.DSE_STORAGE_DIR.resolve("saved_caches"));
         assertThat(defaults.report.inputs)
-        .containsEntry("saved_caches_directory", Dse51RollbackInspection.DEFAULT_SAVED_CACHES.toString());
+        .containsEntry("saved_caches_directory", NodeLayout.DSE_STORAGE_DIR.resolve("saved_caches").toString());
         // an empty one is unset
         node.replace(NodeLayout.CASSANDRA_YAML, "# saved_caches_directory: ", "saved_caches_directory: \"\"\n# ");
         assertThat(assertReady(node).messages("DEFAULTS_ASSUMED")).isEqualTo(defaults.messages("DEFAULTS_ASSUMED"));

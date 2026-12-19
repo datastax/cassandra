@@ -230,8 +230,9 @@ keyspaces, the search indexes or `solr.data` remain; the workloads that `nodes/p
   search index on DSE, then delete the directory.
 - **`DSEFS`**, blocking: `dsefs_options.enabled is true in dse.yaml`. Disable DSEFS; migrate what its keyspace holds
   if needed and drop it.
-- **`ADVANCED_REPLICATION`**, blocking: `advanced_replication_options.enabled is true in dse.yaml`, or `the DSE
-  Advanced Replication directory <dir> holds files`. Stop Advanced Replication, set `enabled: false`, migrate and drop
+- **`ADVANCED_REPLICATION`**, blocking: `advanced_replication_options.enabled is true in dse.yaml`, or `the DSE Advanced
+  Replication directory <dir> holds files` (`advanced_replication_directory`, else DSE's default: `advrep` next to the
+  CDC directory, `cdc_raw_directory` or its default). Stop Advanced Replication, set `enabled: false`, migrate and drop
   `dse_advrep`, delete the directory.
 - **`TIERED_STORAGE`**, blocking: `dse.yaml sets tiered_storage_options [<keys>]`, `tables using DSE tiered storage:
   <list>`. `ALTER TABLE ... WITH compaction = {'class': 'SizeTieredCompactionStrategy'}` (or
@@ -583,7 +584,9 @@ settings is checked by the aggregate (section 4).
 - **`INSPECTION_ERROR`**, blocking: `the inspection of <part> failed: <error>`; the other parts still ran. Report the
   error with the tool's output; the node cannot be declared ready until the inspection completes.
 - **`DEFAULTS_ASSUMED`**, info: `DSE's cassandra.yaml does not set these directories, DSE's defaults are assumed:
-  <list>`. Check that they are the node's directories; otherwise pass them.
+  <list>`: under `<DSE home>/data` when the `cassandra.yaml` read is under the DSE home (a tarball install, whose start
+  script sets that directory), under `/var/lib/cassandra` otherwise. Check that they are the node's directories;
+  otherwise pass them.
 - **`SSTABLES_ONLY`**, info: `system_schema and system_auth are read from their sstables, without what DSE has not
   flushed`. Run `nodetool flush system_schema` and `nodetool flush system_auth` right before the tool.
 

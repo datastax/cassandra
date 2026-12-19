@@ -758,7 +758,7 @@ final class NodeInspector
 
         report.node.storagePort = getString(yaml, "storage_port");
         report.node.sslStoragePort = getString(yaml, "ssl_storage_port");
-        String encryption = getString(yaml, "server_encryption_options", "internode_encryption");
+        String encryption = getString(yaml, serverEncryptionOptions(yaml), "internode_encryption");
         report.node.internodeEncryption = encryption == null ? null : encryption.trim();
         Object nodesync = get(yaml, "nodesync", "enabled");
         boolean nodesyncDisabledInYaml = nodesync != null && NodeLayout.isFalse(nodesync);
@@ -812,8 +812,11 @@ final class NodeInspector
         if (isTrue(get(dse, "advanced_replication_options", "enabled")))
             findings.add(blocking("ADVANCED_REPLICATION", "advanced_replication_options.enabled is true in dse.yaml"));
         String advrepDirectory = getString(dse, "advanced_replication_options", "advanced_replication_directory");
-        if (advrepDirectory != null && nonEmptyDirectory(Path.of(advrepDirectory)))
-            findings.add(blocking("ADVANCED_REPLICATION", "the DSE Advanced Replication directory " + advrepDirectory +
+        Path advrep = advrepDirectory == null || advrepDirectory.trim().isEmpty()
+                      ? layout.defaultAdvancedReplicationDirectory()
+                      : Path.of(advrepDirectory);
+        if (nonEmptyDirectory(advrep))
+            findings.add(blocking("ADVANCED_REPLICATION", "the DSE Advanced Replication directory " + advrep +
                                                           " holds files"));
         if (isTrue(get(dse, "dsefs_options", "enabled")))
             findings.add(blocking("DSEFS", "dsefs_options.enabled is true in dse.yaml"));
@@ -1184,10 +1187,19 @@ final class NodeInspector
                                                " (-Ddse.solr.data.dir in " + layout.jvmOptions + ") exists"));
     }
 
-    /** {@code server_encryption_options.internode_encryption}, {@code none} when unset. */
+    /**
+     * The key of the internode TLS settings DSE runs with: {@code encryption_options}, the old name DSE still reads,
+     * when it is set, as DSE then takes it over {@code server_encryption_options}.
+     */
+    private static String serverEncryptionOptions(Map<String, Object> yaml)
+    {
+        return yaml.get("encryption_options") != null ? "encryption_options" : "server_encryption_options";
+    }
+
+    /** {@code internode_encryption} of the settings of {@link #serverEncryptionOptions}, {@code none} when unset. */
     private static String internodeEncryption(Map<String, Object> yaml)
     {
-        String value = getString(yaml, "server_encryption_options", "internode_encryption");
+        String value = getString(yaml, serverEncryptionOptions(yaml), "internode_encryption");
         return value == null ? "none" : value.trim();
     }
 
@@ -1197,10 +1209,10 @@ final class NodeInspector
         String encryption = internodeEncryption(yaml);
         if (yaml.isEmpty() || encryption.equalsIgnoreCase("none"))
             return;
-        Object options = yaml.get("server_encryption_options");
+        Object options = yaml.get(serverEncryptionOptions(yaml));
         boolean keyPresent = options instanceof Map &&
                              ((Map<?, ?>) options).containsKey("enable_legacy_ssl_storage_port");
-        Object legacy = get(yaml, "server_encryption_options", "enable_legacy_ssl_storage_port");
+        Object legacy = options instanceof Map ? ((Map<?, ?>) options).get("enable_legacy_ssl_storage_port") : null;
         int[] minorAndPatch = DseCompat.dse6MinorAndPatch(localRelease);
         String release = minorAndPatch != null ? "DSE 6." + minorAndPatch[0] + '.' + minorAndPatch[1]
                        : local == null || local.releaseVersion == null ? "an unknown release"

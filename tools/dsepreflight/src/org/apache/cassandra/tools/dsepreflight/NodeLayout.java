@@ -53,7 +53,7 @@ final class NodeLayout
     static final Path PACKAGE_DSE_YAML = Path.of("/etc/dse/dse.yaml");
     /** The DSE installation directories looked for when {@code --dse-home} is not given. */
     static final List<Path> DSE_HOMES = List.of(Path.of("/opt/dse"), Path.of("/usr/share/dse"));
-    /** The directory DSE keeps its data in when {@code cassandra.yaml} does not say otherwise. */
+    /** The directory a package installation of DSE keeps its data in when {@code cassandra.yaml} does not say otherwise. */
     static final Path DSE_STORAGE_DIR = Path.of("/var/lib/cassandra");
     static final String RACKDC = "cassandra-rackdc.properties";
     static final String CASSANDRA_YAML = "cassandra.yaml";
@@ -96,6 +96,12 @@ final class NodeLayout
     final Map<String, String> unreadable = new LinkedHashMap<>();
     /** the directories taken from DSE's defaults because {@code cassandra.yaml} does not set them */
     final List<String> defaultsAssumed = new ArrayList<>();
+    /**
+     * The directory DSE keeps its data in when {@code cassandra.yaml} does not say otherwise: {@code <dse home>/data},
+     * as DSE's start script sets it, when {@code cassandra.yaml} is that of a tarball installation, under the DSE home;
+     * {@link #DSE_STORAGE_DIR} otherwise.
+     */
+    final Path storageDirectory;
 
     NodeLayout(Options options)
     {
@@ -109,6 +115,10 @@ final class NodeLayout
         dseYaml = options.dseYaml != null ? options.dseYaml
                                           : Files.isRegularFile(PACKAGE_DSE_YAML) || dseHome == null ? PACKAGE_DSE_YAML
                                                                                                      : dseHome.resolve("resources/dse/conf/dse.yaml");
+        storageDirectory = dseHome != null && cassandraYaml.toAbsolutePath().normalize()
+                                                          .startsWith(dseHome.toAbsolutePath().normalize())
+                           ? dseHome.resolve("data")
+                           : DSE_STORAGE_DIR;
         cassandraConf = readYaml(CASSANDRA_YAML, cassandraYaml);
         dseConf = readYaml(DSE_YAML, dseYaml);
         rackdcProperties = readProperties(rackdc);
@@ -123,8 +133,8 @@ final class NodeLayout
             List<String> configured = stringList(cassandraConf.get("data_file_directories"));
             if (configured.isEmpty())
             {
-                defaultsAssumed.add("data_file_directories: " + DSE_STORAGE_DIR.resolve("data"));
-                data.add(new File(DSE_STORAGE_DIR.resolve("data")));
+                defaultsAssumed.add("data_file_directories: " + storageDirectory.resolve("data"));
+                data.add(new File(storageDirectory.resolve("data")));
             }
             configured.forEach(p -> data.add(new File(p)));
         }
@@ -154,9 +164,22 @@ final class NodeLayout
         Object configured = cassandraConf.get(key);
         if (configured != null && !configured.toString().isEmpty())
             return new File(configured.toString());
-        Path assumed = DSE_STORAGE_DIR.resolve(defaultName);
+        Path assumed = storageDirectory.resolve(defaultName);
         defaultsAssumed.add(key + ": " + assumed);
         return new File(assumed);
+    }
+
+    /**
+     * The directory of DSE Advanced Replication when {@code dse.yaml} does not set one: {@code advrep} next to the CDC
+     * directory, as DSE derives it.
+     */
+    Path defaultAdvancedReplicationDirectory()
+    {
+        Object cdc = cassandraConf.get("cdc_raw_directory");
+        Path cdcDirectory = cdc != null && !cdc.toString().isEmpty() ? Path.of(cdc.toString())
+                                                                     : storageDirectory.resolve("cdc_raw");
+        Path parent = cdcDirectory.toAbsolutePath().getParent();
+        return parent == null ? DSE_STORAGE_DIR.resolve("advrep") : parent.resolve("advrep");
     }
 
     private Map<String, Object> readYaml(String what, Path path)

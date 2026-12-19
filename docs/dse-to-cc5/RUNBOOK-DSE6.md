@@ -891,7 +891,8 @@ the seed list. With several data centers the node keeps the data center and rack
 `Ec2MultiRegionSnitch`, the private and broadcast addresses as DSE had them.
 
    **Internode TLS** (the same settings on every node of every data center): carry the keys DSE sets in
-   `server_encryption_options` under the names HCD 2.0 accepts (`internode_encryption`, `optional`,
+   `server_encryption_options` (in `encryption_options`, its old name, when DSE's file sets it: DSE then reads that one
+   instead) as `server_encryption_options`, under the names HCD 2.0 accepts (`internode_encryption`, `optional`,
    `require_client_auth`, `require_endpoint_verification`, `keystore`, `keystore_password`, `truststore`,
    `truststore_password`, `store_type`, `protocol`, `accepted_protocols`, `cipher_suites`, `algorithm`; where mutual
    internode TLS is required, set `optional: false` (section 0, "Internode TLS and compression")), not the block as it
@@ -916,7 +917,8 @@ the seed list. With several data centers the node keeps the data center and rack
      (HCD 2.0 applies DSE's rules; preflight `SYSTEM_KEYSPACES_FILTERING`). Without `num_tokens` in DSE's file, the
      number of tokens the node owns (`nodetool ring` on DSE): a node does not start with another number than it owns
      (`IDENTITY_MISMATCH` when DSE's file and `nodes/local` differ). The directories are DSE's (above); DSE's defaults
-     when its file sets none are `/var/lib/cassandra/data`, `…/commitlog`, `…/hints`, `…/metadata` (`DEFAULTS_ASSUMED`).
+     when its file sets none are `/var/lib/cassandra/data`, `…/commitlog`, `…/hints`, `…/metadata` for a package
+     install, `<DSE home>/data/data`, `…/commitlog`, `…/hints`, `…/metadata` for a tarball install (`DEFAULTS_ASSUMED`).
    * Renamed: `native_transport_address` -> `rpc_address`; `native_transport_broadcast_address` ->
      `broadcast_rpc_address`; `native_transport_interface` -> `rpc_interface`; `native_transport_interface_prefer_ipv6`
      -> `rpc_interface_prefer_ipv6`.

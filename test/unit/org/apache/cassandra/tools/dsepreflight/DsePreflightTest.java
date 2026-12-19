@@ -499,6 +499,46 @@ public class DsePreflightTest
         assertThat(run.codes(Finding.Severity.BLOCKING)).contains("DSEFS");
     }
 
+    /** Without advanced_replication_directory, DSE's default, advrep next to the CDC directory, is checked. */
+    @Test
+    public void theDefaultAdvancedReplicationDirectoryIsChecked() throws IOException
+    {
+        DseNodeFixture node = node();
+        Path advrep = Files.createDirectories(node.root.resolve("var/advrep"));
+        assertReady(run(node));
+        Files.write(advrep.resolve("channel.log"), new byte[]{ 1 });
+        assertThat(assertBlocked(run(node), "ADVANCED_REPLICATION").messages("ADVANCED_REPLICATION"))
+        .isEqualTo("the DSE Advanced Replication directory " + advrep + " holds files");
+    }
+
+    /**
+     * The directories DSE's cassandra.yaml does not set default to {@code <dse home>/data} for a tarball installation,
+     * whose start script sets it, and to {@code /var/lib/cassandra} otherwise.
+     */
+    @Test
+    public void theDefaultDirectoriesOfATarballInstallationAreUnderItsHome() throws IOException
+    {
+        Path home = temporaryFolder.newFolder().toPath();
+        Path tarballConf = Files.createDirectories(home.resolve("resources/cassandra/conf"));
+        Files.write(tarballConf.resolve(NodeLayout.CASSANDRA_YAML), "cluster_name: c\n".getBytes(StandardCharsets.UTF_8));
+        NodeLayout.Options options = new NodeLayout.Options();
+        options.dseHome = home;
+        options.confDir = tarballConf;
+        options.dseYaml = home.resolve("resources/dse/conf/dse.yaml");
+        NodeLayout tarball = new NodeLayout(options);
+        assertThat(tarball.dataDirectories).containsExactly(new File(home.resolve("data/data")));
+        assertThat(tarball.commitLogDirectory).isEqualTo(new File(home.resolve("data/commitlog")));
+        assertThat(tarball.defaultAdvancedReplicationDirectory()).isEqualTo(home.resolve("data/advrep"));
+
+        Path otherConf = temporaryFolder.newFolder().toPath();
+        Files.write(otherConf.resolve(NodeLayout.CASSANDRA_YAML), "cluster_name: c\n".getBytes(StandardCharsets.UTF_8));
+        options.confDir = otherConf;
+        NodeLayout elsewhere = new NodeLayout(options);
+        assertThat(elsewhere.commitLogDirectory).isEqualTo(new File(NodeLayout.DSE_STORAGE_DIR.resolve("commitlog")));
+        assertThat(elsewhere.defaultAdvancedReplicationDirectory())
+        .isEqualTo(NodeLayout.DSE_STORAGE_DIR.resolve("advrep"));
+    }
+
     // ---- classes, types and table options ----
 
     @Test
@@ -1620,6 +1660,20 @@ public class DsePreflightTest
         node.editYaml("cassandra.yaml",
                       yaml -> section(yaml, "server_encryption_options").put("internode_encryption", " all "));
         assertThat(run(node).report.node.internodeEncryption).isEqualTo("all");
+    }
+
+    /** DSE reads encryption_options, the old name of server_encryption_options, over it when set. */
+    @Test
+    public void theOldNameOfTheInternodeTlsSettingsIsRead() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.editYaml("cassandra.yaml", yaml -> {
+            yaml.put("encryption_options", new LinkedHashMap<>(Map.of("internode_encryption", "dc")));
+            section(yaml, "server_encryption_options").put("internode_encryption", "none");
+        });
+        Run run = assertReady(run(node));
+        assertThat(run.report.node.internodeEncryption).isEqualTo("dc");
+        assertThat(run.messages("INTERNODE_TLS")).startsWith("internode_encryption: dc on DSE 6.8.65");
     }
 
     @Test
