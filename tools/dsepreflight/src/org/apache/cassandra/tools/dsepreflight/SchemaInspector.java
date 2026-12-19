@@ -101,6 +101,10 @@ final class SchemaInspector
     static final String MATERIALIZED_VIEW = "MATERIALIZED_VIEW";
     /** The code of the finding on the columns of a type DSE 5.1 does not read ({@link #checkColumnTypes}). */
     static final String COLUMN_TYPE = "COLUMN_TYPE";
+    /**
+     * The code of the finding on the dropped columns of a type DSE 5.1 does not read ({@link #checkDroppedColumns}).
+     */
+    static final String DROPPED_COLUMN_TYPE = "DROPPED_COLUMN_TYPE";
     /** The code of the finding on the tables with vector columns ({@link #checkVectorColumns}). */
     static final String VECTOR_COLUMN = "VECTOR_COLUMN";
     /** The option of a vector SAI index that names its similarity function. */
@@ -1026,17 +1030,26 @@ final class SchemaInspector
 
     // ---- dropped columns ----
 
-    /** The types of the dropped columns, which the schema load of an upgraded node parses as well. */
+    /**
+     * The types of the dropped columns, which the schema load of an upgraded node parses as well; for DSE 5.1, those it
+     * does not read, which the sstables written for it leave out: a cell of such a column newer than its drop fails
+     * the rewrites of its sstable.
+     */
     private void checkDroppedColumns()
     {
         List<String> unloadable = new ArrayList<>();
+        List<String> unreadableByDse51 = new ArrayList<>();
         for (UntypedResultSet.Row row : droppedColumns)
         {
             String keyspace = row.getString("keyspace_name");
             String name = keyspace + '.' + row.getString("table_name") + '.' + safe(row.getString("column_name"));
             try
             {
-                CQLTypeParser.parseDroppedType(keyspace, row.has("type") ? row.getString("type") : null);
+                AbstractType<?> type = CQLTypeParser.parseDroppedType(keyspace, row.has("type") ? row.getString("type")
+                                                                                                 : null);
+                String unreadable = dse51 ? Dse51ColumnTypes.unreadable(type) : null;
+                if (unreadable != null)
+                    unreadableByDse51.add(name + " (" + safe(unreadable) + ')');
             }
             catch (RuntimeException e)
             {
@@ -1047,6 +1060,11 @@ final class SchemaInspector
         if (!unloadable.isEmpty())
             findings.add(blocking("UNLOADABLE_TABLE",
                                   "dropped columns of a type HCD 2.0 cannot load: " + list(unloadable)));
+        if (!unreadableByDse51.isEmpty())
+            findings.add(warning(DROPPED_COLUMN_TYPE,
+                                 "dropped columns of a type DSE 5.1 does not read; HCD 2.0 does not rewrite " +
+                                 "(compaction, scrub, cleanup, streaming) an sstable holding their data newer than " +
+                                 "the drop: " + list(unreadableByDse51)));
     }
 
     // ---- functions and triggers ----

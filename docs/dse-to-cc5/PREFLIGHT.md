@@ -1041,6 +1041,13 @@ Schema inspection on DSE 5.1 (every change runs on DSE 5.1, before the first nod
   3.11 and DSE's geometric and date range types, such as a custom type; an upgraded node refuses to start on it).
   Drop these columns (`ALTER TABLE ... DROP`, once the secondary indexes on them are dropped), or their tables for a
   column of the primary key, moving their data to columns of another type first if needed.
+- **`DROPPED_COLUMN_TYPE`**, warning: `dropped columns of a type DSE 5.1 does not read; HCD 2.0 does not rewrite
+  (compaction, scrub, cleanup, streaming) an sstable holding their data newer than the drop: <ks>.<t>.<column>
+  (<type>), ...`, such as a dropped non-frozen UDT column, recorded as a non-frozen tuple. HCD 2.0 writes the sstables
+  of these tables without such a column, as DSE 5.1 does. The cells written before the drop are not read and go away
+  with the rewrite; a cell with a timestamp newer than the drop (a `DROP ... USING TIMESTAMP` in the past, a
+  client-supplied timestamp ahead of the drop) is read, and the rewrite of its sstable fails with an error that names
+  the column, leaving the sstable in place. Nothing to do when no write of the column came after its drop.
 - **`VIEW_TABLE_ROW`**, blocking: `rows of system_schema.tables of a materialized view: <ks>.<table> (view
   <ks>.<view>), ...`: the row a failed `UNRESTRICT ROWS` on a view leaves. Repair each row while DSE still runs on
   this node, before it is stopped: as a superuser on the node that holds the row, `DELETE FROM system_schema.tables
