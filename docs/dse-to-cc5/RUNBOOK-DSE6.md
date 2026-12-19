@@ -954,7 +954,7 @@ the seed list. With several data centers the node keeps the data center and rack
    * DSE-only keys are not carried: HCD 2.0 refuses to start on a key it does not have.
    * Leave `local_system_data_file_directory` unset: HCD 2.0 moves the tables of `system` and `system_schema` into that
      directory, which DSE does not read, so the node cannot be rolled back in place, and the rollback from the snapshot
-     first copies them back (section 4, "Then restore and start DSE").
+     first copies them back (section 4 step 5).
 
    | DSE | HCD 2.0 |
    |---|---|
@@ -1172,6 +1172,9 @@ longer knows those sessions. The snapshot of section 3b step 1 is not used. The 
 fallback, taken only when:
 * `<metadata_directory>/nodes/local` is missing (HCD 2.0 started on the node outside the mode, section 3b step 3: step
   5 puts back DSE's node metadata), checked before anything else (step 1 of the rollback in place);
+* HCD 2.0's `cassandra.yaml` sets `local_system_data_file_directory` (section 3b step 3 says to leave it unset): HCD
+  2.0 moved the tables of `system` and `system_schema` there, which DSE does not read (step 5 copies them back), checked
+  with `nodes/local`;
 * DSE does not start in place, or logs at its start an ERROR that "What to expect in the logs at DSE's start" does not
   list: if DSE runs, `nodetool replaybatchlog` on it and the check of step 0 below, then stop it (as "Stopping a node"
   says), and report; with the upgrade owner's go-ahead, take the rollback from the snapshot as "After a start in place
@@ -1183,9 +1186,9 @@ Neither way removes what HCD 2.0 wrote outside the mode: the file check of the r
 step 5 below stops on it (appendix A.2).
 
 <a id="s4-inplace"></a>**The rollback in place.**
-1. <a id="s4-ip1"></a>Before anything else: `<metadata_directory>/nodes/local` exists. If not, take the rollback from
-   the snapshot, all its steps. Then steps 0 and 1 below: the batches, then `nodetool disablebinary` and the wait of
-   15 s.
+1. <a id="s4-ip1"></a>Before anything else: `<metadata_directory>/nodes/local` exists and HCD 2.0's `cassandra.yaml`
+   does not set `local_system_data_file_directory`. If not, take the rollback from the snapshot, all its steps. Then
+   steps 0 and 1 below: the batches, then `nodetool disablebinary` and the wait of 15 s.
 2. <a id="s4-ip2"></a>The hints for the nodes that run HCD 2.0: DSE does not deliver hints to a node that runs HCD 2.0,
    so this node delivers them before it leaves. Find the host ids of those nodes (`nodetool status` gives every host
    id; `nodetool compatstatus` lists the DSE peers, the other nodes run HCD 2.0). Repeat every 10 s, for up to 10
@@ -1220,8 +1223,8 @@ step 5 below stops on it (appendix A.2).
    appendix A.7). Then `dsepreflight` as in way back 3, with
    `--json /tmp/preflight-files-$(hostname).json`, reports no `SSTABLE_FORMAT`, no `COMMITLOG_VERSION`, no
    `NON_DSE_HINTS`, no `TRUNCATION_RECORDS`, no `HINTS_DAMAGED`, no `HINTS_UNVERIFIED`, no `TXN_LOG_INVALID`, no
-   `INSPECTION_ERROR` of the data directories, the hints directory or the commit log directory and no `PENDING_HINTS`
-   `cannot list the hints directory`; ignore its other findings
+   `INSPECTION_ERROR` of the data directories, the hints directory, the commit log directory or the metadata directory
+   and no `PENDING_HINTS` `cannot list the hints directory`; ignore its other findings
    (`NODE_RAN_HCD`, `PENDING_HINTS` for the hints files that stay, `HINTS_TRUNCATED`: a file a crash cut, of which DSE
    delivers the hints before the cut, logging WARN `Unexpected EOF replaying hints (<file>), likely due to unflushed
    hint file on shutdown; continuing`, then deletes it; the writes of the others come back with the repair, and the
@@ -1343,13 +1346,44 @@ starting it). The time limit runs from the stop.
 commit that keeps another replica's older proposal from replaying.
 
 <a id="s4-step5"></a>**5.** With HCD 2.0 stopped after a successful drain and DSE not started (or stopped after a start
-in place that failed, as "After a start in place that failed" says, or a first start of HCD 2.0 that exited, section
-6, or a drain that failed, step 4), as root: if `<metadata_directory>/nodes/local` is
-missing, HCD 2.0 started on this node outside the mode (section 3b step 3) and moved DSE's node metadata to
-`nodes.migrated`, with the truncation records it had copied into `nodes/local` while it ran in the mode. Put back that
-directory, or, without a `nodes.migrated/local`, the copy that section 3b step 1 made with the newest
-`pre-hcd-<timestamp>` snapshot (the one the restore below uses), with the same `<copies>`; what HCD 2.0 left (`nodes/`,
-if any, and `nodes.migrated`) is moved next to the copy, never deleted, and the put back is a copy of it:
+in place that failed, as "After a start in place that failed" says, or a first start of HCD 2.0 that exited, section 6,
+or a drain that failed, step 4), as root: when HCD 2.0's `cassandra.yaml` sets `local_system_data_file_directory`, HCD
+2.0's first start moved the tables of `system` and `system_schema` there, outside DSE's data directories, where neither
+DSE nor the checks of this step read them; before anything else, copy them into the first data directory, as root, in
+bash, once:
+   ```
+   L=<local_system_data_file_directory>; first=<the first data directory of DSE>
+   todo=(); for d in "$L"/system/*/ "$L"/system_schema/*/; do [ -d "$d" ] && todo+=("${d%/}"); done
+   there=$(for d in "${todo[@]}"; do [ ! -e "$first/${d#"$L"/}" ] || echo "$first/${d#"$L"/}"; done)
+   if [ ${#todo[@]} -eq 0 ]; then echo "STOP: no table directory in $L"
+   elif [ -n "$there" ]; then echo "STOP: already in the first data directory: $there"
+   else
+     made=(); for k in system system_schema; do [ -e "$first/$k" ] || made+=("$first/$k"); done
+     copied=()
+     for d in "${todo[@]}"; do
+       t="$first/${d#"$L"/}"; mkdir -p "${t%/*}" && cp -a "$d" "$t" || { echo "STOP: copying $d failed"; break; }
+       copied+=("$t")
+     done
+     if [ ${#copied[@]} -eq ${#todo[@]} ]; then echo "copied"
+     else
+       u="rm -rf --$(printf ' %q' "${copied[@]}" "$t")"
+       [ ${#made[@]} -eq 0 ] || u="$u && rmdir --$(printf ' %q' "${made[@]}")"
+       echo "undo: $u"
+     fi
+   fi
+   ```
+It copies nothing when it stops before the copies. On "copying ... failed" (a full disk, for example), run the `undo`
+line it prints, which deletes the copies it made, the one cut included, and the keyspace directories it created, fix the
+cause and run it again. On "already in the first data directory": the step ran before (go on), or, if it did not, stop
+and report. Keep the `system` and `system_schema` directories of `<local_system_data_file_directory>` until DSE runs on
+the node, then delete these two and nothing else there (the setting does not keep other files, such as the metadata
+directory, out of it): DSE does not read them, and a later start of HCD 2.0 with the setting would keep the files found
+there over those it moves. Then, if `<metadata_directory>/nodes/local` is missing, HCD 2.0 started on this node outside
+the mode (section 3b step 3) and moved DSE's node metadata to `nodes.migrated`, with the truncation records it had
+copied into `nodes/local` while it ran in the mode. Put back that directory, or, without a `nodes.migrated/local`, the
+copy that section 3b step 1 made with the newest `pre-hcd-<timestamp>` snapshot (the one the restore below uses), with
+the same `<copies>`; what HCD 2.0 left (`nodes/`, if any, and `nodes.migrated`) is moved next to the copy, never
+deleted, and the put back is a copy of it:
    ```
    snap=pre-hcd-<timestamp>; m=<metadata_directory>; c=<copies>/$snap
    l() { (cd "$1" && find . \( -type d -printf '%p %y %m %u:%g\n' \) -o -printf '%p %y %m %u:%g %s\n' | sort); }
@@ -1376,7 +1410,7 @@ the file put back. Then check that HCD 2.0 left no file DSE cannot read, which t
 `dsepreflight` as in way back 3 (section 3b), run from `<hcd>` with `--json /tmp/preflight-files-$(hostname).json`, must
 report no `SSTABLE_FORMAT` and no `COMMITLOG_VERSION` but one that counts only version 7 (the segments of the drain of a
 run outside the mode, removed below); ignore its other findings but `HINTS_DAMAGED`, `HINTS_UNVERIFIED`,
-`TXN_LOG_INVALID`, `INSPECTION_ERROR` of the data directories, the hints directory or the commit log directory and
+`TXN_LOG_INVALID`, `INSPECTION_ERROR` of the data, hints, commit log or metadata directory and
 `PENDING_HINTS` `cannot list the hints directory`, and the exit 1 they can cause; the run counts only as way back 3
 says. If it reports one of the first two, stop and report: such a rollback also needs those files dealt with, which this
 section does not do (appendix A.2 names the choices for the sstables; for a commit log segment, stop and report).
@@ -1474,28 +1508,8 @@ the order of `data_file_directories`). With several data directories, HCD 2.0's 
 `system` and `system_schema`, with their snapshots, into the first data directory, except `batches`, `paxos`,
 `compaction_history`, `prepared_statements` and `repairs`, which stay on each disk; the block restores them where they
 are, and DSE loads them from any of its data directories. When HCD 2.0's `cassandra.yaml` sets
-`local_system_data_file_directory`, that start moved them there instead, outside DSE's data directories: first copy
-them into the first data directory, as root, in bash, once:
-   ```
-   L=<local_system_data_file_directory>; first=<the first data directory of DSE>
-   todo=(); for d in "$L"/system/*/ "$L"/system_schema/*/; do [ -d "$d" ] && todo+=("${d%/}"); done
-   there=$(for d in "${todo[@]}"; do [ ! -e "$first/${d#"$L"/}" ] || echo "$first/${d#"$L"/}"; done)
-   if [ ${#todo[@]} -eq 0 ]; then echo "STOP: no table directory in $L"
-   elif [ -n "$there" ]; then echo "STOP: already in the first data directory: $there"
-   else
-     copied=()
-     for d in "${todo[@]}"; do
-       t="$first/${d#"$L"/}"; mkdir -p "${t%/*}" && cp -a "$d" "$t" || { echo "STOP: copying $d failed"; break; }
-       copied+=("$t")
-     done
-     if [ ${#copied[@]} -eq ${#todo[@]} ]; then echo "copied"
-     else echo "undo: rm -r$(printf ' %q' "${copied[@]}" "$t")"; fi
-   fi
-   ```
-It copies nothing when it stops before the copies. On "copying ... failed" (a full disk, for example), run the `undo`
-line it prints, which deletes the copies it made, fix the cause and run it again. On "already in the first data
-directory": the step ran before (run the restore below), or, if it did not, stop and report. Keep
-`<local_system_data_file_directory>` until DSE runs on the node; DSE does not read it. Then the restore:
+`local_system_data_file_directory`, that start moved them there instead, and step 5 copied them into the first data
+directory. Then the restore:
    ```
    snap=pre-hcd-<timestamp>; Q=<quarantine>/$snap; dirs=(<each data directory, in data_file_directories order>)
    bad=$(s=0; for dd in "${dirs[@]}"; do [ -d "$dd/system" ] || echo "$dd"; [ ! -d "$dd/system_schema" ] || s=1; done

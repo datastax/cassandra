@@ -531,12 +531,12 @@ addresses and ports, with `storage_port`, `ssl_storage_port` and `native_transpo
 `-Dcassandra.<key>=` value on DSE's command line over the file's), the seeds, the snitch mapped as that table says and
 `cassandra-rackdc.properties` with the data center and rack of the node's `system.local`, the authentication classes
 mapped, `internode_compression`, `client_encryption_options`, `saved_caches_directory`, `cdc_raw_directory`, the
-user-defined function settings renamed as that section says; with
-internode TLS, `server_encryption_options` with the keys HCD 2.0 accepts, DSE 5.1's `store_type` among them, and, where
-mutual internode TLS is required, `optional: false` ("Security first", rule 6); HCD 2.0 opens the same truststore with
-its password, while DSE 5.1 loads it without one, so a PKCS12 truststore DSE 5.1 trusts its peers with already holds its
-certificates unencrypted; a new one is written as below) and set these keys where the shipped file has them (do not add
-a second copy; uncomment those it has commented out):
+user-defined function settings renamed as that section says, `local_system_data_file_directory` left unset, as that
+section says; with internode TLS, `server_encryption_options` with the keys HCD 2.0 accepts, DSE 5.1's `store_type`
+among them, and, where mutual internode TLS is required, `optional: false` ("Security first", rule 6); HCD 2.0 opens the
+same truststore with its password, while DSE 5.1 loads it without one, so a PKCS12 truststore DSE 5.1 trusts its peers
+with already holds its certificates unencrypted; a new one is written as below) and set these keys where the shipped
+file has them (do not add a second copy; uncomment those it has commented out):
    ```
    storage_compatibility_mode: DSE_5_1
    sstable:
@@ -719,6 +719,8 @@ and `system_schema` tables from that snapshot; it is the fallback, taken only wh
 * DSE 5.1 does not start in place, or logs any ERROR at its start ("After a start in place that failed" below);
 * or a schema change was made with `allow_ddl` during the upgrade, which the check in place does not always detect
   (section 0);
+* or HCD 2.0's `cassandra.yaml` sets `local_system_data_file_directory` (section 3b step 3 says to leave it unset): HCD
+  2.0 moved the tables of `system` and `system_schema` there, which DSE 5.1 does not read (step 4 copies them back);
 * or the upgrade owner decides so.
 
 Neither way removes what HCD 2.0 wrote outside the mode in the other keyspaces: the check of both stops on it
@@ -729,7 +731,8 @@ the snapshot.
 <a id="s4-inplace"></a>**The rollback in place.**
 1. <a id="s4-ip1"></a>Steps 0 to 3 below: the batches, `nodetool disablebinary` and the wait of 15 s, the hints for
    upgraded nodes, the drain and the stop. After a schema change made with `allow_ddl` during the upgrade (section 0),
-   go on with the rollback from the snapshot from its step 4 instead.
+   or when HCD 2.0's `cassandra.yaml` sets `local_system_data_file_directory`, go on with the rollback from the snapshot
+   from its step 4 instead.
 2. <a id="s4-ip2"></a>With HCD 2.0 stopped after a successful drain (for a node refused at its start, DSE 5.1's drain of
    section 3b step 2) and DSE 5.1 not started, the check of the rollback in place, from `<hcd>`, as root or as DSE's OS
    user, with a Java version HCD 2.0 supports, as for any HCD 2.0 tool (section 1 item 0; a run that printed no
@@ -833,10 +836,11 @@ starting comes once the check passes (step 6, or step 3 of the rollback in place
 started again.
 
 <a id="s4-step4"></a>**4.** With HCD 2.0 stopped after a successful drain, `system` and `system_schema` not restored yet
-and DSE 5.1 not started (when HCD 2.0's `cassandra.yaml` sets `local_system_data_file_directory`, after the copy of step
-6 from that directory: the check looks for the snapshot in DSE 5.1's data directories), run the two rollback modes of
-the tool, from `<hcd>`, as root or as DSE's OS user, with a Java version HCD 2.0 supports, as for any HCD 2.0 tool
-(section 1 item 0; a run that printed no `Result:` line does not count, whatever its exit):
+and DSE 5.1 not started (when HCD 2.0's `cassandra.yaml` sets `local_system_data_file_directory`, after the copy from
+that directory of [RUNBOOK-DSE6.md section 4 step 5](RUNBOOK-DSE6.md#s4-step5), its block and its undo as written there:
+the check looks for the snapshot in DSE 5.1's data directories), run the two rollback modes of the tool, from `<hcd>`,
+as root or as DSE's OS user, with a Java version HCD 2.0 supports, as for any HCD 2.0 tool (section 1 item 0; a run that
+printed no `Result:` line does not count, whatever its exit):
    ```
    <hcd>/tools/bin/dsepreflight --paxos-rollback --snapshot <tag> --cql /tmp/paxos-reads.cql \
        --json /tmp/paxos-$(hostname).json
@@ -903,8 +907,8 @@ has succeeded; do not start DSE 5.1 before. `/tmp/paxos-reads-after-start.cql` r
 
 <a id="s4-restore"></a>**6. Restore and start DSE 5.1.** Restore the `system` and `system_schema` tables of each data
 directory from the snapshot the rollback check verified, table by table, with the block of [RUNBOOK-DSE6.md, "Then
-restore and start DSE"](RUNBOOK-DSE6.md#s4-restore), its checks and its undo, as written there, its copy from
-`local_system_data_file_directory` done at step 4 (`<DSE's OS user>` `cassandra` for a package install); the rest of
+restore and start DSE"](RUNBOOK-DSE6.md#s4-restore), its checks and its undo, as written there, the copy from
+`local_system_data_file_directory` done before step 4 (`<DSE's OS user>` `cassandra` for a package install); the rest of
 that paragraph there is DSE 6's, and the list and the paragraph below take its place. Set `snap` to the tag of the
 check's `SNAPSHOT` line (`the restore of system and system_schema takes the snapshot <tag>`), the `<tag>` of step 4 and
 of the Paxos report's `Snapshot:` line. If the block stops with `STOP: the newest snapshot is '<other tag>'`, do not
@@ -938,15 +942,18 @@ this upgrade first, as step 4 of the rollback in place says.
 apply: the last drain is DSE 5.1's of section 3b step 2. Fix the cause where appendix A says it can be fixed with the
 node upgraded, and start it again. To roll it back instead: `systemctl disable hcd`, then the rollback in place from
 its step 2 (if the refusal came before HCD 2.0 wrote its upgrade marker, the check reports `MARKER_NOT_FOUND`, which may
-remain only as step 4 says), or, when that check sends the node to the fallback, the rollback from the snapshot from
-step 4: a node refused at a schema, compression or access-control check (A.3, A.4) goes back either way, the
-`CommitLog-7-*.log` segments of its start removed, whose writes to the local system tables the rollback check does not
-count (the restore replaces those tables, or DSE 5.1 does not have them; in place they stay as the last flush left
-them). When the check reports `COMMITLOG_UNFLUSHED` (`commit log segments holding mutations the rollback would lose
-(count), …` in place, `… the restore does not replace (count), …` from the snapshot, then `so the node was not drained
-after they were written: <list>`) or `TRANSACTION_LOG` for such a node, it needs a start that succeeds and a drain:
-remove the cause first where the mixed phase allows it, then start it and go on from step 0. If no start can succeed (a
-refusal appendix A gives no remedy for in the mode), stop and report: the way back is the upgrade owner's decision.
+remain only as step 4 says), or, when that check sends the node to the fallback or HCD 2.0's `cassandra.yaml` sets
+`local_system_data_file_directory` (HCD 2.0 moves the tables there before it refuses, except at a refusal of A.1 other
+than those of the upgrade marker and of the gossiped DSE version, which comes first: then it moved nothing and the node
+rolls back in place), the rollback from the snapshot from step 4: a node refused at a schema, compression or
+access-control check (A.3, A.4) goes back either way, the `CommitLog-7-*.log` segments of its start removed, whose
+writes to the local system tables the rollback check does not count (the restore replaces those tables, or DSE 5.1 does
+not have them; in place they stay as the last flush left them). When the check reports `COMMITLOG_UNFLUSHED` (`commit
+log segments holding mutations the rollback would lose (count), …` in place, `… the restore does not replace (count), …`
+from the snapshot, then `so the node was not drained after they were written: <list>`) or `TRANSACTION_LOG` for such a
+node, it needs a start that succeeds and a drain: remove the cause first where the mixed phase allows it, then start it
+and go on from step 0. If no start can succeed (a refusal appendix A gives no remedy for in the mode), stop and report:
+the way back is the upgrade owner's decision.
 
 <a id="s4-wayback"></a>**A failure after the drain, before HCD 2.0's first start.** If a step of section 3b fails after
 the drain and HCD 2.0 has not started on the node since it, DSE 5.1 can start again on its own files. First, if DSE 5.1
