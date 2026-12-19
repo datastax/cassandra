@@ -132,9 +132,9 @@ fast on them:
    does not have, such as `UNMASK` and `SELECT_MASKED`, with the client warning `<permissions> not granted to role
    '<role>' on <resource>: storage_compatibility_mode DSE_5_1 writes only the permissions DSE has`, until the switch to
    `UPGRADING`.
-3. **Authentication:** only DSE's internal scheme and role management. LDAP, Kerberos and any role management mode
-   other than `internal` block the upgrade (preflight); the classes become `PasswordAuthenticator`, `CassandraRoleManager` and `CassandraAuthorizer` (the
-   security classes of [RUNBOOK-DSE6.md section 3b step 3](RUNBOOK-DSE6.md#s3b-step3)).
+3. **Authentication:** only DSE's internal scheme and role management. LDAP, Kerberos and any role management mode other
+   than `internal` block the upgrade (preflight); the classes become `PasswordAuthenticator`, `CassandraRoleManager` and
+   `CassandraAuthorizer` (the security classes of [RUNBOOK-DSE6.md section 3b step 3](RUNBOOK-DSE6.md#s3b-step3)).
 4. **From the preflight until the end of the upgrade, run no `GRANT`, `REVOKE`, `RESTRICT ROWS` or `UNRESTRICT ROWS`
    and no role change on any node.** An upgraded node checks DSE 5.1's access controls once, at its start, on its own
    replica of `system_auth.role_permissions` and on the schema; the other replicas were checked by the preflight run on

@@ -152,15 +152,14 @@ fast on them:
    delegation must stay limited, have a superuser make the grants); `UPDATE` or `TRUNCATE` granted alone (the pair is
    read as `MODIFY`; where a role needs both, `GRANT MODIFY` on DSE before item 0, or accept the loss); `UPDATE` on
    MBeans, DSE's permission to set MBean attributes, which `GRANT ALL ON ALL MBEANS` writes (HCD 2.0 checks `MODIFY`
-   there: once every node runs `UPGRADING`, `GRANT MODIFY ON ALL MBEANS`, or on the MBeans needed, to the roles that
-   set attributes through JMX); proxy login and
-   proxy execution (applications must log in as the role they need before the upgrade; the node warns `Ignoring the
-   unknown permission 'PROXY.LOGIN' granted to role '<role>' on '<resource>' in system_auth.role_permissions; grant an
-   equivalent if one exists (logged once per permission name)`, and the same for `PROXY.EXECUTE`); other DSE-only
-   permissions, and grants on DSE-only resources (`search/…`, `rpc/…`, `authentication_schemes/…`): check that no
-   application relies on them. On DSE, `REVOKE MODIFY` removes only a literal `MODIFY`, not the pair `UPDATE` +
-   `TRUNCATE`, and `REVOKE UPDATE` or `REVOKE TRUNCATE` does not touch a literal `MODIFY`: to narrow a `MODIFY`, `REVOKE
-   MODIFY`, then grant the one to keep (which HCD 2.0 then drops, as above).
+   there: once every node runs `UPGRADING`, `GRANT MODIFY ON ALL MBEANS`, or on the MBeans needed, to the roles that set
+   attributes through JMX); proxy login and proxy execution (applications must log in as the role they need before the
+   upgrade; the node warns `Ignoring the unknown permission 'PROXY.LOGIN' granted to role '<role>' on '<resource>' in
+   system_auth.role_permissions; grant an equivalent if one exists (logged once per permission name)`, and the same for
+   `PROXY.EXECUTE`); other DSE-only permissions, and grants on DSE-only resources (`search/…`, `rpc/…`,
+   `authentication_schemes/…`): check that no application relies on them. On DSE, `REVOKE MODIFY` removes only a literal
+   `MODIFY`, not the pair `UPDATE` + `TRUNCATE`, and `REVOKE UPDATE` or `REVOKE TRUNCATE` does not touch a literal
+   `MODIFY`: to narrow a `MODIFY`, `REVOKE MODIFY`, then grant the one to keep (which HCD 2.0 then drops, as above).
 3. **Authentication:** only DSE's internal scheme and role management. Any other scheme (LDAP, Kerberos, DSE 6.9's
    OIDC) and any role management mode other than `internal`, by `mode` or by `mode_by_authentication`, block the
    upgrade (preflight); the classes become `PasswordAuthenticator`, `CassandraRoleManager` and `CassandraAuthorizer`

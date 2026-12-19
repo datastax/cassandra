@@ -939,9 +939,9 @@ it says: the authentication classes (`AUTH_SCHEME`, `AUTH_CONFIG_CHANGE`, `SCHEM
 `UNSUPPORTED_AUTH_CLASS`), `UNLOADABLE_CLASS` of the partitioner, `CONFIG_ENCRYPTION`, `AUDIT_LOGGING`, `DSEFS`,
 `ADVANCED_REPLICATION`, `TIERED_STORAGE`, `LOW_DISK_SPACE`, `TXN_LOG_UNREADABLE`, `TXN_LOG_INVALID`,
 `SSTABLE_WITHOUT_TOC`, `HINTS_UNREADABLE`, `HINTS`, `COMMITLOG`, `INSTALLED_RELEASE_UNKNOWN`, `PEER_RELEASE_UNKNOWN`,
-`PEER_RELEASE_OLD`, `UPGRADED_PEERS`, the schema codes `UNLOADABLE_KEYSPACE`, `UNLOADABLE_TYPE`,
-`UNLOADABLE_TABLE`, `TDE_TABLE`, `LEGACY_AUTH_TABLES`, `JAVA_UDF`, `JAVASCRIPT_UDF`, `UDF_LANGUAGE`, `TRIGGER`,
-`SEARCH_INDEX`, and the access-control and schema checks (`PROXY_GRANT`, `DSE_ONLY_PERMISSION`, `DSE_ONLY_RESOURCE`, `NO_ROLE_PERMISSIONS`,
+`PEER_RELEASE_OLD`, `UPGRADED_PEERS`, the schema codes `UNLOADABLE_KEYSPACE`, `UNLOADABLE_TYPE`, `UNLOADABLE_TABLE`,
+`TDE_TABLE`, `LEGACY_AUTH_TABLES`, `JAVA_UDF`, `JAVASCRIPT_UDF`, `UDF_LANGUAGE`, `TRIGGER`, `SEARCH_INDEX`, and the
+access-control and schema checks (`PROXY_GRANT`, `DSE_ONLY_PERMISSION`, `DSE_ONLY_RESOURCE`, `NO_ROLE_PERMISSIONS`,
 `AUTH_REPLICA`, `TABLE_EXTENSIONS`; `RESTRICT`, `DELEGATION` and `LONE_WRITE_GRANT` cannot fire: DSE 5.1 has no
 `RESTRICT`, no `AUTHORIZE FOR` and no `UPDATE` or `TRUNCATE` permission). `NODESYNC`, `SYSTEM_KEYSPACES_FILTERING`,
 `VECTOR_COLUMN` and the node's `INTERNODE_TLS` do not apply to DSE 5.1 and are not run.
@@ -1261,9 +1261,9 @@ it with `--in-place`. The findings below are those of both, but where one says i
   (such as `its descriptor has an encryption parameter, which this check does not read`). Run the tool as the user
   HCD 2.0 runs as (or root), on a host where the compressor of the files loads and with a heap that holds their
   blocks, and run the check again; or move them out as for `HINTS_DAMAGED`.
-- **`HINTS_TRUNCATED`**, warning: `hints files of version 1 of which DSE 5.1 drops some hints: <file> (<reason>)`
-  (a partial entry at the end, a hint whose checksum does not match). DSE 5.1 drops those with a warning and delivers the others: the rollback goes on; repair
-  the tables of their targets at F3, or on DSE 5.1 once no node runs HCD 2.0.
+- **`HINTS_TRUNCATED`**, warning: `hints files of version 1 of which DSE 5.1 drops some hints: <file> (<reason>)` (a
+  partial entry at the end, a hint whose checksum does not match). DSE 5.1 drops those with a warning and delivers the
+  others: the rollback goes on; repair the tables of their targets at F3, or on DSE 5.1 once no node runs HCD 2.0.
 - **`HINTS`**, info: `hints files of version 1, kept: <host> (<address>, release <r>): n file(s)`. DSE 5.1
   delivers them.
 - **`HINTS_FOR_HCD`**, warning: `hints files for targets system.peers does not show running DSE 5.1, which DSE 5.1

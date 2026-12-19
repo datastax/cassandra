@@ -339,7 +339,7 @@ public class Dse51StartupChecksTest
 
     /**
      * A metadata directory configured as a symlink to a directory gets the fill record and the marker: up to JDK 12,
-     * {@code Files.createDirectories} throws on such a symlink.
+     * {@code Files.createDirectories} throws on such a symlink, so the test fails without the fix only on JDK 11.
      */
     @Test
     public void aMetadataDirectoryConfiguredAsASymlinkGetsTheMarker() throws Exception
