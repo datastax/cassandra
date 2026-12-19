@@ -103,6 +103,7 @@ import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.ColumnMetadata;
+import org.apache.cassandra.schema.CompactionParams;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ActiveRepairService;
 import org.apache.cassandra.service.DseStartupChecks;
@@ -392,6 +393,42 @@ public class BigMeWriterTest extends CQLTester
         assertThat(diskErrors).isEmpty();
         assertThat(cfs.getLiveSSTables()).containsExactly(dse);
         assertRowCount(execute("SELECT * FROM " + KS + ".t_dropped_u_early"), DseFixtures.COLLECTION_TABLE_COUNT_STAR);
+    }
+
+    /**
+     * The scrub of the same sstable fails rather than skipping the partitions it cannot write, which would lose their
+     * data, and leaves the sstable in place; so does a garbage collection, without the disk failure policy.
+     */
+    @Test
+    public void aDse51SSTableWithCellsNewerThanTheDropOfTheirColumnIsNotScrubbed() throws Throwable
+    {
+        ColumnFamilyStore cfs = withDse51SSTableAndUDropped("t_dropped_u_early_scrub", " USING TIMESTAMP 1");
+        SSTableReader dse = Iterables.getOnlyElement(cfs.getLiveSSTables());
+
+        List<Throwable> diskErrors = new ArrayList<>();
+        Consumer<Throwable> diskHandler = JVMStabilityInspector.getDiskErrorHandler();
+        JVMStabilityInspector.setDiskErrorHandler(diskErrors::add);
+        try
+        {
+            assertThatThrownBy(() -> CompactionManager.instance.performScrub(cfs, new IScrubber.Options.Builder().build(), 1))
+            .rootCause()
+            .isInstanceOf(UnwritableDroppedColumnException.class)
+            .hasMessageStartingWith("Dropped column u has data newer than its drop");
+            assertThat(cfs.getLiveSSTables()).containsExactly(dse);
+            assertRowCount(execute("SELECT * FROM " + KS + ".t_dropped_u_early_scrub"),
+                           DseFixtures.COLLECTION_TABLE_COUNT_STAR);
+
+            assertThatThrownBy(() -> cfs.garbageCollect(CompactionParams.TombstoneOption.ROW, 1))
+            .rootCause()
+            .isInstanceOf(UnwritableDroppedColumnException.class);
+        }
+        finally
+        {
+            JVMStabilityInspector.setDiskErrorHandler(diskHandler);
+        }
+        assertThat(diskErrors).isEmpty();
+        assertThat(cfs.getLiveSSTables()).containsExactly(dse);
+        assertRowCount(execute("SELECT * FROM " + KS + ".t_dropped_u_early_scrub"), DseFixtures.COLLECTION_TABLE_COUNT_STAR);
     }
 
     /**

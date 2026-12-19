@@ -61,6 +61,7 @@ import org.apache.cassandra.db.rows.Rows;
 import org.apache.cassandra.db.rows.Unfiltered;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.db.rows.UnfilteredRowIterators;
+import org.apache.cassandra.db.rows.UnwritableDroppedColumnException;
 import org.apache.cassandra.db.rows.WrappingUnfilteredRowIterator;
 import org.apache.cassandra.db.transform.Transformation;
 import org.apache.cassandra.exceptions.ConfigurationException;
@@ -386,6 +387,9 @@ public abstract class SortedTableScrubber<R extends SSTableReaderWithFilter> imp
     {
         if (th instanceof Error && !(th instanceof AssertionError || th instanceof IOError))
             throw (Error) th;
+        // data newer than the drop of a column the sstable leaves out: skipping the partition would lose it
+        if (th instanceof UnwritableDroppedColumnException)
+            throw (UnwritableDroppedColumnException) th;
     }
 
     protected void throwIfCannotContinue(DecoratedKey key, Throwable th)
