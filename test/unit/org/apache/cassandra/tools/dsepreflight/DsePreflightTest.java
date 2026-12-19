@@ -834,6 +834,17 @@ public class DsePreflightTest
     }
 
     @Test
+    public void javaFunctionsWarn() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.writeRows("system_schema", "functions", KEYSPACES_KEY, FUNCTIONS_KEY,
+                       function("lab", "java_ok", "java"), function("lab", "upper_ok", "Java"));
+        assertThat(assertReady(run(node)).messages("JAVA_UDF"))
+        .isEqualTo("user-defined functions written in Java, which HCD 2.0 runs only with " +
+                   "user_defined_functions_enabled: true: lab.java_ok(int), lab.upper_ok(int)");
+    }
+
+    @Test
     public void aMaterializedViewBlocks() throws IOException
     {
         DseNodeFixture node = DseNodeFixture.create(temporaryFolder.newFolder().toPath(), true);

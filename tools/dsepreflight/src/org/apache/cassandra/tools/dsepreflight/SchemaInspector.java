@@ -1044,22 +1044,29 @@ final class SchemaInspector
 
     private void checkFunctions()
     {
+        List<String> java = new ArrayList<>();
         List<String> javascript = new ArrayList<>();
         List<String> other = new ArrayList<>();
         for (UntypedResultSet.Row row : functions)
         {
             String language = row.has("language") ? row.getString("language") : null;
-            if (language == null || "java".equalsIgnoreCase(language))
+            if (language == null)
                 continue;
             List<String> arguments = row.has("argument_types") ? row.getFrozenList("argument_types",
                                                                                    UTF8Type.instance) : List.of();
             String name = row.getString("keyspace_name") + '.' + safe(row.getString("function_name")) + '(' +
                     safe(String.join(", ", arguments)) + ')';
-            if ("javascript".equalsIgnoreCase(language))
+            if ("java".equalsIgnoreCase(language))
+                java.add(name);
+            else if ("javascript".equalsIgnoreCase(language))
                 javascript.add(name);
             else
                 other.add(name + " (language " + safe(language) + ')');
         }
+        // HCD 2.0 loads them as broken functions unless its cassandra.yaml enables them
+        if (!java.isEmpty())
+            findings.add(warning("JAVA_UDF", "user-defined functions written in Java, which HCD 2.0 runs only with " +
+                                             "user_defined_functions_enabled: true: " + list(java)));
         if (!javascript.isEmpty())
             findings.add(blocking("JAVASCRIPT_UDF",
                                   "user-defined functions written in JavaScript: " + list(javascript)));

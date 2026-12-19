@@ -402,6 +402,10 @@ fail to load shows here first.
 - **`MATERIALIZED_VIEW`**, blocking: `materialized views: <ks>.<view> (base table <ks>.<t>), ...`. Drop them on DSE
   before the upgrade (`DROP MATERIALIZED VIEW <keyspace>.<view>`; the base tables keep their data); the applications
   read the base table or a table they maintain instead.
+- **`JAVA_UDF`**, warning: `user-defined functions written in Java, which HCD 2.0 runs only with
+  user_defined_functions_enabled: true: <list>`. Carry DSE's `enable_user_defined_functions` to HCD 2.0's
+  `cassandra.yaml` as `user_defined_functions_enabled` (runbook section 3b step 3); without it, calls to these functions
+  and to the aggregates built on them fail on HCD 2.0.
 - **`JAVASCRIPT_UDF`**, blocking: `user-defined functions written in JavaScript: <list>`. Rewrite them in Java, or
   drop them (and the aggregates using them), on DSE.
 - **`UDF_LANGUAGE`**, blocking: `user-defined functions in a language HCD 2.0 does not run: <list>`. The same.
@@ -922,8 +926,8 @@ it says: the authentication classes (`AUTH_SCHEME`, `AUTH_CONFIG_CHANGE`, `SCHEM
 `ADVANCED_REPLICATION`, `TIERED_STORAGE`, `LOW_DISK_SPACE`, `TXN_LOG_UNREADABLE`, `TXN_LOG_INVALID`,
 `SSTABLE_WITHOUT_TOC`, `HINTS_UNREADABLE`, `HINTS`, `COMMITLOG`, `INSTALLED_RELEASE_UNKNOWN`, `PEER_RELEASE_UNKNOWN`,
 `PEER_RELEASE_OLD`, `UPGRADED_PEERS`, the schema codes `UNLOADABLE_KEYSPACE`, `UNLOADABLE_TYPE`,
-`UNLOADABLE_TABLE`, `TDE_TABLE`, `LEGACY_AUTH_TABLES`, `JAVASCRIPT_UDF`, `UDF_LANGUAGE`, `TRIGGER`, `SEARCH_INDEX`, and
-the access-control and schema checks (`PROXY_GRANT`, `DSE_ONLY_PERMISSION`, `DSE_ONLY_RESOURCE`, `NO_ROLE_PERMISSIONS`,
+`UNLOADABLE_TABLE`, `TDE_TABLE`, `LEGACY_AUTH_TABLES`, `JAVA_UDF`, `JAVASCRIPT_UDF`, `UDF_LANGUAGE`, `TRIGGER`,
+`SEARCH_INDEX`, and the access-control and schema checks (`PROXY_GRANT`, `DSE_ONLY_PERMISSION`, `DSE_ONLY_RESOURCE`, `NO_ROLE_PERMISSIONS`,
 `AUTH_REPLICA`, `TABLE_EXTENSIONS`; `RESTRICT`, `DELEGATION` and `LONE_WRITE_GRANT` cannot fire: DSE 5.1 has no
 `RESTRICT`, no `AUTHORIZE FOR` and no `UPDATE` or `TRUNCATE` permission). `NODESYNC`, `SYSTEM_KEYSPACES_FILTERING`,
 `VECTOR_COLUMN` and the node's `INTERNODE_TLS` do not apply to DSE 5.1 and are not run.

@@ -530,7 +530,8 @@ section 3b step 3](RUNBOOK-DSE6.md#s3b-step3) says (`cluster_name`, `num_tokens`
 addresses and ports, with `storage_port`, `ssl_storage_port` and `native_transport_port` as DSE runs with them (a
 `-Dcassandra.<key>=` value on DSE's command line over the file's), the seeds, the snitch mapped as that table says and
 `cassandra-rackdc.properties` with the data center and rack of the node's `system.local`, the authentication classes
-mapped, `internode_compression`, `client_encryption_options`, `saved_caches_directory`, `cdc_raw_directory`; with
+mapped, `internode_compression`, `client_encryption_options`, `saved_caches_directory`, `cdc_raw_directory`, the
+user-defined function settings renamed as that section says; with
 internode TLS, `server_encryption_options` with the keys HCD 2.0 accepts, DSE 5.1's `store_type` among them, and, where
 mutual internode TLS is required, `optional: false` ("Security first", rule 6); HCD 2.0 opens the same truststore with
 its password, while DSE 5.1 loads it without one, so a PKCS12 truststore DSE 5.1 trusts its peers with already holds its
