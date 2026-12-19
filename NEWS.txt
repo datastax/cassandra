@@ -155,17 +155,6 @@ Upgrading
       nb ones as they are; with bti selected (HCD_1 only) it rewrites both at bti cc. A tool whose cassandra.yaml has
       no storage_compatibility_mode writes as a node with that file runs, in HCD_1; a client without the property
       still writes as in NONE.
-    - An SAI index built on an existing SSTable (CREATE INDEX on a table with data, nodetool rebuild_index) is written
-      in the version of that SSTable's other SAI components, even when cassandra.sai.latest.version is older. Earlier
-      releases wrote the terms histograms and vector indexes of such builds in the node's current SAI version. Before
-      rolling back, run nodetool rebuild_index to correct them; it keeps the version of the files. If the older release
-      can't read that version, select a version it reads and run nodetool upgradesstables -a before rolling back.
-      Building or flushing a vector index needs JVector support (ca or later) in both the SAI version the index was
-      loaded with and the version of the components written.
-    - When a selector set with cassandra.sai.version.selector.class changes the SAI version of a keyspace at runtime,
-      a flush into another SAI version builds the indexes from the flushed rows instead of from the memtable indexes.
-      In earlier releases, analyzed indexes flushed after such a change across version ec can miss rows. This release
-      leaves the existing files as they are: rebuild those indexes with nodetool rebuild_index.
 
 5.0.7
 ======
