@@ -337,6 +337,21 @@ public class Dse51StartupChecksTest
         assertThat(Files.exists(DseUpgradeMarker.path())).isFalse();
     }
 
+    /**
+     * A metadata directory configured as a symlink to a directory gets the fill record and the marker: up to JDK 12,
+     * {@code Files.createDirectories} throws on such a symlink.
+     */
+    @Test
+    public void aMetadataDirectoryConfiguredAsASymlinkGetsTheMarker() throws Exception
+    {
+        Path metadata = Files.createDirectories(root.resolve("metadata-disk"));
+        DatabaseDescriptor.setMetadataDirectory(new File(Files.createSymbolicLink(root.resolve("metadata-link"),
+                                                                                  metadata)));
+        assertThat(verifyArtefacts()).containsExactly("Wrote the DSE 5.1 upgrade marker " + DseUpgradeMarker.path());
+        assertThat(metadata.resolve(CassandraAuthorizer.resourceIndexFillOwed().getFileName())).exists();
+        assertThat(metadata.resolve(DseUpgradeMarker.FILE_NAME)).exists();
+    }
+
     @Test
     public void dse51InspectsDirectoriesConfiguredAsSymlinks() throws Exception
     {
