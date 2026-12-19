@@ -299,10 +299,12 @@ public class VectorStreamingIndexTest extends VectorTester
         return !kind.equals("fp");
     }
 
-    /** Reading a stored vector after its memtable was discarded fails, instead of reading freed memory. */
+    /** Reading a stored vector in native memory after its memtable was discarded fails, instead of reading freed memory. */
     @Test
     public void testReadAfterDiscardFails() throws Exception
     {
+        // only native memory is freed at discard; a heap array stays valid
+        Assume.assumeTrue(DatabaseDescriptor.getMemtableAllocationType() == Config.MemtableAllocationType.offheap_objects);
         Assume.assumeTrue(compressed());
         createVectorTable("cosine");
         write(0, 0, randomVector());
