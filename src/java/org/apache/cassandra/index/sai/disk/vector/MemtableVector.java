@@ -25,6 +25,7 @@ import io.github.jbellis.jvector.vector.types.FloatArray;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
 import io.github.jbellis.jvector.vector.types.VectorTypeSupport;
 import org.apache.cassandra.db.memtable.Memtable;
+import org.apache.cassandra.utils.memory.BigEndianMemoryUtil;
 import org.apache.cassandra.utils.memory.MemoryUtil;
 import org.github.jamm.Unmetered;
 
@@ -106,7 +107,7 @@ public final class MemtableVector implements VectorFloat<float[]>, FloatArray
         long offset = array == null ? MemoryUtil.getAddress(value) + value.position()
                                     : MemoryUtil.byteArrayOffset(value.arrayOffset() + value.position());
         for (int i = 0; i < dimension; i++)
-            if (Float.floatToIntBits(MemoryUtil.getFloatBigEndian(array, offset + (long) i * Float.BYTES)) != Float.floatToIntBits(current.get(i)))
+            if (Float.floatToIntBits(BigEndianMemoryUtil.getFloat(array, offset + (long) i * Float.BYTES)) != Float.floatToIntBits(current.get(i)))
                 return 0;
         storedArray = array;
         storedOffset = offset;
@@ -134,7 +135,7 @@ public final class MemtableVector implements VectorFloat<float[]>, FloatArray
     {
         VectorFloat<?> current = incoming;
         return current != null ? current.get(i)
-                               : MemoryUtil.getFloatBigEndian(stored(), storedOffset + (long) i * Float.BYTES);
+                               : BigEndianMemoryUtil.getFloat(stored(), storedOffset + (long) i * Float.BYTES);
     }
 
     /** Copies this vector into {@code destination} at {@code offset}, allocating nothing. */
@@ -148,7 +149,7 @@ public final class MemtableVector implements VectorFloat<float[]>, FloatArray
         }
         Object array = stored();
         for (int i = 0; i < dimension; i++)
-            destination.set(offset + i, MemoryUtil.getFloatBigEndian(array, storedOffset + (long) i * Float.BYTES));
+            destination.set(offset + i, BigEndianMemoryUtil.getFloat(array, storedOffset + (long) i * Float.BYTES));
     }
 
     /** This vector as a new vector of its own, for callers that keep it. */
@@ -171,7 +172,7 @@ public final class MemtableVector implements VectorFloat<float[]>, FloatArray
         }
         Object array = stored();
         for (int i = 0; i < dimension; i++)
-            result[i] = MemoryUtil.getFloatBigEndian(array, storedOffset + (long) i * Float.BYTES);
+            result[i] = BigEndianMemoryUtil.getFloat(array, storedOffset + (long) i * Float.BYTES);
         return result;
     }
 
