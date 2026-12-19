@@ -163,8 +163,6 @@ public class UnfilteredSerializer
         SerializationHeader header = helper.header;
         if (!header.isForSSTable() && DseCompat.isPre40Layout(version))
             header = header.withPre40DeletionTimeCheck(version);
-        if (header.omitsDroppedColumns())
-            checkInHeader(row, header.columns(row.isStatic()));
 
         int flags = 0;
         int extendedFlags = 0;
@@ -284,14 +282,6 @@ public class UnfilteredSerializer
 
             throw e;
         }
-    }
-
-    /** Refuses a row with data of a dropped column that the header leaves out, before writing anything of the row. */
-    private static void checkInHeader(Row row, Columns headerColumns)
-    {
-        for (ColumnMetadata column : row.columns())
-            if (!headerColumns.contains(column))
-                throw new UnwritableDroppedColumnException(column, headerColumns);
     }
 
     private void writeComplexColumn(ComplexColumnData data,

@@ -45,7 +45,6 @@ import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.CellData;
 import org.apache.cassandra.db.rows.EncodingStats;
 import org.apache.cassandra.db.rows.UnfilteredSerializer;
-import org.apache.cassandra.db.rows.UnwritableDroppedColumnException;
 import org.apache.cassandra.exceptions.InvalidColumnTypeException;
 import org.apache.cassandra.exceptions.UnknownColumnException;
 import org.apache.cassandra.io.sstable.Descriptor;
@@ -88,9 +87,6 @@ public class SerializationHeader
     /** LIVE is written as Cassandra 3.x writes it, for an sstable of a 3.x version ({@link #forSSTableVersion}). */
     private final boolean pre40LiveDeletionTime;
 
-    /** Dropped columns of a type DSE 5.1 does not read are left out of the columns ({@link #forSSTableVersion}). */
-    private final boolean omitsDroppedColumns;
-
     private SerializationHeader(boolean isForSSTable,
                                 AbstractType<?> keyType,
                                 List<AbstractType<?>> clusteringTypes,
@@ -98,7 +94,7 @@ public class SerializationHeader
                                 EncodingStats stats,
                                 Map<ByteBuffer, AbstractType<?>> typeMap)
     {
-        this(isForSSTable, keyType, clusteringTypes, columns, stats, typeMap, null, false, false);
+        this(isForSSTable, keyType, clusteringTypes, columns, stats, typeMap, null, false);
     }
 
     private SerializationHeader(boolean isForSSTable,
@@ -108,8 +104,7 @@ public class SerializationHeader
                                 EncodingStats stats,
                                 Map<ByteBuffer, AbstractType<?>> typeMap,
                                 @Nullable Map<ByteBuffer, ColumnMetadata> udtColumnsAsWritten,
-                                boolean pre40LiveDeletionTime,
-                                boolean omitsDroppedColumns)
+                                boolean pre40LiveDeletionTime)
     {
         this.isForSSTable = isForSSTable;
         this.keyType = keyType;
@@ -119,7 +114,6 @@ public class SerializationHeader
         this.typeMap = typeMap;
         this.udtColumnsAsWritten = udtColumnsAsWritten;
         this.pre40LiveDeletionTime = pre40LiveDeletionTime;
-        this.omitsDroppedColumns = omitsDroppedColumns;
     }
 
     public static SerializationHeader makeWithoutStats(TableMetadata metadata)
@@ -198,12 +192,8 @@ public class SerializationHeader
     /**
      * This header for the rows of an sstable of {@code version}: for a 3.x version (big {@code me}, DSE 5.1), one
      * that writes LIVE with the local deletion time {@code Integer.MAX_VALUE} its 32-bit readers take for LIVE. Written
-     * for DSE 5.1, it also leaves out the dropped columns that the header of a rewritten sstable lists with a type
-     * DSE 5.1 does not read ({@link Dse51ColumnTypes#unreadable}), such as the non-frozen tuple of a dropped non-frozen
-     * UDT. The cells of a dropped column older than its drop are not read; a row that still has data of such a column,
-     * newer than the drop, is refused with {@link UnwritableDroppedColumnException} ({@link UnfilteredSerializer}).
-     * The other dropped columns stay, with their data newer than the drop. The columns DSE 5.1 defines with another
-     * type have that type ({@link Dse51SystemTables#columnInDse51SSTable}).
+     * for DSE 5.1, the columns DSE 5.1 defines with another type have that type
+     * ({@link Dse51SystemTables#columnInDse51SSTable}).
      */
     public SerializationHeader forSSTableVersion(Version version)
     {
@@ -213,34 +203,19 @@ public class SerializationHeader
             return this;
         if (!pre40 || !DseCompat.writesForDse51())
             return new SerializationHeader(isForSSTable, keyType, clusteringTypes, columns, stats, typeMap,
-                                           udtColumnsAsWritten, pre40, false);
+                                           udtColumnsAsWritten, pre40);
         RegularAndStaticColumns.Builder written = RegularAndStaticColumns.builder();
         // the types the cells are written with, those of a header read from an sstable included
         Map<ByteBuffer, AbstractType<?>> writtenTypes = typeMap == null ? null : new HashMap<>(typeMap);
-        boolean omitsDropped = false;
         for (ColumnMetadata column : columns)
         {
-            if (column.isDropped() && Dse51ColumnTypes.unreadable(column.type) != null)
-            {
-                omitsDropped = true;
-                continue;
-            }
             ColumnMetadata inDse51 = Dse51SystemTables.columnInDse51SSTable(column);
             written.add(inDse51);
             if (writtenTypes != null && inDse51 != column)
                 writtenTypes.put(column.name.bytes, inDse51.type);
         }
         return new SerializationHeader(isForSSTable, keyType, clusteringTypes, written.build(), stats, writtenTypes,
-                                       udtColumnsAsWritten, pre40, omitsDropped);
-    }
-
-    /**
-     * Whether dropped columns of a type DSE 5.1 does not read are left out ({@link #forSSTableVersion}): a row with
-     * data of one is refused.
-     */
-    public boolean omitsDroppedColumns()
-    {
-        return omitsDroppedColumns;
+                                       udtColumnsAsWritten, pre40);
     }
 
     public boolean hasStatic()
@@ -823,7 +798,7 @@ public class SerializationHeader
                                                                                isForOfflineTool);
 
             return new SerializationHeader(true, keyType, clusteringTypes, builder.build(), stats, typeMap,
-                                           udtColumnsAsWritten, false, false);
+                                           udtColumnsAsWritten, false);
         }
 
         private static boolean isFrozenUdtWithFewerFields(AbstractType<?> written, AbstractType<?> type)

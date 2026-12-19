@@ -28,7 +28,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -75,14 +74,12 @@ import org.apache.cassandra.db.rows.ComplexColumnData;
 import org.apache.cassandra.db.rows.EncodingStats;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
-import org.apache.cassandra.db.rows.UnwritableDroppedColumnException;
 import org.apache.cassandra.db.streaming.CassandraOutgoingFile;
 import org.apache.cassandra.db.streaming.DseStreamTestUtil;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
-import org.apache.cassandra.io.FSWriteError;
 import org.apache.cassandra.io.sstable.Component;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.ISSTableScanner;
@@ -103,14 +100,12 @@ import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.ColumnMetadata;
-import org.apache.cassandra.schema.CompactionParams;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ActiveRepairService;
 import org.apache.cassandra.service.DseStartupChecks;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.streaming.StreamOperation;
 import org.apache.cassandra.utils.FBUtilities;
-import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.Throwables;
 import org.apache.cassandra.utils.TimeUUID;
@@ -365,75 +360,6 @@ public class BigMeWriterTest extends CQLTester
     }
 
     /**
-     * Dropped at a timestamp older than its cells, the column keeps them on read: the compaction, which cannot write
-     * them under a header without the column, fails and leaves the sstable in place.
-     */
-    @Test
-    public void aDse51SSTableWithCellsNewerThanTheDropOfTheirColumnIsNotCompacted() throws Throwable
-    {
-        ColumnFamilyStore cfs = withDse51SSTableAndUDropped("t_dropped_u_early", " USING TIMESTAMP 1");
-        SSTableReader dse = Iterables.getOnlyElement(cfs.getLiveSSTables());
-
-        List<Throwable> diskErrors = new ArrayList<>();
-        Consumer<Throwable> diskHandler = JVMStabilityInspector.getDiskErrorHandler();
-        JVMStabilityInspector.setDiskErrorHandler(diskErrors::add);
-        try
-        {
-            assertThatThrownBy(cfs::forceMajorCompaction)
-            .satisfies(e -> assertThat(com.google.common.base.Throwables.getCausalChain(e)).noneMatch(FSWriteError.class::isInstance))
-            .rootCause()
-            .isInstanceOf(UnwritableDroppedColumnException.class)
-            .hasMessageStartingWith("Dropped column u has data newer than its drop")
-            .hasMessageEndingWith("DSE 5.1 does not read its type tuple<text, int>");
-        }
-        finally
-        {
-            JVMStabilityInspector.setDiskErrorHandler(diskHandler);
-        }
-        assertThat(diskErrors).isEmpty();
-        assertThat(cfs.getLiveSSTables()).containsExactly(dse);
-        assertRowCount(execute("SELECT * FROM " + KS + ".t_dropped_u_early"), DseFixtures.COLLECTION_TABLE_COUNT_STAR);
-    }
-
-    /**
-     * The scrub of the same sstable, which validates the data ({@code nodetool scrub}'s default), fails rather than
-     * skipping the partitions it cannot write, which would lose their data, and leaves the sstable in place; so does a
-     * garbage collection, without the disk failure policy.
-     */
-    @Test
-    public void aDse51SSTableWithCellsNewerThanTheDropOfTheirColumnIsNotScrubbed() throws Throwable
-    {
-        ColumnFamilyStore cfs = withDse51SSTableAndUDropped("t_dropped_u_early_scrub", " USING TIMESTAMP 1");
-        SSTableReader dse = Iterables.getOnlyElement(cfs.getLiveSSTables());
-
-        List<Throwable> diskErrors = new ArrayList<>();
-        Consumer<Throwable> diskHandler = JVMStabilityInspector.getDiskErrorHandler();
-        JVMStabilityInspector.setDiskErrorHandler(diskErrors::add);
-        try
-        {
-            IScrubber.Options options = new IScrubber.Options.Builder().checkData().build();
-            assertThatThrownBy(() -> CompactionManager.instance.performScrub(cfs, options, 1))
-            .rootCause()
-            .isInstanceOf(UnwritableDroppedColumnException.class)
-            .hasMessageStartingWith("Dropped column u has data newer than its drop");
-            assertThat(cfs.getLiveSSTables()).containsExactly(dse);
-            assertRowCount(execute("SELECT * FROM " + KS + ".t_dropped_u_early_scrub"),
-                           DseFixtures.COLLECTION_TABLE_COUNT_STAR);
-
-            assertThatThrownBy(() -> cfs.garbageCollect(CompactionParams.TombstoneOption.ROW, 1))
-            .rootCause()
-            .isInstanceOf(UnwritableDroppedColumnException.class);
-        }
-        finally
-        {
-            JVMStabilityInspector.setDiskErrorHandler(diskHandler);
-        }
-        assertThat(diskErrors).isEmpty();
-        assertThat(cfs.getLiveSSTables()).containsExactly(dse);
-        assertRowCount(execute("SELECT * FROM " + KS + ".t_dropped_u_early_scrub"), DseFixtures.COLLECTION_TABLE_COUNT_STAR);
-    }
-
-    /**
      * A dropped column of a type DSE 5.1 reads stays in the header written for DSE 5.1, with its data newer than the
      * drop: sstables opened after the drop, as at a restart, whose headers list it as a dropped column, are compacted.
      */
@@ -462,34 +388,6 @@ public class BigMeWriterTest extends CQLTester
         assertWrittenForDse51(compacted);
         assertThat(compacted.header.columns()).anyMatch(c -> c.name.toString().equals("x") && c.isDropped());
         assertRowCount(execute("SELECT * FROM %s"), 2);
-    }
-
-    /**
-     * Table {@code table} of the schema of DSE 5.1.51's {@code test_ks.t}, with its non-frozen UDT column {@code u}
-     * dropped ({@code ALTER TABLE ... DROP u} followed by {@code dropClause}), holding a copy of DSE's sstable of it.
-     */
-    private ColumnFamilyStore withDse51SSTableAndUDropped(String table, String dropClause) throws Throwable
-    {
-        schemaChange("CREATE KEYSPACE IF NOT EXISTS " + KS + " WITH replication = " +
-                     "{'class': 'SimpleStrategy', 'replication_factor': 1}");
-        schemaChange("CREATE TYPE IF NOT EXISTS " + KS + ".addr (street text, zip int)");
-        schemaChange("CREATE TABLE " + KS + '.' + table + " (id int, ck text, fu frozen<addr>, l list<int>, " +
-                     "m map<text, int>, n bigint, s int static, tp frozen<tuple<int, text>>, u addr, v text, " +
-                     "PRIMARY KEY (id, ck))" + LZ4_64K);
-        schemaChange("ALTER TABLE " + KS + '.' + table + " DROP u" + dropClause);
-        ColumnFamilyStore cfs = ColumnFamilyStore.getIfExists(KS, table);
-        cfs.disableAutoCompaction();
-
-        Path fixture = DseFixtures.dse51().tableDirectory(DseFixtures.dse51().userSSTables().resolve(KS), "t");
-        Descriptor descriptor = cfs.newSSTableDescriptor(cfs.getDirectories().getDirectoryForNewSSTables(),
-                                                         BigFormat.getInstance().getVersion("me"));
-        for (Path file : DseFixtures.dse51().sstableComponents(fixture))
-        {
-            String name = file.getFileName().toString().replaceFirst("^me-1-big-", "me-" + descriptor.id + "-big-");
-            Files.copy(file, descriptor.directory.toPath().resolve(name));
-        }
-        cfs.addSSTable(SSTableReader.open(cfs, descriptor, cfs.metadata));
-        return cfs;
     }
 
     /**

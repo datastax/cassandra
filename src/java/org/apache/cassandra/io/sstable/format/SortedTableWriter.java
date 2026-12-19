@@ -48,7 +48,6 @@ import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.Rows;
 import org.apache.cassandra.db.rows.Unfiltered;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
-import org.apache.cassandra.db.rows.UnwritableDroppedColumnException;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.io.FSWriteError;
 import org.apache.cassandra.io.compress.CompressedSequentialWriter;
@@ -203,12 +202,6 @@ public abstract class SortedTableWriter<P extends SortedTablePartitionWriter, I 
             {
                 addRangeTomstoneMarker((RangeTombstoneMarker) unfiltered);
             }
-        }
-        catch (UnwritableDroppedColumnException ex)
-        {
-            // the data, not the disk: no disk failure policy
-            failure = ex;
-            throw ex;
         }
         catch (IOException | RuntimeException ex)
         {
