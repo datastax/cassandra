@@ -171,15 +171,16 @@ final class NodeLayout
 
     /**
      * The directory of DSE Advanced Replication when {@code dse.yaml} does not set one: {@code advrep} next to the CDC
-     * directory, as DSE derives it.
+     * directory, as DSE derives it; a relative {@code cdc_raw_directory} is taken under the storage directory, which
+     * also holds {@code advrep} when the CDC directory is the root.
      */
     Path defaultAdvancedReplicationDirectory()
     {
         Object cdc = cassandraConf.get("cdc_raw_directory");
-        Path cdcDirectory = cdc != null && !cdc.toString().isEmpty() ? Path.of(cdc.toString())
+        Path cdcDirectory = cdc != null && !cdc.toString().isEmpty() ? storageDirectory.resolve(cdc.toString())
                                                                      : storageDirectory.resolve("cdc_raw");
         Path parent = cdcDirectory.toAbsolutePath().getParent();
-        return parent == null ? DSE_STORAGE_DIR.resolve("advrep") : parent.resolve("advrep");
+        return parent == null ? storageDirectory.resolve("advrep") : parent.resolve("advrep");
     }
 
     private Map<String, Object> readYaml(String what, Path path)

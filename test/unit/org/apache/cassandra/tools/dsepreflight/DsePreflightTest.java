@@ -557,6 +557,17 @@ public class DsePreflightTest
         assertThat(elsewhere.commitLogDirectory).isEqualTo(new File(NodeLayout.DSE_STORAGE_DIR.resolve("commitlog")));
         assertThat(elsewhere.defaultAdvancedReplicationDirectory())
         .isEqualTo(NodeLayout.DSE_STORAGE_DIR.resolve("advrep"));
+
+        // a relative CDC directory is under the storage directory, the root has advrep there
+        Files.write(tarballConf.resolve(NodeLayout.CASSANDRA_YAML),
+                    "cluster_name: c\ncdc_raw_directory: cdc/raw\n".getBytes(StandardCharsets.UTF_8));
+        options.confDir = tarballConf;
+        assertThat(new NodeLayout(options).defaultAdvancedReplicationDirectory())
+        .isEqualTo(home.resolve("data/cdc/advrep"));
+        Files.write(tarballConf.resolve(NodeLayout.CASSANDRA_YAML),
+                    "cluster_name: c\ncdc_raw_directory: /\n".getBytes(StandardCharsets.UTF_8));
+        assertThat(new NodeLayout(options).defaultAdvancedReplicationDirectory())
+        .isEqualTo(home.resolve("data/advrep"));
     }
 
     // ---- classes, types and table options ----
@@ -1229,6 +1240,20 @@ public class DsePreflightTest
         assertThat(internal.messages("AUTH_CONFIG_CHANGE"))
         .contains("role_manager: CassandraRoleManager (was com.datastax.bdp.cassandra.auth.DseRoleManager in mode " +
                   "internal)");
+
+        // OIDC only among the other schemes, the names in upper case
+        node.editYaml("dse.yaml", yaml -> {
+            Map<String, Object> authentication = section(yaml, "authentication_options");
+            authentication.put("default_scheme", "Internal");
+            authentication.put("other_schemes", List.of("OIDC"));
+        });
+        assertThat(assertBlocked(run(node), "AUTH_SCHEME").messages("AUTH_SCHEME"))
+        .isEqualTo("DSE authentication or role management HCD 2.0 does not have: authentication_options in dse.yaml " +
+                   "uses the schemes [oidc] (default_scheme Internal, other_schemes [OIDC])");
+
+        // authentication off: its schemes are not used
+        node.editYaml("dse.yaml", yaml -> section(yaml, "authentication_options").put("enabled", false));
+        assertThat(assertReady(run(node)).findings("AUTH_SCHEME")).isEmpty();
     }
 
     /** A non-DSE authorizer or role manager that HCD 2.0 does not have warns, as such an authenticator does. */
@@ -1249,6 +1274,20 @@ public class DsePreflightTest
             yaml.put("role_manager", "org.apache.cassandra.auth.CassandraRoleManager");
         });
         assertThat(run(node).findings("UNSUPPORTED_AUTH_CLASS")).isEmpty();
+
+        // a class that is there is not initialised
+        node.editYaml("cassandra.yaml", yaml -> yaml.put("role_manager", FailsToInitialise.class.getName()));
+        assertThat(run(node).findings("UNSUPPORTED_AUTH_CLASS")).isEmpty();
+    }
+
+    /** A class whose initialisation fails. */
+    public static class FailsToInitialise
+    {
+        static
+        {
+            if (Boolean.TRUE)
+                throw new IllegalStateException("initialised");
+        }
     }
 
     @Test

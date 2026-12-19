@@ -1311,13 +1311,14 @@ final class NodeInspector
 
     /**
      * Whether a class named in a configuration, possibly by its simple name in {@code defaultPackage}, is in this
-     * software.
+     * software; the class is not initialised.
      */
     private static boolean loadable(String className, String defaultPackage)
     {
         try
         {
-            FBUtilities.classForName(className.contains(".") ? className : defaultPackage + className, "class");
+            FBUtilities.classForName(className.contains(".") ? className : defaultPackage + className, Object.class,
+                                     "class");
             return true;
         }
         catch (RuntimeException e)
