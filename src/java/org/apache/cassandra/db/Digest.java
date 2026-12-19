@@ -33,6 +33,7 @@ public class Digest
     private static final ThreadLocal<byte[]> localBuffer = ThreadLocal.withInitial(() -> new byte[4096]);
 
     private final Hasher hasher;
+    private final boolean digestsAsDse;
     private final boolean digestsAsDse6;
     private long inputBytes = 0;
 
@@ -44,7 +45,8 @@ public class Digest
 
     public static Digest forReadResponse()
     {
-        return new Digest(md5(), StorageCompatibilityMode.current().isDse6());
+        StorageCompatibilityMode mode = StorageCompatibilityMode.current();
+        return new Digest(md5(), mode.isDse(), mode.isDse6());
     }
 
     public static Digest forSchema()
@@ -86,19 +88,29 @@ public class Digest
 
     Digest(Hasher hasher)
     {
-        this(hasher, false);
+        this(hasher, false, false);
     }
 
-    private Digest(Hasher hasher, boolean digestsAsDse6)
+    private Digest(Hasher hasher, boolean digestsAsDse, boolean digestsAsDse6)
     {
         this.hasher = hasher;
+        this.digestsAsDse = digestsAsDse;
         this.digestsAsDse6 = digestsAsDse6;
     }
 
     /**
-     * Whether this digest follows DSE 6.8 and 6.9: it leaves out partitions without a deletion, static row or rows,
-     * digests the static column names only for a static row that isn't empty, and pads frozen UDT values with fewer
-     * fields than their type (see UserType#padWithNullFields).
+     * Whether this digest follows DSE 5.1, 6.8 and 6.9: it digests the static column names only for a static row
+     * that isn't empty.
+     */
+    public boolean digestsAsDse()
+    {
+        return digestsAsDse;
+    }
+
+    /**
+     * Whether this digest follows DSE 6.8 and 6.9: on top of {@link #digestsAsDse()}, it leaves out partitions without
+     * a deletion, static row or rows, and pads frozen UDT values with fewer fields than their type (see
+     * UserType#padWithNullFields).
      */
     public boolean digestsAsDse6()
     {

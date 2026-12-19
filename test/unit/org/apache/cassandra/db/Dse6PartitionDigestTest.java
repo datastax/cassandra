@@ -105,7 +105,7 @@ public class Dse6PartitionDigestTest extends CQLTester
                     "WITH gc_grace_seconds = 2000000000");
         execute("INSERT INTO %s (k, c, s, v) VALUES (0, 0, 0, 0)");
         // the digests DSE replicas sent for these partitions, from memtables and sstables; then the digest this
-        // software computes outside the DSE 6 modes from an sstable, which has the static column names of the empty
+        // software computes outside the DSE modes from an sstable, which has the static column names of the empty
         // static row read from it
         Object[][] deletions = { { DSE_6_8, 1483, 1796494815L, "857e27eb47f01857fe07841166c4eec8",
                                    "ccd8faf48246db462796c7d7065f6f00" },
@@ -137,7 +137,7 @@ public class Dse6PartitionDigestTest extends CQLTester
                         if (mode.isDse6())
                             continue;
                         DatabaseDescriptor.setStorageCompatibilityMode(mode);
-                        String expected = (String) (flushed ? deletion[4] : deletion[3]);
+                        String expected = (String) (flushed && !mode.isDse() ? deletion[4] : deletion[3]);
                         assertThat(hexDigest(response(command.copyAsDigestQuery()), command)).as("%s", mode)
                                                                                            .isEqualTo(expected);
                         assertThat(hexDigest(response(command), command)).as("%s", mode).isEqualTo(expected);
