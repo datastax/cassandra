@@ -90,6 +90,7 @@ import org.apache.cassandra.io.sstable.format.SSTableWriter;
 import org.apache.cassandra.io.sstable.format.Version;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
 import org.apache.cassandra.io.sstable.metadata.MetadataCollector;
+import org.apache.cassandra.io.sstable.metadata.MetadataType;
 import org.apache.cassandra.io.sstable.metadata.StatsMetadata;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.io.util.File;
@@ -355,6 +356,39 @@ public class BigMeWriterTest extends CQLTester
         assertSameAsDse51("sasi_t", 20);
         assertSameAsDse51("compact_dense", 5);
         assertSameAsDse51("compact_static", 5);
+    }
+
+    /**
+     * The level of the sstable DSE 5.1.51 wrote for a table with a frozen tuple column, which it names without its
+     * FrozenType, is rewritten in its statistics, as LCS and the offline level tools do.
+     */
+    @Test
+    public void theLevelOfADse51SSTableWithATupleColumnIsRewritten() throws Throwable
+    {
+        Path fixture = DseFixtures.dse51().tableDirectory(DseFixtures.dse51().userSSTables().resolve(KS), "t");
+        Path work = temporaryFolder.newFolder().toPath();
+        try
+        {
+            Path dir = Files.createDirectories(work.resolve(KS).resolve(fixture.getFileName()));
+            for (Path file : DseFixtures.dse51().sstableComponents(fixture))
+                Files.copy(file, dir.resolve(file.getFileName()));
+            Descriptor descriptor = Descriptor.fromFile(new File(dir.resolve("me-1-big-Data.db")));
+            assertThat(descriptor.getMetadataSerializer().deserialize(descriptor, MetadataType.STATS))
+            .extracting(stats -> ((StatsMetadata) stats).sstableLevel).isEqualTo(0);
+
+            descriptor.getMetadataSerializer().mutateLevel(descriptor, 1);
+
+            assertThat(descriptor.getMetadataSerializer().deserialize(descriptor, MetadataType.STATS))
+            .extracting(stats -> ((StatsMetadata) stats).sstableLevel).isEqualTo(1);
+            // back at level 0, the statistics are DSE 5.1's, byte for byte
+            descriptor.getMetadataSerializer().mutateLevel(descriptor, 0);
+            assertThat(descriptor.fileFor(Components.STATS).toPath())
+            .hasSameBinaryContentAs(fixture.resolve("me-1-big-Statistics.db"));
+        }
+        finally
+        {
+            FileUtils.deleteRecursive(new File(work));
+        }
     }
 
     /**

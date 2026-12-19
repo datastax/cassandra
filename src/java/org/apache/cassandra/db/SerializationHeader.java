@@ -1012,6 +1012,15 @@ public class SerializationHeader
             LinkedHashMap<ByteBuffer, AbstractType<?>> staticColumns = readColumnsWithType(in);
             LinkedHashMap<ByteBuffer, AbstractType<?>> regularColumns = readColumnsWithType(in);
 
+            if (hasPre40TypeNames(version))
+            {
+                // the types as DSE 5.1 parses them, so that a header read is written back as it was (statistics rewrites)
+                keyType = Dse51ColumnTypes.withFrozenTuples(keyType);
+                clusteringTypes.replaceAll(Dse51ColumnTypes::withFrozenTuples);
+                staticColumns.replaceAll((name, type) -> Dse51ColumnTypes.withFrozenTuples(type));
+                regularColumns.replaceAll((name, type) -> Dse51ColumnTypes.withFrozenTuples(type));
+            }
+
             return new Component(keyType, clusteringTypes, staticColumns, regularColumns, stats);
         }
 
