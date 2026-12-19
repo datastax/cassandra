@@ -346,6 +346,17 @@ TLS on before item 0 (section 0). An upgraded node that refuses the retry logs, 
 `DSE compatibility mode: not retrying the encrypted internode connections to <peer> in plain text; check that it accepts
 TLS on port <port>` (appendix A.9).
 
+<a id="s1-listen-address"></a>**Listen addresses other than the broadcast addresses, with `internode_encryption: dc` or
+`rack`.** A DSE node connects from its listen address, with a first message that announces DSE and names no address. An
+upgraded node takes such a plain-text connection as one of the node whose listen address it is: by the preferred address
+`system.peers` records for that node (`preferred_ip`, which DSE records with `Ec2MultiRegionSnitch` and with
+`GossipingPropertyFileSnitch` and `prefer_local=true`), or, once gossip has reached it, by that node's gossip state.
+Without a recorded preferred address, an upgraded node refuses those connections at its start (WARN `peer /<listen
+address> attempted to establish an unencrypted pre-4.0 connection`) and can fail to join (`Unable to gossip with any
+peers`). Before the upgrade, on each DSE node, check with `SELECT peer, preferred_ip FROM system.peers;` that each peer
+of its data center (and rack, with `rack`) whose listen address differs from its broadcast address has its listen
+address as `preferred_ip`; if not, stop and report.
+
 <a id="s1-native-port"></a>**One native port** (required). HCD 2.0 deprecates a second native port
 (`native_transport_port_ssl`), which does not work properly in a cluster of more than one node, and section 3b step 3
 does not carry it. A cluster whose DSE nodes set `native_transport_port_ssl` to a port other than the main port DSE

@@ -23,8 +23,10 @@ import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.net.UnknownHostException;
 import java.security.cert.Certificate;
+import java.util.HashSet;
 import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.Set;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -55,6 +57,7 @@ import io.netty.handler.ssl.SslHandler;
 import org.apache.cassandra.auth.IInternodeAuthenticator;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.EncryptionOptions;
+import org.apache.cassandra.config.EncryptionOptions.ServerEncryptionOptions.InternodeEncryption;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.gms.ApplicationState;
 import org.apache.cassandra.gms.EndpointState;
@@ -62,6 +65,8 @@ import org.apache.cassandra.gms.Gossiper;
 import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.OutboundConnectionSettings.Framing;
+import org.apache.cassandra.nodes.IPeerInfo;
+import org.apache.cassandra.nodes.Nodes;
 import org.apache.cassandra.security.ISslContextFactory;
 import org.apache.cassandra.security.SSLFactory;
 import org.apache.cassandra.streaming.StreamDeserializingTask;
@@ -407,8 +412,10 @@ public class InboundConnectionInitiator
         }
 
         /**
-         * A pre-4.0 first message (DSE mode): refused unanswered for streaming, a version below 3.0 or encryption
-         * ({@link #pre40EncryptionCheckAddress}); otherwise answered with the dialect, awaiting the third message.
+         * A pre-4.0 first message (DSE mode): refused unanswered for streaming, a version below 3.0 or encryption,
+         * which a DSE-flagged one is checked for on its source address ({@link #isPre40EncryptionRequired}) and a plain
+         * one only when every peer must encrypt; otherwise answered with the dialect, awaiting the third message, which
+         * is checked on the broadcast address it names.
          */
         private void initiatePre40(ChannelHandlerContext ctx)
         {
@@ -433,7 +440,9 @@ public class InboundConnectionInitiator
                 return;
             }
 
-            if (isEncryptionRequired(pre40EncryptionCheckAddress(remote)) && !isChannelEncrypted(ctx))
+            // DSE 5.1 does not bind its sockets: a plain first message can come from any address of the peer's host
+            if (!isChannelEncrypted(ctx)
+                && (initiate.announcesDse() ? isPre40EncryptionRequired(remote) : isEncryptionRequiredForEveryPeer()))
             {
                 logger.warn("peer {} attempted to establish an unencrypted pre-4.0 connection", remote);
                 failHandshake(ctx);
@@ -464,27 +473,55 @@ public class InboundConnectionInitiator
         }
 
         /**
-         * The address the encryption requirement of a pre-4.0 first message is evaluated on, as the snitch knows the
-         * peer ({@code internode_encryption: dc} or {@code rack}): the broadcast address of the known peer whose
-         * address, or the listen address it gossips ({@code INTERNAL_ADDRESS_AND_PORT}, else {@code INTERNAL_IP}), is
-         * the socket's source IP address. A peer connects from its listen address when it differs from its broadcast
-         * address (Ec2MultiRegionSnitch within a region, GossipingPropertyFileSnitch with {@code prefer_local}). For a
-         * source address of no known peer, that address. The source port is ephemeral: an address is taken with the
-         * default storage port.
+         * Whether a DSE-flagged first message must come encrypted: when it must for each of the addresses it is
+         * evaluated on ({@link #pre40EncryptionCheckAddresses}). A plain-text connection from an address that peers in
+         * several data centers have, such as a private address of the same VPC range in each region with
+         * Ec2MultiRegionSnitch, comes from the one that may connect in plain text; a third message that follows is
+         * checked on the broadcast address it names.
+         */
+        private boolean isPre40EncryptionRequired(InetSocketAddress remote)
+        {
+            for (InetAddressAndPort address : pre40EncryptionCheckAddresses(remote))
+            {
+                if (!isEncryptionRequired(address))
+                    return false;
+            }
+            return true;
+        }
+
+        private boolean isEncryptionRequiredForEveryPeer()
+        {
+            return !settings.encryption.isExplicitlyOptional()
+                   && settings.encryption.internode_encryption == InternodeEncryption.all;
+        }
+
+        /**
+         * The addresses the encryption requirement of a DSE-flagged first message is evaluated on, as the snitch knows
+         * the peers ({@code internode_encryption: dc} or {@code rack}): the broadcast addresses of the known peers
+         * whose address, the listen address they gossip ({@code INTERNAL_ADDRESS_AND_PORT}, else {@code INTERNAL_IP})
+         * or their saved preferred IP is the socket's source IP address. A DSE 6 node connects from its listen address,
+         * which can differ from its broadcast address (Ec2MultiRegionSnitch within a region,
+         * GossipingPropertyFileSnitch with {@code prefer_local}); after a restart, before any gossip, the preferred IP
+         * saved for it (imported from DSE's nodes file) is that address. For a source address of no known peer, that
+         * address, with the default storage port: the source port is ephemeral.
          */
         @VisibleForTesting
-        static InetAddressAndPort pre40EncryptionCheckAddress(InetSocketAddress remote)
+        static Set<InetAddressAndPort> pre40EncryptionCheckAddresses(InetSocketAddress remote)
         {
             InetAddress source = remote.getAddress();
-            InetAddressAndPort listening = null;
+            Set<InetAddressAndPort> peers = new HashSet<>();
             for (InetAddressAndPort peer : Gossiper.instance.getEndpoints())
             {
-                if (peer.getAddress().equals(source))
-                    return InetAddressAndPort.getByAddress(source);
-                if (listening == null && source.equals(gossipedListenAddress(peer)))
-                    listening = peer;
+                if (peer.getAddress().equals(source) || source.equals(gossipedListenAddress(peer)))
+                    peers.add(peer);
             }
-            return listening != null ? listening : InetAddressAndPort.getByAddress(source);
+            for (IPeerInfo peer : Nodes.peers().all())
+            {
+                InetAddressAndPort preferred = peer.getPreferredAddressAndPort();
+                if (peer.isExisting() && preferred != null && preferred.getAddress().equals(source))
+                    peers.add(peer.getPeerAddressAndPort());
+            }
+            return peers.isEmpty() ? Set.of(InetAddressAndPort.getByAddress(source)) : peers;
         }
 
         @Nullable
