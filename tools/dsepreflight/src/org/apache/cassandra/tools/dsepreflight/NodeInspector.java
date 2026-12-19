@@ -22,6 +22,7 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.InetAddress;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.FileStore;
@@ -54,21 +55,28 @@ import com.google.common.base.Throwables;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.DseCompatibilityConfig;
+import org.apache.cassandra.db.SerializationHeader;
 import org.apache.cassandra.db.commitlog.CommitLogDescriptor;
 import org.apache.cassandra.db.lifecycle.LifecycleTransaction;
+import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.dht.IPartitioner;
 import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.io.FSError;
+import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.io.sstable.SSTableIdFactory;
 import org.apache.cassandra.io.sstable.SequenceBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.SSTableFormat;
+import org.apache.cassandra.io.sstable.format.StatsComponent;
 import org.apache.cassandra.io.sstable.format.Version;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
+import org.apache.cassandra.io.sstable.metadata.MetadataType;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.nodes.Dse6UpgradeNodesPersistence;
+import org.apache.cassandra.schema.Dse51ColumnTypes;
 import org.apache.cassandra.service.DseNonCoreTraces;
 import org.apache.cassandra.service.DseUpgradeMarker;
 import org.apache.cassandra.utils.CassandraVersion;
@@ -169,6 +177,8 @@ final class NodeInspector
     private final List<TableListing> tableListings = new ArrayList<>();
     /** the tables the schema still encrypts, which the schema check lists ({@link SchemaInspector#encryptedTables}) */
     private Set<String> schemaEncryptedTables = Set.of();
+    /** DSE 5.1: the columns of each table that has dropped columns */
+    private final Map<String, Set<String>> columnsOfTablesWithDroppedColumns = new TreeMap<>();
 
     /** The {@code -Data.db} files of a table directory, and whether its transaction logs could be used to list them. */
     static final class TableListing
@@ -244,6 +254,9 @@ final class NodeInspector
         inspectSchema();
         guarded("the data directories", this::inspectDataDirectories);
         guarded("the compressors of the sstables", this::inspectEncryptedSSTables);
+        if (dse51)
+            guarded("the sstables of tables with dropped columns",
+                    this::inspectSSTablesNamingDroppedColumns);
         guarded("the hints directory", this::inspectHints);
         guarded("the commit log directory", this::inspectCommitLog);
         String readTables = (dse51 ? "system.local, system.peers, " : "") + "system_schema and system_auth are";
@@ -264,6 +277,7 @@ final class NodeInspector
                                                      nodesWithoutDataCenter(), local != null && peersRead, findings);
         guarded("the schema", schema::inspect);
         schemaEncryptedTables = schema.encryptedTables;
+        columnsOfTablesWithDroppedColumns.putAll(schema.columnsOfTablesWithDroppedColumns);
         guarded("the access controls", schema::checkAccessControls);
         if (schema.schemaRead)
         {
@@ -1701,6 +1715,69 @@ final class NodeInspector
         if (!encrypted.isEmpty())
             findings.add(blocking("TDE_TABLE", "sstables still encrypted, or with a CompressionInfo.db that cannot be " +
                                                "read: " + list(encrypted)));
+    }
+
+    /**
+     * DSE 5.1: the sstables whose serialization header names a column the table no longer has (of that kind, static or
+     * regular), of a type the DSE 5.1 mode does not write once its user types are expanded, as HCD 2.0 reads a dropped
+     * column: a non-frozen UDT, which becomes a non-frozen tuple, or a custom type. Every compaction, scrub, cleanup
+     * and {@code upgradesstables -a} of such an sstable fails; DSE 5.1 rewrites an sstable with the table's columns
+     * only. The header's type decides, not the dropped column's record, which a column dropped again under another
+     * type replaces, and which older releases wrote as a frozen tuple.
+     */
+    private void inspectSSTablesNamingDroppedColumns()
+    {
+        List<String> naming = new ArrayList<>();
+        for (TableListing listing : tableListings)
+        {
+            Set<String> live = columnsOfTablesWithDroppedColumns.get(listing.table);
+            if (live == null)
+                continue;
+            for (File data : listing.dataFiles)
+            {
+                try
+                {
+                    Descriptor descriptor = Descriptor.fromFileWithComponent(data, false).left;
+                    SerializationHeader.Component header =
+                        StatsComponent.load(descriptor, MetadataType.HEADER).serializationHeader();
+                    if (header == null)
+                    {
+                        if (data.exists() && (listing.throughLogs || hasToc(data)))
+                            naming.add(listing.table + ": " + data + " (no serialization header)");
+                        continue;
+                    }
+                    Set<String> named = new TreeSet<>();
+                    for (boolean isStatic : new boolean[]{ true, false })
+                    {
+                        Map<ByteBuffer, AbstractType<?>> columns = isStatic ? header.getStaticColumns()
+                                                                            : header.getRegularColumns();
+                        for (Map.Entry<ByteBuffer, AbstractType<?>> column : columns.entrySet())
+                        {
+                            String name = UTF8Type.instance.getString(column.getKey());
+                            AbstractType<?> type =
+                                Dse51ColumnTypes.withFrozenTuples(column.getValue()).expandUserTypes();
+                            if (!live.contains((isStatic ? "static " : "regular ") + name)
+                                && Dse51ColumnTypes.unreadable(type) != null)
+                                named.add(SchemaInspector.safe(name));
+                        }
+                    }
+                    if (!named.isEmpty() && data.exists())
+                        naming.add(listing.table + ": " + data + " (" + String.join(", ", named) + ')');
+                }
+                catch (IOException | RuntimeException | FSError e)
+                {
+                    // an sstable a compaction removed since the listing is no finding
+                    if (data.exists() && (listing.throughLogs || hasToc(data)))
+                        naming.add(listing.table + ": " + data + " (its serialization header cannot be read: " +
+                                   rootCause(e) + ')');
+                }
+            }
+        }
+        if (!naming.isEmpty())
+            findings.add(blocking("DROPPED_COLUMN_TYPE",
+                                  "sstables whose serialization header names a dropped column of a type the DSE 5.1 " +
+                                  "mode does not write, a non-frozen UDT or a custom type, which HCD 2.0 cannot " +
+                                  "compact in that mode: " + list(naming)));
     }
 
     /**

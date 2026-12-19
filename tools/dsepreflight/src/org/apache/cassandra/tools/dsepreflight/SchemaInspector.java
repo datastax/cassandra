@@ -101,10 +101,6 @@ final class SchemaInspector
     static final String MATERIALIZED_VIEW = "MATERIALIZED_VIEW";
     /** The code of the finding on the columns of a type DSE 5.1 does not read ({@link #checkColumnTypes}). */
     static final String COLUMN_TYPE = "COLUMN_TYPE";
-    /**
-     * The code of the finding on the dropped columns of a type DSE 5.1 does not read ({@link #checkDroppedColumns}).
-     */
-    static final String DROPPED_COLUMN_TYPE = "DROPPED_COLUMN_TYPE";
     /** The code of the finding on the tables with vector columns ({@link #checkVectorColumns}). */
     static final String VECTOR_COLUMN = "VECTOR_COLUMN";
     /** The option of a vector SAI index that names its similarity function. */
@@ -145,6 +141,11 @@ final class SchemaInspector
 
     /** the tables whose compression is an encrypting one, by {@code <keyspace>.<table>} */
     final Set<String> encryptedTables = new HashSet<>();
+    /**
+     * DSE 5.1: the columns of each table ({@code <keyspace>.<table>}) that has dropped columns, each as its kind and
+     * name ({@code regular v}, {@code static s})
+     */
+    final Map<String, Set<String>> columnsOfTablesWithDroppedColumns = new TreeMap<>();
 
     /** whether the schema could be read; the summary depends on it */
     boolean schemaRead;
@@ -1030,26 +1031,17 @@ final class SchemaInspector
 
     // ---- dropped columns ----
 
-    /**
-     * The types of the dropped columns, which the schema load of an upgraded node parses as well; for DSE 5.1, those it
-     * does not read, which the sstables written for it leave out: a cell of such a column newer than its drop fails
-     * the rewrites of its sstable.
-     */
+    /** The types of the dropped columns, which the schema load of an upgraded node parses as well. */
     private void checkDroppedColumns()
     {
         List<String> unloadable = new ArrayList<>();
-        List<String> unreadableByDse51 = new ArrayList<>();
         for (UntypedResultSet.Row row : droppedColumns)
         {
             String keyspace = row.getString("keyspace_name");
             String name = keyspace + '.' + row.getString("table_name") + '.' + safe(row.getString("column_name"));
             try
             {
-                AbstractType<?> type = CQLTypeParser.parseDroppedType(keyspace, row.has("type") ? row.getString("type")
-                                                                                                 : null);
-                String unreadable = dse51 ? Dse51ColumnTypes.unreadable(type) : null;
-                if (unreadable != null)
-                    unreadableByDse51.add(name + " (" + safe(unreadable) + ')');
+                CQLTypeParser.parseDroppedType(keyspace, row.has("type") ? row.getString("type") : null);
             }
             catch (RuntimeException e)
             {
@@ -1060,11 +1052,17 @@ final class SchemaInspector
         if (!unloadable.isEmpty())
             findings.add(blocking("UNLOADABLE_TABLE",
                                   "dropped columns of a type HCD 2.0 cannot load: " + list(unloadable)));
-        if (!unreadableByDse51.isEmpty())
-            findings.add(warning(DROPPED_COLUMN_TYPE,
-                                 "dropped columns of a type DSE 5.1 does not read; HCD 2.0 does not rewrite " +
-                                 "(compaction, scrub, cleanup, streaming) an sstable holding their data newer than " +
-                                 "the drop: " + list(unreadableByDse51)));
+        if (!dse51)
+            return;
+        for (UntypedResultSet.Row row : droppedColumns)
+        {
+            String keyspace = row.getString("keyspace_name");
+            String table = row.getString("table_name");
+            Set<String> names = new TreeSet<>();
+            for (UntypedResultSet.Row column : columns.getOrDefault(keyspace, Map.of()).getOrDefault(table, List.of()))
+                names.add(column.getString("kind") + ' ' + column.getString("column_name"));
+            columnsOfTablesWithDroppedColumns.put(keyspace + '.' + table, names);
+        }
     }
 
     // ---- functions and triggers ----

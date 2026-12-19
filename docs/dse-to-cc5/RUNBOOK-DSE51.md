@@ -382,7 +382,10 @@ Then, on DSE 5.1:
    * every column of a type HCD 2.0 loads but does not write for DSE 5.1, a type outside those of Cassandra 3.11 and
      DSE's geometric and date range types, such as a custom type (`COLUMN_TYPE`): drop it as
      [PREFLIGHT.md](PREFLIGHT.md) section 7 says (its secondary indexes first), or its table for a column of the primary
-     key; an upgraded node refuses to start on it (appendix A.3).
+     key; an upgraded node refuses to start on it (appendix A.3);
+   * every sstable whose header names a dropped column of a type the DSE 5.1 mode does not write
+     (`DROPPED_COLUMN_TYPE`), also after the drop of a `COLUMN_TYPE` column: `nodetool upgradesstables -a <keyspace>
+     <table>` on that node, as [PREFLIGHT.md](PREFLIGHT.md) section 7 says.
 
 <a id="s1-item3"></a>**3. Thrift off.** HCD 2.0 has no Thrift. DSE 5.1's installed `cassandra.yaml` has `start_rpc:
 true`, so nearly every node needs `start_rpc: false` (and no `-Dcassandra.start_rpc=true` among its JVM options), with
@@ -1361,6 +1364,7 @@ brackets); "refuses" means an upgraded node also refuses to start, "fails" that 
 | Tiered storage, in-memory compaction | `ALTER TABLE … WITH compaction` to a strategy of Apache Cassandra | blocks [`TIERED_STORAGE`, `UNLOADABLE_CLASS`], fails |
 | `DateTieredCompactionStrategy` | `ALTER TABLE … WITH compaction = {'class': 'TimeWindowCompactionStrategy', …}` | blocks [`UNLOADABLE_CLASS`], fails |
 | Columns of a type HCD 2.0 loads but does not write for DSE 5.1 (a custom type) | drop them, or their tables (section 1 item 2) | blocks [`COLUMN_TYPE`], refuses |
+| A dropped column of such a type, or a dropped non-frozen UDT column, that sstables still name | `nodetool upgradesstables -a <keyspace> <table>` on that node (section 1 item 2) | blocks [`DROPPED_COLUMN_TYPE`] |
 | Compressors other than LZ4, Snappy, Deflate | section 1 item 2 | refuses; the preflight blocks on encryption [`TDE_TABLE`] and on a class HCD 2.0 cannot load [`UNLOADABLE_CLASS`], not on the rest: the check by hand of section 1 item 2 |
 | Thrift (`start_rpc`) | section 1 item 3 | blocks [`THRIFT`] |
 | A second native port (`native_transport_port_ssl`) | section 1 item 4 | blocks [`NATIVE_PORTS`] |

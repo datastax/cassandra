@@ -1012,6 +1012,14 @@ access-control and schema checks (`PROXY_GRANT`, `DSE_ONLY_PERMISSION`, `DSE_ONL
   compressor and fails to open such an sstable, as in section 3: the node does not start, or starts without the
   batches and Paxos state it holds. With the `system_key_directory` still in place, run `nodetool upgradesstables -a
   system batches paxos` on this node, then the tool again, before the first node of the cluster is upgraded.
+- **`DROPPED_COLUMN_TYPE`**, blocking: `sstables whose serialization header names a dropped column of a type the DSE 5.1
+  mode does not write, a non-frozen UDT or a custom type, which HCD 2.0 cannot compact in that mode: <ks>.<t>: <Data.db
+  path> (<columns>), ...` (or `(its serialization header cannot be read: <error>)`, `(no serialization header)`). The
+  header names a column the table no longer has (as a static or a regular column) with such a type; HCD 2.0 reads a
+  dropped non-frozen UDT as a non-frozen tuple, which the DSE 5.1 mode does not write either: every compaction, scrub,
+  cleanup and `upgradesstables -a` of the sstable would fail. DSE 5.1 rewrites an sstable with the table's columns only:
+  run `nodetool upgradesstables -a <keyspace> <table>` on this node, then the tool again. If it fails on DSE 5.1, stop
+  and report.
 - **`SSTABLE_FORMAT`**, blocking: `big sstables older than me` (also names before Cassandra 2.2): `nodetool
   upgradesstables` on DSE 5.1 first (section 1 item 2); a release that does not write `me` is upgraded within DSE 5.1
   first, with DataStax's procedure. `big sstables newer than me`, `trie sstables, which DSE 5.1 does not write`,
@@ -1045,13 +1053,19 @@ Schema inspection on DSE 5.1 (every change runs on DSE 5.1, before the first nod
   3.11 and DSE's geometric and date range types, such as a custom type; an upgraded node refuses to start on it).
   Drop these columns (`ALTER TABLE ... DROP`, once the secondary indexes on them are dropped), or their tables for a
   column of the primary key, moving their data to columns of another type first if needed.
-- **`DROPPED_COLUMN_TYPE`**, warning: `dropped columns of a type DSE 5.1 does not read; HCD 2.0 does not rewrite
-  (compaction, scrub, cleanup, streaming) an sstable holding their data newer than the drop: <ks>.<t>.<column>
-  (<type>), ...`, such as a dropped non-frozen UDT column, recorded as a non-frozen tuple. HCD 2.0 writes the sstables
-  of these tables without such a column, as DSE 5.1 does. The cells written before the drop are not read and go away
-  with the rewrite; a cell with a timestamp newer than the drop (a `DROP ... USING TIMESTAMP` in the past, a
-  client-supplied timestamp ahead of the drop) is read, and the rewrite of its sstable fails with an error that names
-  the column, leaving the sstable in place. Nothing to do when no write of the column came after its drop.
+- **`DROPPED_COLUMN_TYPE`**, warning: `dropped columns of a type DSE 5.1 does not read; in DSE_5_1, HCD 2.0 does not
+  rewrite (compaction, scrub, cleanup) an sstable holding their data newer than the drop: <ks>.<t>.<column> (<type>),
+  ...`, such as a dropped non-frozen UDT column, recorded as a non-frozen tuple. In `DSE_5_1`, HCD 2.0 writes the
+  sstables of these tables without such a column, as DSE 5.1 does. The cells written before the drop are not read and
+  go away with the rewrite. A cell with a timestamp newer than the drop (a `DROP ... USING TIMESTAMP` in the past, a
+  client-supplied timestamp ahead of the drop) is read, and while the node runs `DSE_5_1` every rewrite of its sstable
+  fails and leaves the sstable in place: a compaction, a scrub (which stops rather than skip the partition),
+  `upgradesstables`, a cleanup, a garbage collection. The background compactions of the table retry and fail, and its
+  sstables pile up. The error names the column: `Dropped column <column> has data newer than its drop, which the
+  serialization header <columns> of an sstable written for DSE 5.1 leaves out: DSE 5.1 does not read its type
+  <type>`. Once the node runs `UPGRADING`, these sstables are rewritten normally. Nothing to do when no write of the
+  column came after its drop; otherwise keep the `DSE_5_1` window short for these tables, and look for that error in
+  the logs of the upgraded nodes.
 - **`VIEW_TABLE_ROW`**, blocking: `rows of system_schema.tables of a materialized view: <ks>.<table> (view
   <ks>.<view>), ...`: the row a failed `UNRESTRICT ROWS` on a view leaves. Repair each row while DSE still runs on
   this node, before it is stopped: as a superuser on the node that holds the row, `DELETE FROM system_schema.tables
