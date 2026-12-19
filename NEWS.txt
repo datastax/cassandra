@@ -228,6 +228,10 @@ Upgrading
       minimum and maximum values are 24 bytes long can't be told apart and returns wrong results. HCD 1.x can't read the
       DESC decimal indexes written by this release: rebuild them on the HCD 1.x nodes that receive such SSTables by
       streaming, and after rolling back to HCD 1.x.
+    - After an upgrade from DSE 6.8 or 6.9, a role can no longer set MBean attributes through a DSE UPDATE granted on
+      MBeans, which DSE's GRANT ALL ON ALL MBEANS writes: this release checks MODIFY there and reads DSE's UPDATE only
+      on data resources (dsepreflight warns DSE_ONLY_PERMISSION). Once every node runs storage_compatibility_mode
+      UPGRADING, GRANT MODIFY ON ALL MBEANS, or on the MBeans needed, to the roles that set attributes through JMX.
     - SAI versions per table:
       - A table with an SAI index that the configured SAI version (cassandra.sai.latest.version or the version
         selector) can't write, such as a vector index with version aa or ba, writes in the newest version of the

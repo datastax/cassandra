@@ -150,7 +150,10 @@ fast on them:
    permissions they are to grant, since HCD 2.0 lets a role grant only permissions it holds; unlike `AUTHORIZE FOR`, the
    role can then use those permissions itself and grant or revoke any permission it holds on the resource, so where the
    delegation must stay limited, have a superuser make the grants); `UPDATE` or `TRUNCATE` granted alone (the pair is
-   read as `MODIFY`; where a role needs both, `GRANT MODIFY` on DSE before item 0, or accept the loss); proxy login and
+   read as `MODIFY`; where a role needs both, `GRANT MODIFY` on DSE before item 0, or accept the loss); `UPDATE` on
+   MBeans, DSE's permission to set MBean attributes, which `GRANT ALL ON ALL MBEANS` writes (HCD 2.0 checks `MODIFY`
+   there: once every node runs `UPGRADING`, `GRANT MODIFY ON ALL MBEANS`, or on the MBeans needed, to the roles that
+   set attributes through JMX); proxy login and
    proxy execution (applications must log in as the role they need before the upgrade; the node warns `Ignoring the
    unknown permission 'PROXY.LOGIN' granted to role '<role>' on '<resource>' in system_auth.role_permissions; grant an
    equivalent if one exists (logged once per permission name)`, and the same for `PROXY.EXECUTE`); other DSE-only

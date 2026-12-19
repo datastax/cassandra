@@ -300,7 +300,10 @@ cover the other replicas, so make no grant change between the preflight and the 
   so it drops them rather than widen them. `GRANT MODIFY` where the role should also have the other permission, or
   accept the loss.
 - **`DSE_ONLY_PERMISSION`**, warning: `DSE permissions HCD 2.0 does not have: <list>`, which it ignores. Check that no
-  application relies on them; grant the closest HCD 2.0 permission where one exists.
+  application relies on them; grant the closest HCD 2.0 permission where one exists. `UPDATE` on an MBean resource
+  (`mbean`, `mbean/...`) is DSE's permission to set MBean attributes, which `GRANT ALL ON ALL MBEANS` writes; HCD 2.0
+  checks `MODIFY` there: once every node runs `UPGRADING`, grant `MODIFY` on those MBeans to the roles that set
+  attributes through JMX.
 - **`DSE_ONLY_RESOURCE`**, warning: `grants on DSE resources HCD 2.0 does not have: <list>` (such as `search/...`,
   `rpc/...`). Check that no application relies on them.
 - **`LEGACY_AUTH_TABLES`**, blocking: `legacy authentication tables: <list>` (`system_auth.users`, `credentials`,
