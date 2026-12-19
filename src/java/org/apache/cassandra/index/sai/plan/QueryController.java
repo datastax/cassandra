@@ -921,41 +921,7 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
             QueryView view = getQueryView(orderer.context);
             if (orderer.isBM25())
             {
-                // Pre-calculate term expressions
-                List<Pair<ByteBuffer, Expression>> termAndExpressions = new ArrayList<>();
-                for (ByteBuffer term : orderer.getQueryTerms())
-                {
-                    Expression termExpression = new Expression(orderer.context)
-                                                .add(Operator.ANALYZER_MATCHES, term);
-                    termAndExpressions.add(Pair.create(term, termExpression));
-                }
-
-                // Use local averages for all sources if any segment cannot supply a total term count.
-                boolean computeEcTermCount = CassandraRelevantProperties.SAI_BM25_COMPUTE_EC_TERM_COUNT.getBoolean();
-                for (SSTableIndex index : view.sstableIndexes)
-                {
-                    if (!index.getVersion().onOrAfter(Version.ED) && (!computeEcTermCount || !hasDocLengths(index)))
-                    {
-                        orderer.bm25stats.setHasOldFormatIndex();
-                        break;
-                    }
-                }
-
-                for (MemtableIndex index : view.memtableIndexes)
-                    orderer.bm25stats.add(index.getRowCount(),
-                                          index.getApproximateTermCount(),
-                                          termAndExpressions,
-                                          termExpression -> index.estimateMatchingRowsCount(termExpression));
-                for (SSTableIndex index : view.sstableIndexes)
-                {
-                    long termCount = computeEcTermCount && !orderer.bm25stats.hasOldFormatIndex() && !index.getVersion().onOrAfter(Version.ED)
-                                     ? termCountFromDocLengths(index, queryContext)
-                                     : index.getApproximateTermCount();
-                    orderer.bm25stats.add(index.getRowCount(),
-                                          termCount,
-                                          termAndExpressions,
-                                          termExpression -> index.getMatchingRowsCount(termExpression, mergeRange, queryContext));
-                }
+                collectBm25Stats(view);
                 // No documents indexed, the iterator will be empty
                 if (orderer.bm25stats.getDocCount() == 0)
                     return CloseableIterator.emptyIterator();
@@ -992,6 +958,45 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
     interface MemtableSearcher
     {
         List<CloseableIterator<PrimaryKeyWithSortKey>> search(MemtableIndex index);
+    }
+
+    private void collectBm25Stats(QueryView view)
+    {
+        // Pre-calculate term expressions
+        List<Pair<ByteBuffer, Expression>> termAndExpressions = new ArrayList<>();
+        for (ByteBuffer term : orderer.getQueryTerms())
+        {
+            Expression termExpression = new Expression(orderer.context)
+                                        .add(Operator.ANALYZER_MATCHES, term);
+            termAndExpressions.add(Pair.create(term, termExpression));
+        }
+
+        // Use local averages for all sources if any segment cannot supply a total term count.
+        boolean computeEcTermCount = CassandraRelevantProperties.SAI_BM25_COMPUTE_EC_TERM_COUNT.getBoolean();
+        for (SSTableIndex index : view.sstableIndexes)
+        {
+            if (!index.getVersion().onOrAfter(Version.ED) && (!computeEcTermCount || !hasDocLengths(index)))
+            {
+                orderer.bm25stats.setHasOldFormatIndex();
+                break;
+            }
+        }
+
+        for (MemtableIndex index : view.memtableIndexes)
+            orderer.bm25stats.add(index.getRowCount(),
+                                  index.getApproximateTermCount(),
+                                  termAndExpressions,
+                                  termExpression -> index.estimateMatchingRowsCount(termExpression));
+        for (SSTableIndex index : view.sstableIndexes)
+        {
+            long termCount = computeEcTermCount && !orderer.bm25stats.hasOldFormatIndex() && !index.getVersion().onOrAfter(Version.ED)
+                             ? termCountFromDocLengths(index, queryContext)
+                             : index.getApproximateTermCount();
+            orderer.bm25stats.add(index.getRowCount(),
+                                  termCount,
+                                  termAndExpressions,
+                                  termExpression -> index.getMatchingRowsCount(termExpression, mergeRange, queryContext));
+        }
     }
 
     private static boolean hasDocLengths(SSTableIndex index)
