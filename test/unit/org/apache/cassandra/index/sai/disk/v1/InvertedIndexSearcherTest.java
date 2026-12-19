@@ -21,6 +21,8 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Collection;
 import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.stream.Collectors;
 
 import org.agrona.collections.Int2IntHashMap;
@@ -32,8 +34,13 @@ import org.junit.Test;
 import com.carrotsearch.randomizedtesting.annotations.ParametersFactory;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.Operator;
+import org.apache.cassandra.db.PartitionPosition;
 import org.apache.cassandra.db.marshal.UTF8Type;
+import org.apache.cassandra.dht.AbstractBounds;
+import org.apache.cassandra.dht.Bounds;
 import org.apache.cassandra.dht.Murmur3Partitioner;
+import org.apache.cassandra.dht.Range;
+import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.index.sai.disk.MemtableTermsIterator;
 import org.apache.cassandra.index.sai.disk.format.IndexComponents;
 import org.apache.cassandra.index.sai.disk.format.IndexDescriptor;
@@ -157,6 +164,73 @@ public class InvertedIndexSearcherTest extends SaiRandomizedTest
         }
     }
 
+    /**
+     * A range search of more terms than the open posting lists returns every row of the key range: bounded on both
+     * sides, ending at the minimum token, wrapping around the ring, and ending at or after the last key of the
+     * segment.
+     */
+    @Test
+    public void testRangeSearchReadsRowsOfKeyRange() throws Exception
+    {
+        int maxLazyPostingLists = TermsReader.getMaxLazyPostingLists();
+        TermsReader.setMaxLazyPostingLists(2);
+        int numTerms = 16, numPostings = 40;
+        // the rows from 0 to 639, one in each term in turn, whose tokens in the test primary key map are their row ids
+        List<InvertedIndexBuilder.TermsEnum> termsEnum = buildTermsEnum(version, numTerms, numPostings);
+        for (int t = 0; t < numTerms; t++)
+            for (int p = 0; p < numPostings; p++)
+                termsEnum.get(t).postings.set(p, t + numTerms * p);
+        try (IndexSearcher searcher = buildIndexAndOpenSearcher(numTerms, termsEnum, 639))
+        {
+            Expression range = new Expression(indexContext).add(Operator.GTE, termsEnum.get(0).originalTermBytes);
+            PartitionPosition minimum = token(Long.MIN_VALUE).minKeyBound();
+            PartitionPosition after100 = token(100).maxKeyBound();
+            PartitionPosition after400 = token(400).maxKeyBound();
+            assertReadsRows(searcher, range, termsEnum, new Bounds<>(token(100).minKeyBound(), after400), 100, 400);
+            assertReadsRows(searcher, range, termsEnum, new Range<>(after100, after400), 101, 400);
+            assertReadsRows(searcher, range, termsEnum, new Range<>(after400, minimum), 401, 639);
+            assertReadsRows(searcher, range, termsEnum, new Range<>(after400, after100), 401, 100);
+            assertReadsRows(searcher, range, termsEnum, new Range<>(after400, token(639).maxKeyBound()), 401, 639);
+            assertReadsRows(searcher, range, termsEnum, new Range<>(after400, token(Long.MAX_VALUE).maxKeyBound()), 401, 639);
+        }
+        finally
+        {
+            TermsReader.setMaxLazyPostingLists(maxLazyPostingLists);
+        }
+    }
+
+    /** Checks that the search returns the rows from {@code first} to {@code last}, wrapping if {@code first > last}. */
+    private void assertReadsRows(IndexSearcher searcher,
+                                 Expression expression,
+                                 List<InvertedIndexBuilder.TermsEnum> termsEnum,
+                                 AbstractBounds<PartitionPosition> keyRange,
+                                 long first,
+                                 long last) throws IOException
+    {
+        Set<Long> expected = new TreeSet<>();
+        for (InvertedIndexBuilder.TermsEnum term : termsEnum)
+            for (var posting : term.postings)
+            {
+                boolean inRange = first <= last
+                                  ? posting.value >= first && posting.value <= last
+                                  : posting.value >= first || posting.value <= last;
+                if (inRange)
+                    expected.add((long) posting.value);
+            }
+        Set<Long> actual = new TreeSet<>();
+        try (KeyRangeIterator results = searcher.search(expression, keyRange, new QueryContext(), false))
+        {
+            while (results.hasNext())
+                actual.add(results.next().token().getLongValue());
+        }
+        Assertions.assertThat(actual).as(keyRange.toString()).containsAll(expected);
+    }
+
+    private static Token token(long value)
+    {
+        return new Murmur3Partitioner.LongToken(value);
+    }
+
     @Test
     public void testUnsupportedOperator() throws Exception
     {
@@ -178,15 +252,21 @@ public class InvertedIndexSearcherTest extends SaiRandomizedTest
 
     private IndexSearcher buildIndexAndOpenSearcher(int terms, List<InvertedIndexBuilder.TermsEnum> termsEnum) throws IOException
     {
+        return buildIndexAndOpenSearcher(terms, termsEnum, Long.MAX_VALUE);
+    }
+
+    /** The tokens of the rows in the primary key map are their row ids, so that of the last key is {@code maxRow}. */
+    private IndexSearcher buildIndexAndOpenSearcher(int terms, List<InvertedIndexBuilder.TermsEnum> termsEnum, long maxRow) throws IOException
+    {
         final IndexDescriptor indexDescriptor = newIndexDescriptor();
         final String index = newIndex();
         final IndexContext indexContext = SAITester.createIndexContext(index, UTF8Type.instance);
 
         IndexComponents.ForWrite components = indexDescriptor.newPerIndexComponentsForWrite(indexContext);
         SegmentMetadataBuilder metadataBuilder = new SegmentMetadataBuilder(0, components);
-        metadataBuilder.setRowIdRange(0, Long.MAX_VALUE);
+        metadataBuilder.setRowIdRange(0, maxRow);
         metadataBuilder.setKeyRange(SAITester.TEST_FACTORY.createTokenOnly(DatabaseDescriptor.getPartitioner().getMinimumToken()),
-                                    SAITester.TEST_FACTORY.createTokenOnly(DatabaseDescriptor.getPartitioner().getMaximumToken()));
+                                    SAITester.TEST_FACTORY.createTokenOnly(token(maxRow)));
         metadataBuilder.setTermRange(termsEnum.get(0).originalTermBytes,
                                      termsEnum.get(terms - 1).originalTermBytes);
 

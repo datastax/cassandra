@@ -213,7 +213,6 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
         this.keyFactory = PrimaryKey.factory(cfs.metadata().comparator, indexFeatureSet);
         this.firstPrimaryKey = keyFactory.createTokenOnly(mergeRange.left.getToken());
         this.nextClusterings = new InsertionOrderedNavigableSet<>(cfs.metadata().comparator);
-        queryContext.setEstimatedRowsInQueryRange(() -> estimateTotalRows(ranges));
         var tableMetrics = new Plan.TableMetrics(estimateTotalAvailableRows(ranges),
                                                  avgCellsPerRow(),
                                                  avgRowSizeInBytes(),
@@ -668,8 +667,36 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
 
         Expression halfRange = new Expression(originPredicate.context);
         halfRange.add(op, originPredicate.lower.value.raw);
-        long matchingRowCount = Math.min(estimateMatchingRowCount(halfRange), planFactory.tableMetrics.rows);
-        return planFactory.indexScan(halfRange, matchingRowCount);
+        return buildIndexScanPlan(halfRange);
+    }
+
+    /**
+     * Builds the plan of an index scan for the given predicate, which can be a NOT CONTAINS or NOT CONTAINS KEY but
+     * not a != (see #buildInequalityPlan).
+     */
+    private Plan.KeysIteration buildIndexScanPlan(Expression predicate)
+    {
+        assert predicate.getOp() != Expression.Op.NOT_EQ : "inequalities are planned by buildInequalityPlan";
+        if (predicate.hasUnindexedEmptyValue())
+        {
+            // The index can't search an empty value it doesn't store, but we know which indexed values it selects.
+            // The searches, the estimates and the ordered scans get the rewritten predicate from the plan.
+            if (predicate.getOp().isNonEquality())
+            {
+                // The empty value matches no indexed value, so the negation matches all the keys
+                // (see IndexContext#getNonEqIterator and SSTableIndex#getNonEqIterator).
+                return planFactory.indexScan(predicate, planFactory.tableMetrics.rows);
+            }
+
+            predicate = predicate.withoutUnindexedEmptyBounds();
+            if (predicate == null)
+                return planFactory.nothing;
+            if (predicate.getOp() == Expression.Op.RANGE && predicate.lower == null && predicate.upper == null)
+                return planFactory.fullIndexScan(predicate.context);
+        }
+
+        long matchingRowCount = Math.min(estimateMatchingRowCount(predicate), planFactory.tableMetrics.rows);
+        return planFactory.indexScan(predicate, matchingRowCount);
     }
 
     /**
@@ -730,10 +757,7 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
                 if (expression.getOp() == Expression.Op.NOT_EQ)
                     builder.add(buildInequalityPlan(expression));
                 else
-                {
-                    long expectedMatchingRowCount = Math.min(estimateMatchingRowCount(expression), planFactory.tableMetrics.rows);
-                    builder.add(planFactory.indexScan(expression, expectedMatchingRowCount));
-                }
+                    builder.add(buildIndexScanPlan(expression));
             }
         }
     }
@@ -1183,29 +1207,6 @@ public class QueryController implements Plan.Executor, Plan.CostEstimator
                 if (RangeUtil.intersects(sstable, range.keyRange()))
                     rows += sstable.getTotalRows();
 
-        return rows;
-    }
-
-    /**
-     * Estimates the number of rows in all memtables and sstables that fall into any of the given ranges.
-     * <p>
-     * It does no I/O, it only uses ring arithmetic: rows are assumed to be uniformly distributed over the tokens
-     * between the min and the max partition key of each memtable and sstable. Therefore, for each
-     * range only the fraction of rows corresponding to the fraction of the token span covered by the range is counted.
-     * A range is assumed to match at least one partition in each memtable and each intersecting sstable.
-     */
-    private long estimateTotalRows(List<DataRange> ranges)
-    {
-        long rows = 0;
-        for (DataRange range : ranges)
-        {
-            for (Memtable memtable : cfs.getAllMemtables())
-                rows += RangeUtil.estimateRowsInRange(memtable, range.keyRange());
-
-            for (SSTableReader sstable : cfs.getLiveSSTables())
-                if (RangeUtil.intersects(sstable, range.keyRange()))
-                    rows += RangeUtil.estimateRowsInRange(sstable, range.keyRange());
-        }
         return rows;
     }
 

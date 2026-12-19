@@ -847,6 +847,7 @@ public enum CassandraRelevantProperties
      * Whether to enable SAI histogram metrics added after May 2025 release, including
      * {@link org.apache.cassandra.index.sai.metrics.IndexMetrics#memtableIndexWriteLatency},
      * {@link org.apache.cassandra.index.sai.metrics.ColumnQueryMetrics.TrieIndexMetrics#termsTraversalTotalTime},
+     * {@link org.apache.cassandra.index.sai.metrics.ColumnQueryMetrics.TrieIndexMetrics#postingListsOpened},
      * {@link org.apache.cassandra.index.sai.metrics.ColumnQueryMetrics.BKDIndexMetrics#intersectionLatency}, and
      * {@link org.apache.cassandra.index.sai.metrics.TableQueryMetrics.PerQuery#queryLatency}.
      * Enabled by default.
@@ -973,8 +974,8 @@ public enum CassandraRelevantProperties
 
     /**
      * The largest number of posting lists that a range, prefix or pattern query on a literal index keeps open in a
-     * segment. Increasing this reduces the likelihood of a query rescanning the matching terms range multiple times,
-     * at the expense of more heap memory kept during the query runtime.
+     * segment, plus the one it is opening. Over more terms, the query reopens the other lists as its read reaches
+     * them, or reads them into a bit set of the rows of its key range.
      */
     SAI_RANGE_QUERY_MAX_LAZY_POSTING_LISTS("cassandra.sai.range_query.max_lazy_posting_lists", "8192"),
 

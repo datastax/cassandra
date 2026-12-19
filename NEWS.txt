@@ -103,13 +103,14 @@ Behaviour that differs from HCD 1.2:
 New features
 ------------
     - Storage-attached indexes (SAI) on string columns support LIKE restrictions with the '%' and '_' wildcards
-      and optional escaping with ESCAPE, e.g. LIKE 'a!_%' ESCAPE '!'. Indexes with an analyzer ('case_sensitive':
-      false, 'normalize', 'ascii', 'index_analyzer', 'query_analyzer') don't serve these restrictions. No index
+      and optional escaping with ESCAPE, e.g. LIKE 'a!_%' ESCAPE '!'. Indexes with an analyzer ('index_analyzer',
+      'case_sensitive': false, 'normalize': true or 'ascii': true) don't serve these restrictions. No index
       rebuild, new index version or messaging change is needed.
     - SAI indexes serve range restrictions (<, <=, >, >=) and the inequalities (!=, NOT IN) on text, ascii, boolean
       and uuid columns. Strings are ordered by their bytes (code points, no collation). Indexes with an analyzer
-      ('case_sensitive': false, 'normalize', 'ascii', 'index_analyzer', 'query_analyzer') don't serve these
-      restrictions. No index rebuild, new index version or messaging change is needed.
+      ('index_analyzer', 'case_sensitive': false, 'normalize': true or 'ascii': true) don't serve these restrictions.
+      No index rebuild, new index version or messaging change is needed, except for the zero-byte values of DESC
+      clustering columns (see Upgrading).
 
 Upgrading
 ---------
@@ -119,8 +120,18 @@ Upgrading
       match more rows; use ESCAPE to match them literally.
     - Use LIKE on SAI-indexed columns only once all nodes are upgraded: older replicas don't serve it from the index
       and filter it with the old semantics.
+    - SAI indexes on boolean columns match the stored true values other than 0x01, as filtering does: = true,
+      IN (true), CONTAINS true, CONTAINS KEY true and the ranges find them. A true query value other than 0x01, such as
+      blobAsBoolean(0x05), matches all the true values too.
     - Use range and inequality restrictions on SAI-indexed text, ascii, boolean and uuid columns only once all nodes
       are upgraded: older replicas don't serve them from the index.
+    - SAI queries that restrict a column with an index on a non-literal type, such as int, uuid or inet, by an empty
+      value, such as v < blobAsInt(0x) or l CONTAINS blobAsInt(0x), failed on the replicas with a
+      NullPointerException or an ArrayIndexOutOfBoundsException. The index serves them from its values, which don't
+      include the empty ones: they don't return the rows whose value is empty.
+    - SAI indexes on uuid columns don't hold empty values (blobAsUuid(0x)). The range and inequality restrictions on
+      these columns, which needed ALLOW FILTERING and returned the rows with an empty uuid, are served by the index and
+      don't return them.
     - An SAI ORDER BY query executed as filter-then-sort switches on a replica to the ordered scan of the ordering
       index, post-filtered by the WHERE clause, once the index returns more candidate keys, before the rows are checked,
       than cassandra.sai.max_filter_then_sort_keys, also with hybrid_sort_order: filter_then_sort. The cap applies to
@@ -129,6 +140,10 @@ Upgrading
       last row can be returned; BM25 on indexes before version ED averages document lengths over different documents. By
       default the cap is an eighth of the heap at 1 KiB per key divided by concurrent_reads (32768 keys for 8 GiB and 32
       reads); 0 or a negative value turns the switch off.
+    - SAI indexes hold the zero-byte values of DESC clustering columns of string and boolean types, and of the frozen
+      types that accept a zero-byte value, such as tuples, which they skipped. The =, != and NOT IN restrictions find
+      them, and for strings and booleans the ranges too. The SSTable indexes written before get them when their
+      SSTables are compacted or the index is rebuilt.
     - memtable_offheap_space: 0 is now rejected at startup when memtable_allocation_type is
     offheap_buffers or offheap_objects. Set a positive memtable_offheap_space, or an allocation
     type that does not allocate off-heap. See CASSANDRA-21019.
@@ -155,6 +170,15 @@ Upgrading
       nb ones as they are; with bti selected (HCD_1 only) it rewrites both at bti cc. A tool whose cassandra.yaml has
       no storage_compatibility_mode writes as a node with that file runs, in HCD_1; a client without the property
       still writes as in NONE.
+    - Storage-attached indexes (SAI) on DESC clustering columns of type inet, varint or decimal index their values in
+      ascending order, as Apache Cassandra 5.0 does (CASSANDRA-20100). Before, range queries on inet and varint ones
+      missed rows and flushing them failed. Flushing a decimal one wrote wrong terms, or failed when the encoded term
+      of a value was longer than 24 bytes; building or compacting it failed on values shorter than 24 bytes, as did
+      searching it with such a bound. Such indexes written before this release, including by DataStax 4.0 and DSE,
+      must be rebuilt after upgrading (nodetool rebuild_index): until then they can return wrong or incomplete
+      results, and range and equality queries on a DESC decimal index written by DataStax 4.0 fail with an
+      AssertionError. DataStax 4.0 can't read the DESC decimal indexes written by this release: when rolling back to
+      it, rebuild them there.
 
 5.0.7
 ======

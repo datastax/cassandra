@@ -584,6 +584,11 @@ public class IndexMetricsTest extends AbstractMetricsTest
             // Test TermsLookupLatency histogram (ColumnQueryMetrics - Trie for TEXT column)
             assertColumnQueryMetricsExistsIfEnabled(histogramsEnabled, "TermsLookupLatency", table, indexV2);
 
+            // Test PostingListsOpened histogram (ColumnQueryMetrics - Trie for TEXT column), recorded by range queries
+            rows = executeNet("SELECT id1 FROM %s WHERE v2 >= '0'");
+            assertEquals(10, rows.all().size());
+            assertMetricExistsIfEnabled(histogramsEnabled, "PostingListsOpened", table, indexV2, "Postings");
+
             // Test QueryLatency timer (TableQueryMetrics.PerQuery - table-level metric, no index name)
             for (QueryKind kind : QueryKind.values())
             {

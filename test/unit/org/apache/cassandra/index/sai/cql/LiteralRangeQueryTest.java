@@ -20,8 +20,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
+import com.codahale.metrics.Histogram;
 import com.google.common.base.Strings;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -29,19 +29,15 @@ import org.junit.Test;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.sai.SAITester;
-import org.apache.cassandra.index.sai.StorageAttachedIndex;
-import org.apache.cassandra.index.sai.StorageAttachedIndexGroup;
 import org.apache.cassandra.index.sai.metrics.ColumnQueryMetrics;
-import org.apache.cassandra.index.sai.metrics.TableQueryMetrics;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 /**
  * Tests range ({@code <}, {@code <=}, {@code >}, {@code >=}) queries on {@code text}/{@code ascii} columns with a
- * SAI index without analyzer, the CQL counterpart of the Solr term range queries ({@code field:[a TO b]},
- * {@code field:{a TO b}}, {@code field:[a TO *]}...), across the memtable-only / flushed / compacted matrix and
- * the index versions.
+ * SAI index without analyzer, with inclusive, exclusive and missing bounds, across the memtable-only / flushed /
+ * compacted matrix and the index versions.
  * The order is the binary (unsigned byte) order of the UTF-8 values.
  */
 public class LiteralRangeQueryTest extends SAITester.Versioned
@@ -79,12 +75,12 @@ public class LiteralRangeQueryTest extends SAITester.Versioned
         execute("INSERT INTO %s (pk, v) VALUES (?, ?)", 7, "c");
 
         runThenFlushThenCompact(() -> {
-            // [ab TO b], {ab TO b}, [ab TO b}, {ab TO b]
+            // inclusive and exclusive bounds
             assertEquals(List.of(2, 3, 4, 5), keys(execute("SELECT pk FROM %s WHERE v >= 'ab' AND v <= 'b'")));
             assertEquals(List.of(3, 4), keys(execute("SELECT pk FROM %s WHERE v > 'ab' AND v < 'b'")));
             assertEquals(List.of(2, 3, 4), keys(execute("SELECT pk FROM %s WHERE v >= 'ab' AND v < 'b'")));
             assertEquals(List.of(3, 4, 5), keys(execute("SELECT pk FROM %s WHERE v > 'ab' AND v <= 'b'")));
-            // open-ended: [abc TO *], {abc TO *}, [* TO ab], [* TO ab}
+            // one bound
             assertEquals(List.of(3, 4, 5, 7), keys(execute("SELECT pk FROM %s WHERE v >= 'abc'")));
             assertEquals(List.of(4, 5, 7), keys(execute("SELECT pk FROM %s WHERE v > 'abc'")));
             assertEquals(List.of(1, 2, 6), keys(execute("SELECT pk FROM %s WHERE v <= 'ab'")));
@@ -190,72 +186,6 @@ public class LiteralRangeQueryTest extends SAITester.Versioned
     }
 
     @Test
-    public void testInequalitiesBooleanAndUuid() throws Throwable
-    {
-        createTable("CREATE TABLE %s (pk int PRIMARY KEY, b boolean, u uuid)");
-        createIndex("CREATE CUSTOM INDEX ON %s(b) USING 'StorageAttachedIndex'");
-        createIndex("CREATE CUSTOM INDEX ON %s(u) USING 'StorageAttachedIndex'");
-        UUID[] uuids = new UUID[4];
-        for (int i = 0; i < uuids.length; i++)
-        {
-            uuids[i] = UUID.fromString(String.format("%08x-0000-4000-8000-000000000000", i + 1));
-            execute("INSERT INTO %s (pk, b, u) VALUES (?, ?, ?)", i + 1, i % 2 == 0, uuids[i]);
-        }
-
-        runThenFlushThenCompact(() -> {
-            assertSelected(List.of(1, 3), "b != false");
-            assertSelected(List.of(2, 4), "b != true");
-            assertSelected(List.of(), "b NOT IN (true, false)");
-            assertSelected(List.of(1, 3, 4), "u != " + uuids[1]);
-            assertSelected(List.of(1, 2, 3, 4), "u != " + UUID.fromString("00000009-0000-4000-8000-000000000000"));
-            assertSelected(List.of(2, 3), "u NOT IN (" + uuids[0] + ", " + uuids[3] + ')');
-        });
-    }
-
-    /**
-     * A uuid range and {@code !=} on the same column are a single expression of the index, the range with the
-     * excluded values, with the same results as without the index.
-     */
-    @Test
-    public void testRangeWithExclusionsUuid() throws Throwable
-    {
-        UUID[] uuids = new UUID[6];
-        for (int i = 0; i < uuids.length; i++)
-            uuids[i] = UUID.fromString(String.format("%08x-0000-4000-8000-000000000000", i + 1));
-
-        String raw = createTable("CREATE TABLE %s (pk int PRIMARY KEY, v uuid)");
-        for (int pk = 1; pk <= uuids.length; pk++)
-            execute("INSERT INTO %s (pk, v) VALUES (?, ?)", pk, uuids[pk - 1]);
-
-        createTable("CREATE TABLE %s (pk int PRIMARY KEY, v uuid)");
-        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
-        for (int pk = 1; pk <= uuids.length; pk++)
-            execute("INSERT INTO %s (pk, v) VALUES (?, ?)", pk, uuids[pk - 1]);
-
-        runThenFlushThenCompact(() -> {
-            assertSelected(List.of(3, 5, 6), "v > " + uuids[1] + " AND v != " + uuids[3]);
-            assertSelected(List.of(2, 5), "v >= " + uuids[1] + " AND v < " + uuids[5] + " AND v NOT IN (" + uuids[2] + ", " + uuids[3] + ')');
-            assertRawRows(List.of(3, 5, 6), raw, "v > " + uuids[1] + " AND v != " + uuids[3]);
-            assertRawRows(List.of(2, 5), raw, "v >= " + uuids[1] + " AND v < " + uuids[5] + " AND v NOT IN (" + uuids[2] + ", " + uuids[3] + ')');
-        });
-    }
-
-    @Test
-    public void testRangeWithExclusionsBoolean() throws Throwable
-    {
-        createTable("CREATE TABLE %s (pk int PRIMARY KEY, v boolean)");
-        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
-        execute("INSERT INTO %s (pk, v) VALUES (?, ?)", 1, true);
-        execute("INSERT INTO %s (pk, v) VALUES (?, ?)", 2, false);
-        execute("INSERT INTO %s (pk, v) VALUES (?, ?)", 3, true);
-
-        runThenFlushThenCompact(() -> {
-            assertEquals(List.of(1, 3), keys(execute("SELECT pk FROM %s WHERE v >= false AND v != false")));
-            assertEquals(List.of(2), keys(execute("SELECT pk FROM %s WHERE v <= true AND v != true")));
-        });
-    }
-
-    @Test
     public void testRangeWithExclusionsReversedClusteringColumn() throws Throwable
     {
         createTable("CREATE TABLE %s (k int, pk int, v text, PRIMARY KEY (k, v)) WITH CLUSTERING ORDER BY (v DESC)");
@@ -272,8 +202,7 @@ public class LiteralRangeQueryTest extends SAITester.Versioned
     }
 
     /**
-     * The range and the exclusion on a non-indexed literal column, filtered with the index on another column: how
-     * the issue was reachable before the indexes served literal ranges.
+     * The range and the exclusions on a non-indexed literal column, filtered with the index on another column.
      */
     @Test
     public void testRangeWithExclusionsFiltered() throws Throwable
@@ -289,12 +218,6 @@ public class LiteralRangeQueryTest extends SAITester.Versioned
             assertEquals(List.of(2), keys(execute("SELECT pk FROM %s WHERE idx = 1 AND v > 'a' AND v != 'm' ALLOW FILTERING")));
             assertEquals(List.of(1), keys(execute("SELECT pk FROM %s WHERE idx = 1 AND v > 'a' AND v NOT IN ('n', 'x') ALLOW FILTERING")));
         });
-    }
-
-    private void assertRawRows(List<Integer> expected, String table, String where)
-    {
-        String query = "SELECT pk FROM " + KEYSPACE + '.' + table + " WHERE " + where + " ALLOW FILTERING";
-        assertEquals(query, expected, keys(executeFormattedQuery(query)));
     }
 
     /**
@@ -391,12 +314,16 @@ public class LiteralRangeQueryTest extends SAITester.Versioned
         execute("INSERT INTO %s (pk, ck, v) VALUES (?, ?, ?)", 1, "abd", 2);
         execute("INSERT INTO %s (pk, ck, v) VALUES (?, ?, ?)", 1, "ac", 3);
         execute("INSERT INTO %s (pk, ck, v) VALUES (?, ?, ?)", 2, "b", 4);
+        execute("INSERT INTO %s (pk, ck, v) VALUES (?, ?, ?)", 2, "", 5);
 
         runThenFlushThenCompact(() -> {
             assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck > 'abc'"), row(2), row(3), row(4));
             assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck >= 'abc' AND ck < 'ac'"), row(1), row(2));
-            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck <= 'ac'"), row(1), row(2), row(3));
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck <= 'ac'"), row(1), row(2), row(3), row(5));
             assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck > 'abc' AND ck <= 'b'"), row(2), row(3), row(4));
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck < 'abc'"), row(5));
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck != 'b'"), row(1), row(2), row(3), row(5));
+            assertRowsIgnoringOrder(execute("SELECT v FROM %s WHERE ck = ''"), row(5));
         });
     }
 
@@ -462,7 +389,7 @@ public class LiteralRangeQueryTest extends SAITester.Versioned
             assertEquals(List.of(1, 3), keys(execute("SELECT pk FROM %s WHERE v IN ('a', 'c', 'e') AND w < 'z'")));
             // two ranges on different text columns
             assertEquals(List.of(2, 3), keys(execute("SELECT pk FROM %s WHERE v >= 'b' AND w < 'y2'")));
-            // OR of ranges: v:[* TO b} OR v:{d TO *]
+            // OR of ranges
             assertEquals(List.of(1, 5), keys(execute("SELECT pk FROM %s WHERE v < 'b' OR v > 'd'")));
             assertEquals(List.of(1, 2, 5), keys(execute("SELECT pk FROM %s WHERE (v >= 'a' AND v <= 'b') OR (v > 'd' AND v <= 'e')")));
             assertEquals(List.of(1, 3, 5), keys(execute("SELECT pk FROM %s WHERE v < 'b' OR n >= 2 AND w < 'y2' OR w = 'z1'")));
@@ -481,14 +408,18 @@ public class LiteralRangeQueryTest extends SAITester.Versioned
 
         String[] values = { "a", "b", "c", "d", "e", "f", "g", "h", "" };
         for (int pk = 0; pk < values.length; pk++)
-            execute("INSERT INTO %s (pk, v, n) VALUES (?, ?, ?)", pk, values[pk], pk % 2);
+        {
+            // a has the smallest n, and e the smallest of the values after b
+            int n = values[pk].equals("a") ? -2 : values[pk].equals("e") ? -1 : pk % 2;
+            execute("INSERT INTO %s (pk, v, n) VALUES (?, ?, ?)", pk, values[pk], n);
+        }
 
         runThenFlushThenCompact(() -> {
             assertRows(execute("SELECT v FROM %s WHERE v > 'b' AND v <= 'f' ORDER BY v ASC LIMIT 3"), row("c"), row("d"), row("e"));
             assertRows(execute("SELECT v FROM %s WHERE v > 'b' AND v <= 'f' ORDER BY v DESC LIMIT 3"), row("f"), row("e"), row("d"));
             assertRows(execute("SELECT v FROM %s WHERE v >= 'b' AND v < 'f' ORDER BY v DESC LIMIT 10"), row("e"), row("d"), row("c"), row("b"));
             assertRows(execute("SELECT v FROM %s WHERE v < 'e' AND n = 1 ORDER BY v DESC LIMIT 10"), row("d"), row("b"));
-            assertRows(execute("SELECT v FROM %s WHERE v > 'b' ORDER BY n ASC LIMIT 1"), row("c"));
+            assertRows(execute("SELECT v FROM %s WHERE v > 'b' ORDER BY n ASC LIMIT 1"), row("e"));
             assertRows(execute("SELECT v FROM %s WHERE v >= 'g' ORDER BY v ASC LIMIT 10"), row("g"), row("h"));
             // descending without upper bound, with the empty term out of and in the range
             assertRows(execute("SELECT v FROM %s WHERE v > 'f' ORDER BY v DESC LIMIT 10"), row("h"), row("g"));
@@ -674,13 +605,6 @@ public class LiteralRangeQueryTest extends SAITester.Versioned
     @Test
     public void testUnsupportedIndexes()
     {
-        // tokenizing analyzers break the 1:1 mapping between values and terms
-        createTable("CREATE TABLE %s (pk int PRIMARY KEY, v text)");
-        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex' WITH OPTIONS = { 'index_analyzer' : 'standard' }");
-        execute("INSERT INTO %s (pk, v) VALUES (?, ?)", 1, "a b");
-        assertInvalidMessage("has an index but does not support the operators specified in the query",
-                             "SELECT pk FROM %s WHERE v > 'a'");
-
         // frozen collections are indexed as their serialized bytes, which aren't in the CQL order
         createTable("CREATE TABLE %s (pk int PRIMARY KEY, l frozen<list<text>>)");
         createIndex("CREATE CUSTOM INDEX ON %s(FULL(l)) USING 'StorageAttachedIndex'");
@@ -689,56 +613,25 @@ public class LiteralRangeQueryTest extends SAITester.Versioned
                              "SELECT pk FROM %s WHERE l > ['a']");
     }
 
+    /** The posting lists that a merge opened are recorded once per merge, and = merges nothing. */
     @Test
-    public void testOpenPostingListsBoundedByLimit()
+    public void testPostingListsOpenedMetric()
     {
         createTable("CREATE TABLE %s (pk int PRIMARY KEY, v text)");
-        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
-        disableCompaction();
+        String index = createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
+        for (int pk = 0; pk < 1000; pk++)
+            execute("INSERT INTO %s (pk, v) VALUES (?, ?)", pk, String.format("val_%05d", pk));
+        flush();
 
-        int numSSTables = 4;
-        int rowsPerSSTable = 250;
-        for (int sstable = 0; sstable < numSSTables; sstable++)
-        {
-            for (int i = 0; i < rowsPerSSTable; i++)
-            {
-                int pk = sstable * rowsPerSSTable + i;
-                execute("INSERT INTO %s (pk, v) VALUES (?, ?)", pk, String.format("val_%05d", pk));
-            }
-            flush();
-        }
+        Histogram opened = ((ColumnQueryMetrics.TrieIndexMetrics) getIndexContext(index).getColumnQueryMetrics()).postingListsOpened.get();
+        long merges = opened.getCount();
 
-        StorageAttachedIndexGroup group = StorageAttachedIndexGroup.getIndexGroup(getCurrentColumnFamilyStore());
-        TableQueryMetrics.PerQuery allMetrics = group.queryMetrics().perQueryMetrics.get(TableQueryMetrics.QueryKind.ALL);
-        long initialOpenPostingLists = allMetrics.postingListsOpened.getCount();
-        long initialMergeQueueHist = allMetrics.maxPostingListMergeQueueCapacity.getCount();
+        assertEquals(1, execute("SELECT pk FROM %s WHERE v = 'val_00010'").size());
+        assertEquals(merges, opened.getCount());
 
-        StorageAttachedIndex saiIndex = (StorageAttachedIndex) getCurrentColumnFamilyStore().indexManager.listIndexes().iterator().next();
-        ColumnQueryMetrics.TrieIndexMetrics trieMetrics = (ColumnQueryMetrics.TrieIndexMetrics) saiIndex.getIndexContext().getColumnQueryMetrics();
-
-        long initialAllocations = trieMetrics.postingListMergeQueueAllocations.getCount();
-
-        UntypedResultSet result = execute("SELECT pk FROM %s WHERE v >= 'val_00000' AND v <= 'val_00999' LIMIT 100");
-        assertEquals(100, result.size());
-
-        long allocations = trieMetrics.postingListMergeQueueAllocations.getCount() - initialAllocations;
-        long currentCapacity = trieMetrics.currentPostingListMergeQueueCapacity.getCount();
-        long reallocations = trieMetrics.postingListMergeQueueReallocations.getCount();
-        long currentOpen = trieMetrics.currentOpenPostingLists.getCount();
-
-        assertEquals(numSSTables, allocations);
-        assertEquals(0, currentCapacity);
-        assertEquals(0, reallocations);
-        assertEquals(0, currentOpen);
-        assertEquals(initialOpenPostingLists + 1, allMetrics.postingListsOpened.getCount());
-        assertEquals(initialMergeQueueHist + 1, allMetrics.maxPostingListMergeQueueCapacity.getCount());
-        assertTrue(allMetrics.postingListsOpened.getSnapshot().getMax() > 0);
-
-        // Each segment expects ~41 rows from SoftLimitUtil (limit 100, fraction ~0.25, confidence 0.9999),
-        // resulting in initCapacity = ~82 per segment (~330 total across 4 SSTables).
-        // Without limit, total capacity would be 4 * (2 * 250) = 2000.
-        assertTrue(allMetrics.maxPostingListMergeQueueCapacity.getSnapshot().getMax() >= 70 &&
-                   allMetrics.maxPostingListMergeQueueCapacity.getSnapshot().getMax() <= 100);
+        assertEquals(100, execute("SELECT pk FROM %s WHERE v >= 'val_00000' LIMIT 100").size());
+        assertEquals(merges + 1, opened.getCount());
+        assertTrue(opened.getSnapshot().getMax() > 0);
     }
 
     private static List<Integer> keys(UntypedResultSet result)

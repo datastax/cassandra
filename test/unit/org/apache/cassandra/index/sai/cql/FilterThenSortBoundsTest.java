@@ -33,6 +33,8 @@ import org.apache.cassandra.index.sai.SAIUtil;
 import org.apache.cassandra.index.sai.SSTableIndex;
 import org.apache.cassandra.index.sai.StorageAttachedIndexGroup;
 import org.apache.cassandra.index.sai.disk.format.Version;
+import org.apache.cassandra.index.sai.disk.io.IndexFileUtils;
+import org.apache.cassandra.index.sai.disk.io.TrackingIndexFileUtils;
 import org.apache.cassandra.index.sai.disk.v1.DocLengthsReader;
 import org.apache.cassandra.index.sai.disk.v1.IndexSearcher;
 import org.apache.cassandra.index.sai.disk.v1.InvertedIndexSearcher;
@@ -41,7 +43,6 @@ import org.apache.cassandra.index.sai.disk.v1.postings.PostingsReader;
 import org.apache.cassandra.index.sai.disk.v2.V2VectorIndexSearcher;
 import org.apache.cassandra.index.sai.disk.vector.CassandraDiskAnn;
 import org.apache.cassandra.index.sai.memory.TrieMemtableIndex;
-import org.apache.cassandra.index.sai.metrics.ColumnQueryMetrics;
 import org.apache.cassandra.index.sai.metrics.TableQueryMetrics;
 import org.apache.cassandra.index.sai.plan.StorageAttachedIndexSearcher;
 import org.apache.cassandra.index.sai.utils.AbortedOperationException;
@@ -433,15 +434,22 @@ public class FilterThenSortBoundsTest extends SAITester
     public void testIndexSearchStoppedAtTimeoutClosesPostings() throws Throwable
     {
         createTable("CREATE TABLE %s (pk int PRIMARY KEY, str_val text)");
-        String index = createIndex("CREATE CUSTOM INDEX ON %s(str_val) USING 'StorageAttachedIndex'");
+        createIndex("CREATE CUSTOM INDEX ON %s(str_val) USING 'StorageAttachedIndex'");
         execute("INSERT INTO %s (pk, str_val) VALUES (0, 'a')");
         flush();
-        var postings = ((ColumnQueryMetrics.TrieIndexMetrics) getIndexContext(index).getColumnQueryMetrics()).currentOpenPostingLists;
-        long openPostings = postings.getCount();
-        // the search of the SSTable index times out as it reads its first key, after it has opened the postings
-        timeOutAt(newInvokePoint().onClass(IndexSearcher.class).onMethod("toPrimaryKeyIterator"));
+        TrackingIndexFileUtils inputs = new TrackingIndexFileUtils(IndexFileUtils.DEFAULT_WRITER_OPTION);
+        IndexFileUtils.setOverrideInstance(inputs);
+        try
+        {
+            // the search of the SSTable index times out as it reads its first key, after it has opened the postings
+            timeOutAt(newInvokePoint().onClass(IndexSearcher.class).onMethod("toPrimaryKeyIterator"));
 
-        assertTimesOut("SELECT pk FROM %s WHERE str_val = 'a'");
-        assertThat(postings.getCount()).isEqualTo(openPostings);
+            assertTimesOut("SELECT pk FROM %s WHERE str_val = 'a'");
+            assertThat(inputs.getOpenInputs()).isEmpty();
+        }
+        finally
+        {
+            IndexFileUtils.setOverrideInstance(null);
+        }
     }
 }
