@@ -164,8 +164,8 @@ final class NodeInspector
     @Nullable
     private String jvmOptionsUnreadable;
     private final Map<String, Long> liveBytesByDataDirectory = new LinkedHashMap<>();
-    /** the listings of the table directories of {@link #SYSTEM_INFO_ENCRYPTED_TABLES} the data directory scan made */
-    private final List<TableListing> systemInfoEncryptedListings = new ArrayList<>();
+    /** the listings of the table directories the data directory scan made */
+    private final List<TableListing> tableListings = new ArrayList<>();
 
     /** The {@code -Data.db} files of a table directory, and whether its transaction logs could be used to list them. */
     static final class TableListing
@@ -233,7 +233,7 @@ final class NodeInspector
             guarded(NodeLayout.JVM_OPTIONS, this::inspectJvmOptions);
         inspectSchema();
         guarded("the data directories", this::inspectDataDirectories);
-        guarded("the sstables system_info_encryption encrypts", this::inspectSystemInfoEncryptedSSTables);
+        guarded("the compressors of the sstables", this::inspectEncryptedSSTables);
         guarded("the hints directory", this::inspectHints);
         guarded("the commit log directory", this::inspectCommitLog);
         String readTables = (dse51 ? "system.local, system.peers, " : "") + "system_schema and system_auth are";
@@ -1281,19 +1281,19 @@ final class NodeInspector
     private void inspectDataDirectories()
     {
         liveBytesByDataDirectory.putAll(scanDataDirectories(layout.dataDirectories, dse51, true, findings,
-                                                            systemInfoEncryptedListings));
+                                                            tableListings));
         report.inputs.put("live_sstable_bytes", new LinkedHashMap<>(liveBytesByDataDirectory));
         checkDiskSpace();
     }
 
     /**
      * Checks the names of the sstables of the data directories, and with {@code solr} that no DSE Search data is left;
-     * returns their size in bytes by data directory. The listings of the tables of
-     * {@link #SYSTEM_INFO_ENCRYPTED_TABLES} are added to {@code systemInfoEncryptedListings} when not null.
+     * returns their size in bytes by data directory. The listings of the table directories are added to
+     * {@code tableListings} when not null.
      */
     static Map<String, Long> scanDataDirectories(List<File> dataDirectories, boolean dse51, boolean solr,
                                                  List<Finding> findings,
-                                                 @Nullable List<TableListing> systemInfoEncryptedListings)
+                                                 @Nullable List<TableListing> tableListings)
     {
         Map<String, Long> liveBytesByDataDirectory = new LinkedHashMap<>();
         List<String> unreadableTransactionLogs = new ArrayList<>();
@@ -1325,7 +1325,7 @@ final class NodeInspector
                         {
                             bytes += inspectTableDirectory(keyspace.name() + '.' + tableName(table.name()), table,
                                                            dse51, formatProblemsFound, unreadableTransactionLogs,
-                                                           invalidTransactionLogs, systemInfoEncryptedListings);
+                                                           invalidTransactionLogs, tableListings);
                         }
                         catch (RuntimeException e)
                         {
@@ -1379,14 +1379,13 @@ final class NodeInspector
 
     /**
      * Checks the sstables of a table directory (and of its secondary index directories); returns their size in bytes.
-     * The listing of a table of {@link #SYSTEM_INFO_ENCRYPTED_TABLES} is added to {@code systemInfoEncryptedListings}
-     * when not null.
+     * The listing of each directory is added to {@code tableListings} when not null.
      */
     private static long inspectTableDirectory(String table, File directory, boolean dse51,
                                               Map<String, Map<String, List<String>>> problems,
                                               List<String> unreadableTransactionLogs,
                                               List<String> invalidTransactionLogs,
-                                              @Nullable List<TableListing> systemInfoEncryptedListings)
+                                              @Nullable List<TableListing> tableListings)
     {
         long bytes = 0;
         for (File file : directory.listUnchecked(f -> true))
@@ -1397,7 +1396,7 @@ final class NodeInspector
                 if (file.name().startsWith("."))
                     bytes += inspectTableDirectory(table + " (index " + file.name().substring(1) + ')', file, dse51,
                                                    problems, unreadableTransactionLogs, invalidTransactionLogs,
-                                                   systemInfoEncryptedListings);
+                                                   tableListings);
                 continue;
             }
             bytes += file.length();
@@ -1437,8 +1436,8 @@ final class NodeInspector
                         .computeIfAbsent(table, t -> new ArrayList<>())
                         .add(name);
         }
-        if (systemInfoEncryptedListings != null && SYSTEM_INFO_ENCRYPTED_TABLES.contains(table))
-            systemInfoEncryptedListings.add(new TableListing(table, directory, committed, throughLogs));
+        if (tableListings != null)
+            tableListings.add(new TableListing(table, directory, committed, throughLogs));
         return bytes;
     }
 
@@ -1581,19 +1580,25 @@ final class NodeInspector
     }
 
     /**
-     * The sstables of {@link #SYSTEM_INFO_ENCRYPTED_TABLES} whose {@code CompressionInfo.db} still names an encrypting
-     * compressor, or cannot be read, while {@code system_info_encryption} is off in dse.yaml (it has its own finding
-     * while on): they stay encrypted until they are rewritten, and HCD 2.0 leaves out an sstable whose compressor it
-     * does not have. The sstables are those the data directory scan listed: of committed transactions, as DSE deletes
-     * those a committed rewrite replaced in the background, or every one when the transaction logs cannot be used.
+     * The sstables whose {@code CompressionInfo.db} still names an encrypting compressor, or cannot be read: HCD 2.0
+     * has no encrypting compressor and fails to open such an sstable. Those of a table DSE encrypts until they are
+     * rewritten after the schema change of {@code TDE_TABLE}, if the rewrite was skipped or failed on this node; those
+     * of {@link #SYSTEM_INFO_ENCRYPTED_TABLES} while {@code system_info_encryption} is off in dse.yaml (it has its own
+     * finding while on). The sstables are those the data directory scan listed: of committed transactions, as DSE
+     * deletes those a committed rewrite replaced in the background, or every one when the transaction logs cannot be
+     * used.
      */
-    private void inspectSystemInfoEncryptedSSTables()
+    private void inspectEncryptedSSTables()
     {
-        if (isTrue(get(layout.dseConf, "system_info_encryption", "enabled")))
-            return;
+        boolean systemInfoEncryption = isTrue(get(layout.dseConf, "system_info_encryption", "enabled"));
+        List<String> systemInfoEncrypted = new ArrayList<>();
         List<String> encrypted = new ArrayList<>();
-        for (TableListing listing : systemInfoEncryptedListings)
+        for (TableListing listing : tableListings)
         {
+            boolean systemInfo = SYSTEM_INFO_ENCRYPTED_TABLES.contains(listing.table);
+            if (systemInfo && systemInfoEncryption)
+                continue;
+            List<String> found = systemInfo ? systemInfoEncrypted : encrypted;
             String withoutLogs = listing.throughLogs ? "" : ", listed without the transaction logs";
             for (File data : listing.dataFiles)
             {
@@ -1604,25 +1609,28 @@ final class NodeInspector
                 {
                     String compressor = sstableCompressor(compressionInfo.toPath());
                     if (compressor != null && isEncryptingCompressor(compressor))
-                        encrypted.add(listing.table + ": " + compressionInfo + " (" + compressor + withoutLogs + ')');
+                        found.add(listing.table + ": " + compressionInfo + " (" + compressor + withoutLogs + ')');
                 }
                 catch (IOException e)
                 {
                     // listed without the logs, an sstable without a TOC.txt may still be being written: the entry of
                     // its transaction log names it
                     if (listing.throughLogs || hasToc(data))
-                        encrypted.add(listing.table + ": " + compressionInfo + " (cannot be read: " + rootCause(e) +
-                                      withoutLogs + ')');
+                        found.add(listing.table + ": " + compressionInfo + " (cannot be read: " + rootCause(e) +
+                                  withoutLogs + ')');
                 }
             }
         }
-        if (!encrypted.isEmpty())
+        if (!systemInfoEncrypted.isEmpty())
             findings.add(blocking("TDE_TABLE", "sstables of the tables system_info_encryption encrypts, still " +
                                                "encrypted or with a CompressionInfo.db that cannot be read, while " +
                                                (layout.unreadable.containsKey(NodeLayout.DSE_YAML)
                                                 ? "dse.yaml cannot be read: "
                                                 : "the setting is off in dse.yaml: ") +
-                                               list(encrypted)));
+                                               list(systemInfoEncrypted)));
+        if (!encrypted.isEmpty())
+            findings.add(blocking("TDE_TABLE", "sstables still encrypted, or with a CompressionInfo.db that cannot be " +
+                                               "read: " + list(encrypted)));
     }
 
     /**
