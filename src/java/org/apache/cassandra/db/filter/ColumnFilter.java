@@ -235,6 +235,9 @@ public abstract class ColumnFilter
      * coordinators send: DSE 6.8 and 6.9 replicas read the static columns that a filter fetching every column doesn't
      * query from memtables only, so a read that returns static content queries them all, and another fetches only the
      * queried ones unless it queries them all: it then fetches every column, as such a filter reads back at version 11.
+     * In DSE_5_1 it always fetches every static column: a DSE 5.1 replica (such as a node rolled back) reads every static
+     * column of a filter fetching all regular columns, and fails to serialize a static row holding a column that the
+     * fetched columns leave out.
      */
     private static ColumnFilter fetchingAllRegulars(
         TableMetadata metadata,
@@ -242,9 +245,11 @@ public abstract class ColumnFilter
         SortedSetMultimap<ColumnIdentifier, ColumnSubselection> subSelections,
         boolean returnStaticContentOnPartitionWithNoRows)
     {
-        boolean dse6 = StorageCompatibilityMode.current().isDse6();
+        StorageCompatibilityMode mode = StorageCompatibilityMode.current();
+        boolean dse6 = mode.isDse6();
         if (!returnStaticContentOnPartitionWithNoRows
-            && (dse6 ? !queried.statics.containsAll(metadata.staticColumns()) : !isUpgradingFromVersionLowerThan50()))
+            && (dse6 ? !queried.statics.containsAll(metadata.staticColumns())
+                     : !mode.isDse51() && !isUpgradingFromVersionLowerThan50()))
             return SelectionColumnFilter.newInstance(FetchingStrategy.ALL_REGULARS_AND_QUERIED_STATICS_COLUMNS,
                                                      metadata, queried, subSelections);
 

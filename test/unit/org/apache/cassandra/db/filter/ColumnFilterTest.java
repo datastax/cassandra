@@ -653,6 +653,32 @@ public class ColumnFilterTest
     }
 
     /**
+     * In DSE_5_1, with every node on this software, a selection of some of the static columns is sent at version 11
+     * listing every static column in its fetched columns: a DSE 5.1 replica (a node rolled back) reads every static
+     * column of a filter fetching all regular columns (Cassandra 3.11's ColumnFilter.fetches), and fails to serialize
+     * a static row holding a column the fetched columns leave out.
+     */
+    @Test
+    public void aStaticSelectionSentToDse51ListsEveryStaticColumn() throws IOException
+    {
+        setMinVersion("5.0");
+        RegularAndStaticColumns queried = RegularAndStaticColumns.builder().add(s1).add(v1).build();
+        StorageCompatibilityMode before = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        try
+        {
+            ColumnFilter filter = ColumnFilter.selection(metadata, queried, false);
+            // FETCH_ALL_REGULARS (0x01) | HAS_QUERIED (0x02), the fetched columns, the queried columns
+            assertThat(serialize(filter, MessagingService.VERSION_3014))
+            .isEqualTo(bytes(0x03, metadata.regularAndStaticColumns(), queried));
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(before);
+        }
+    }
+
+    /**
      * With the mode off versions 10 (the DSE to CC migration path) and 11 have the 4.0 layout, FETCH_ALL_STATICS bit
      * and fetched columns included.
      */
