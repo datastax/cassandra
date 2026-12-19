@@ -21,12 +21,14 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
+import java.net.UnknownHostException;
 import java.security.cert.Certificate;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Throwables;
@@ -54,6 +56,10 @@ import org.apache.cassandra.auth.IInternodeAuthenticator;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.EncryptionOptions;
 import org.apache.cassandra.exceptions.ConfigurationException;
+import org.apache.cassandra.gms.ApplicationState;
+import org.apache.cassandra.gms.EndpointState;
+import org.apache.cassandra.gms.Gossiper;
+import org.apache.cassandra.gms.VersionedValue;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.OutboundConnectionSettings.Framing;
 import org.apache.cassandra.security.ISslContextFactory;
@@ -458,14 +464,49 @@ public class InboundConnectionInitiator
         }
 
         /**
-         * The address the encryption requirement of a pre-4.0 first message is evaluated on: the socket's source port is
-         * ephemeral, so the peer is looked up by IP address with the default storage port, as the snitch knows it
-         * ({@code internode_encryption: dc} or {@code rack}).
+         * The address the encryption requirement of a pre-4.0 first message is evaluated on, as the snitch knows the
+         * peer ({@code internode_encryption: dc} or {@code rack}): the broadcast address of the known peer whose
+         * address, or the listen address it gossips ({@code INTERNAL_ADDRESS_AND_PORT}, else {@code INTERNAL_IP}), is
+         * the socket's source IP address. A peer connects from its listen address when it differs from its broadcast
+         * address (Ec2MultiRegionSnitch within a region, GossipingPropertyFileSnitch with {@code prefer_local}). For a
+         * source address of no known peer, that address. The source port is ephemeral: an address is taken with the
+         * default storage port.
          */
         @VisibleForTesting
         static InetAddressAndPort pre40EncryptionCheckAddress(InetSocketAddress remote)
         {
-            return InetAddressAndPort.getByAddress(remote.getAddress());
+            InetAddress source = remote.getAddress();
+            InetAddressAndPort listening = null;
+            for (InetAddressAndPort peer : Gossiper.instance.getEndpoints())
+            {
+                if (peer.getAddress().equals(source))
+                    return InetAddressAndPort.getByAddress(source);
+                if (listening == null && source.equals(gossipedListenAddress(peer)))
+                    listening = peer;
+            }
+            return listening != null ? listening : InetAddressAndPort.getByAddress(source);
+        }
+
+        @Nullable
+        private static InetAddress gossipedListenAddress(InetAddressAndPort peer)
+        {
+            EndpointState state = Gossiper.instance.getEndpointStateForEndpoint(peer);
+            if (state == null)
+                return null;
+            VersionedValue address = state.getApplicationState(ApplicationState.INTERNAL_ADDRESS_AND_PORT);
+            if (address == null)
+                address = state.getApplicationState(ApplicationState.INTERNAL_IP);
+            if (address == null)
+                return null;
+            try
+            {
+                // gossiped as a literal address, which needs no name lookup
+                return InetAddressAndPort.getByName(address.value).getAddress();
+            }
+            catch (UnknownHostException e)
+            {
+                return null;
+            }
         }
 
         /**
