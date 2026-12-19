@@ -443,6 +443,36 @@ public class Dse51HintsWriterTest extends CQLTester
         }
     }
 
+    /**
+     * A compressed file whose hints include some larger than the write buffer (256 KiB), first in a flush and right
+     * after another: every hint is read back, and the rollback check accepts the file.
+     */
+    @Test
+    public void compressedFileWithHintsLargerThanTheWriteBuffer() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int, c int, v text, PRIMARY KEY (k, c))");
+        dse51Mode();
+        DatabaseDescriptor.setHintsCompression(new ParameterizedClass("LZ4Compressor", Map.of()));
+        char[] large = new char[HintsWriteExecutor.WRITE_BUFFER_SIZE + 1024];
+        Arrays.fill(large, 'x');
+        UUID host = newHost();
+        HintsService service = newService();
+        List<byte[]> expected = new ArrayList<>();
+        for (int k = 0; k < 20; k++)
+        {
+            PartitionUpdate.SimpleBuilder builder = PartitionUpdate.simpleBuilder(currentTableMetadata(), k)
+                                                                   .timestamp(FBUtilities.timestampMicros());
+            builder.row(1).add("v", k < 2 || k == 19 ? new String(large) : "v" + k);
+            Hint hint = Hint.create(builder.buildAsMutation(), FBUtilities.now().toEpochMilli());
+            assertThat(service.tryWrite(List.of(host), hint)).isTrue();
+            expected.add(serializedAt(hint, V11));
+        }
+        service.shutdownBlocking();
+        Path file = hintsFileOf(host);
+        assertThat(readBack(file)).containsExactlyElementsOf(expected);
+        assertAcceptedByTheRollbackCheck(file);
+    }
+
     private static Mutation rowMutation(TableMetadata metadata, DecoratedKey key, Row row)
     {
         return new Mutation(PartitionUpdate.singleRowUpdate(metadata, key, row));

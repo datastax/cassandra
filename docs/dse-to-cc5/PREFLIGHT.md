@@ -1235,8 +1235,7 @@ it with `--in-place`. The findings below are those of both, but where one says i
   HCD 2.0 runs as (or root), on a host where the compressor of the files loads and with a heap that holds their
   blocks, and run the check again; or move them out as for `HINTS_DAMAGED`.
 - **`HINTS_TRUNCATED`**, warning: `hints files of version 1 of which DSE 5.1 drops some hints: <file> (<reason>)`
-  (a partial entry at the end, a hint whose checksum does not match, `the hints after an empty compressed block, at
-  byte N of the file`). DSE 5.1 drops those with a warning and delivers the others: the rollback goes on; repair
+  (a partial entry at the end, a hint whose checksum does not match). DSE 5.1 drops those with a warning and delivers the others: the rollback goes on; repair
   the tables of their targets at F3, or on DSE 5.1 once no node runs HCD 2.0.
 - **`HINTS`**, info: `hints files of version 1, kept: <host> (<address>, release <r>): n file(s)`. DSE 5.1
   delivers them.

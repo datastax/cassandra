@@ -42,6 +42,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.CRC32;
 
+import com.google.common.primitives.Bytes;
 import org.junit.Assume;
 import org.junit.BeforeClass;
 import org.junit.Rule;
@@ -260,12 +261,17 @@ public class Dse51RollbackInspectionTest
     /** The entries of DSE 5.1.51's hints file in one LZ4 block, as a compressed hints file holds them. */
     private static byte[] capturedEntriesInOneLz4Block() throws IOException
     {
-        byte[] entries = capturedEntries();
+        return lz4Block(capturedEntries());
+    }
+
+    /** A block of a compressed hints file holding {@code data}, compressed with LZ4, an empty block if empty. */
+    private static byte[] lz4Block(byte[] data) throws IOException
+    {
         ICompressor lz4 = LZ4Compressor.create(Map.of());
-        ByteBuffer compressed = ByteBuffer.allocate(lz4.initialCompressedBufferLength(entries.length));
-        lz4.compress(ByteBuffer.wrap(entries), compressed);
+        ByteBuffer compressed = ByteBuffer.allocate(lz4.initialCompressedBufferLength(data.length));
+        lz4.compress(ByteBuffer.wrap(data), compressed);
         compressed.flip();
-        return ByteBuffer.allocate(8 + compressed.remaining()).putInt(entries.length).putInt(compressed.remaining())
+        return ByteBuffer.allocate(8 + compressed.remaining()).putInt(data.length).putInt(compressed.remaining())
                          .put(compressed).array();
     }
 
@@ -657,8 +663,8 @@ public class Dse51RollbackInspectionTest
 
     /**
      * A compressed version-1 file is read through its decompressor, crc_check_chance and an option without a value
-     * as DSE 5.1.51 reads them; the hints after an empty block are dropped; a block cut short, zeros after the last
-     * block or a block that does not decompress block the rollback.
+     * as DSE 5.1.51 reads them, an empty block between two entries as no data; an empty block inside an entry, a block
+     * cut short, zeros after the last block or a block that does not decompress block the rollback.
      */
     @Test
     public void readsACompressedHintsFileThroughItsDecompressor() throws IOException
@@ -680,17 +686,20 @@ public class Dse51RollbackInspectionTest
             assertThat(listed(run, "kept")).contains(file.toString());
         }
 
-        ICompressor lz4 = LZ4Compressor.create(Map.of());
-        ByteBuffer empty = ByteBuffer.allocate(lz4.initialCompressedBufferLength(0));
-        lz4.compress(ByteBuffer.allocate(0), empty);
-        empty.flip();
-        ByteBuffer twoBlocks = ByteBuffer.allocate(8 + empty.remaining() + block.length);
-        twoBlocks.putInt(0).putInt(empty.remaining()).put(empty).put(block);
-        // DSE 5.1.51's reader ends the file at an empty block: the hints after it are dropped
-        hintsFile(file, 1, NODE_3, LZ4, twoBlocks.array());
-        assertThat(assertReady(node).messages("HINTS_TRUNCATED"))
-        .isEqualTo("hints files of version 1 of which DSE 5.1 drops some hints: " + name + " (the hints after an " +
-                   "empty compressed block, at byte " + firstBlock + " of the file)");
+        byte[] empty = lz4Block(new byte[0]);
+        // DSE 5.1.51's reader ends a page at an empty block between two entries and reads on from the next block
+        hintsFile(file, 1, NODE_3, LZ4, Bytes.concat(empty, block));
+        DsePreflightTest.Run afterAnEmptyBlock = assertReady(node);
+        assertThat(afterAnEmptyBlock.codes(Finding.Severity.WARNING)).isEmpty();
+        assertThat(listed(afterAnEmptyBlock, "kept")).contains(file.toString());
+        // inside an entry, it reads the rest of the entry as the size of the next one
+        byte[] entries = capturedEntries();
+        byte[] head = lz4Block(Arrays.copyOf(entries, 4));
+        hintsFile(file, 1, NODE_3, LZ4,
+                  Bytes.concat(head, empty, lz4Block(Arrays.copyOfRange(entries, 4, entries.length))));
+        assertThat(assertBlocked(node, "HINTS_DAMAGED").messages("HINTS_DAMAGED"))
+        .isEqualTo(prefix + " (an empty compressed block inside a hint, at byte " + (firstBlock + head.length) +
+                   " of the file)");
 
         hintsFile(file, 1, NODE_3, LZ4, Arrays.copyOf(block, block.length + 8));
         assertThat(assertBlocked(node, "HINTS_DAMAGED").messages("HINTS_DAMAGED"))
