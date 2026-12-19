@@ -839,11 +839,11 @@ starting comes once the check passes (step 6, or step 3 of the rollback in place
 started again.
 
 <a id="s4-step4"></a>**4.** With HCD 2.0 stopped after a successful drain, `system` and `system_schema` not restored yet
-and DSE 5.1 not started (when HCD 2.0's `cassandra.yaml` sets `local_system_data_file_directory`, after the copy from
-that directory of [RUNBOOK-DSE6.md section 4 step 5](RUNBOOK-DSE6.md#s4-step5), its block and its undo as written there:
-the check looks for the snapshot in DSE 5.1's data directories), run the two rollback modes of the tool, from `<hcd>`,
-as root or as DSE's OS user, with a Java version HCD 2.0 supports, as for any HCD 2.0 tool (section 1 item 0; a run that
-printed no `Result:` line does not count, whatever its exit):
+and DSE 5.1 not started (when HCD 2.0's `cassandra.yaml` sets `local_system_data_file_directory`, after the first block
+of [RUNBOOK-DSE6.md section 4 step 5](RUNBOOK-DSE6.md#s4-step5) (the copy from `local_system_data_file_directory`) and
+its undo, as written there; not the rest of that step: the check looks for the snapshot in DSE 5.1's data directories),
+run the two rollback modes of the tool, from `<hcd>`, as root or as DSE's OS user, with a Java version HCD 2.0 supports,
+as for any HCD 2.0 tool (section 1 item 0; a run that printed no `Result:` line does not count, whatever its exit):
    ```
    <hcd>/tools/bin/dsepreflight --paxos-rollback --snapshot <tag> --cql /tmp/paxos-reads.cql \
        --json /tmp/paxos-$(hostname).json
