@@ -833,9 +833,10 @@ starting comes once the check passes (step 6, or step 3 of the rollback in place
 started again.
 
 <a id="s4-step4"></a>**4.** With HCD 2.0 stopped after a successful drain, `system` and `system_schema` not restored yet
-and DSE 5.1 not started, run the two rollback modes of the tool, from `<hcd>`, as root or as DSE's OS user, with a Java
-version HCD 2.0 supports, as for any HCD 2.0 tool (section 1 item 0; a run that printed no `Result:` line does not
-count, whatever its exit):
+and DSE 5.1 not started (when HCD 2.0's `cassandra.yaml` sets `local_system_data_file_directory`, after the copy of step
+6 from that directory: the check looks for the snapshot in DSE 5.1's data directories), run the two rollback modes of
+the tool, from `<hcd>`, as root or as DSE's OS user, with a Java version HCD 2.0 supports, as for any HCD 2.0 tool
+(section 1 item 0; a run that printed no `Result:` line does not count, whatever its exit):
    ```
    <hcd>/tools/bin/dsepreflight --paxos-rollback --snapshot <tag> --cql /tmp/paxos-reads.cql \
        --json /tmp/paxos-$(hostname).json
@@ -902,13 +903,14 @@ has succeeded; do not start DSE 5.1 before. `/tmp/paxos-reads-after-start.cql` r
 
 <a id="s4-restore"></a>**6. Restore and start DSE 5.1.** Restore the `system` and `system_schema` tables of each data
 directory from the snapshot the rollback check verified, table by table, with the block of [RUNBOOK-DSE6.md, "Then
-restore and start DSE"](RUNBOOK-DSE6.md#s4-restore), its checks and its undo, as written there (`<DSE's OS user>`
-`cassandra` for a package install); the rest of that paragraph there is DSE 6's, and the list and the paragraph below
-take its place. Set `snap` to the tag of the check's `SNAPSHOT` line (`the restore of system and system_schema takes the
-snapshot <tag>`), the `<tag>` of step 4 and of the Paxos report's `Snapshot:` line. If the block stops with `STOP: the
-newest snapshot is '<other tag>'`, do not change `snap`: stop and report (the block restores only the newest snapshot,
-and a snapshot the check did not verify may lack tables, which the restore would leave empty, `system.local` among
-them). Then, as the rollback check's report lists them:
+restore and start DSE"](RUNBOOK-DSE6.md#s4-restore), its checks and its undo, as written there, its copy from
+`local_system_data_file_directory` done at step 4 (`<DSE's OS user>` `cassandra` for a package install); the rest of
+that paragraph there is DSE 6's, and the list and the paragraph below take its place. Set `snap` to the tag of the
+check's `SNAPSHOT` line (`the restore of system and system_schema takes the snapshot <tag>`), the `<tag>` of step 4 and
+of the Paxos report's `Snapshot:` line. If the block stops with `STOP: the newest snapshot is '<other tag>'`, do not
+change `snap`: stop and report (the block restores only the newest snapshot, and a snapshot the check did not verify may
+lack tables, which the restore would leave empty, `system.local` among them). Then, as the rollback check's report lists
+them:
    * remove the commit log segments HCD 2.0 left (`CommitLog-7-*.log`): the `me` sstables carry the node's commit log
      intervals, and DSE 5.1 does not read version 7;
    * keep DSE 5.1's own commit log segments (`CommitLog-6-*.log`): DSE 5.1 replays them;

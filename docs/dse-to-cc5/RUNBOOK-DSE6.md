@@ -935,6 +935,9 @@ the seed list. With several data centers the node keeps the data center and rack
      `server_encryption_options` above (DSE's `keystore_type` and `truststore_type` become `store_type`; leave out the
      keys DSE's file sets to no value).
    * DSE-only keys are not carried: HCD 2.0 refuses to start on a key it does not have.
+   * Leave `local_system_data_file_directory` unset: HCD 2.0 moves the tables of `system` and `system_schema` into that
+     directory, which DSE does not read, so the node cannot be rolled back in place, and the rollback from the snapshot
+     first copies them back (section 4, "Then restore and start DSE").
 
    | DSE | HCD 2.0 |
    |---|---|
@@ -1443,11 +1446,36 @@ snapshot's files in, keeping the snapshot; a table directory without that snapsh
 emptied into the quarantine. Restore only once per rollback. As root, in bash, once for the node (`<DSE's OS user>`
 being `cassandra` for a package install; `<quarantine>` an absolute path on the node's own disk, apart from section 3b
 step 1's `<copies>` (neither inside the other), outside DSE's data directories; `dirs` every data directory of DSE, in
-the order of `data_file_directories`):
+the order of `data_file_directories`). With several data directories, HCD 2.0's first start moved the tables of
+`system` and `system_schema`, with their snapshots, into the first data directory, except `batches`, `paxos`,
+`compaction_history`, `prepared_statements` and `repairs`, which stay on each disk; the block restores them where they
+are, and DSE loads them from any of its data directories. When HCD 2.0's `cassandra.yaml` sets
+`local_system_data_file_directory`, that start moved them there instead, outside DSE's data directories: first copy
+them into the first data directory, as root, in bash, once:
+   ```
+   L=<local_system_data_file_directory>; first=<the first data directory of DSE>
+   todo=(); for d in "$L"/system/*/ "$L"/system_schema/*/; do [ -d "$d" ] && todo+=("${d%/}"); done
+   there=$(for d in "${todo[@]}"; do [ ! -e "$first/${d#"$L"/}" ] || echo "$first/${d#"$L"/}"; done)
+   if [ ${#todo[@]} -eq 0 ]; then echo "STOP: no table directory in $L"
+   elif [ -n "$there" ]; then echo "STOP: already in the first data directory: $there"
+   else
+     copied=()
+     for d in "${todo[@]}"; do
+       t="$first/${d#"$L"/}"; mkdir -p "${t%/*}" && cp -a "$d" "$t" || { echo "STOP: copying $d failed"; break; }
+       copied+=("$t")
+     done
+     if [ ${#copied[@]} -eq ${#todo[@]} ]; then echo "copied"
+     else echo "undo: rm -r$(printf ' %q' "${copied[@]}" "$t")"; fi
+   fi
+   ```
+It copies nothing when it stops before the copies. On "copying ... failed" (a full disk, for example), run the `undo`
+line it prints, which deletes the copies it made, fix the cause and run it again. On "already in the first data
+directory": the step ran before (run the restore below), or, if it did not, stop and report. Keep
+`<local_system_data_file_directory>` until DSE runs on the node; DSE does not read it. Then the restore:
    ```
    snap=pre-hcd-<timestamp>; Q=<quarantine>/$snap; dirs=(<each data directory, in data_file_directories order>)
-   bad=$(for dd in "${dirs[@]}"; do [ -d "$dd/system_schema" ] || echo "$dd"; done
-         [ ${#dirs[@]} -gt 0 ] || echo "(empty dirs)"
+   bad=$(s=0; for dd in "${dirs[@]}"; do [ -d "$dd/system" ] || echo "$dd"; [ ! -d "$dd/system_schema" ] || s=1; done
+         [ ${#dirs[@]} -gt 0 ] || echo "(empty dirs)"; [ ${#dirs[@]} -eq 0 ] || [ $s = 1 ] || echo "(no system_schema)"
          [ ${#dirs[@]} -eq 0 ] || [ "$(realpath -m -- "${dirs[@]}" | sort -u | wc -l)" -eq ${#dirs[@]} ] ||
            echo "(a directory listed twice)")
    newest=$(for dd in "${dirs[@]}"; do printf '%s\n' "$dd"/system_schema/*/snapshots/pre-hcd-*; done |
@@ -1471,7 +1499,7 @@ the order of `data_file_directories`):
            cp -p "$d/snapshots/$snap"/* "$d/" || ok=0; rm -f "$d/manifest.json" "$d/schema.cql"
          fi
        done
-       chown -R <DSE's OS user>: "$dd/system" "$dd/system_schema" || ok=0
+       for k in system system_schema; do [ ! -d "$dd/$k" ] || chown -R <DSE's OS user>: "$dd/$k" || ok=0; done
      done
      if [ "$ok" = 1 ]; then
        touch "$Q/.restored"; for dd in "${dirs[@]}"; do ls "$dd"/system_schema/tables-*/; done
@@ -1487,17 +1515,17 @@ undo below with the same `dirs`; then, if `dirs` was wrong, correct it and run t
 stop and report. The block marks the restore done only when every move, copy and chown succeeded; "a move, a copy or a
 chown failed" (a full disk, for example): undo, fix the cause, run it again (a table directory whose files could not all
 be moved gets no copy). The block changes nothing when it stops (at most an empty `<quarantine>`, with any parent
-directories it created, is left): on a directory of `dirs` that holds no `system_schema`, an empty `dirs` or a directory
-listed twice; on a snapshot that is not the newest by its time (it names the newest: if that is the snapshot of this
-node's last upgrade, run step 5's `--paxos-rollback` again with `--snapshot <that tag>` and step 6's reads of its new
-files, then set `snap` to it and run again: `snap` is always the tag of the `Snapshot:` line of the Paxos report whose
-reads succeeded; if the newest it names is empty, meaning no snapshot was found, or is another snapshot: stop and
-report); on this rollback's restore, done (do not run it again) or interrupted (undo it as below, then run it again); on
-an earlier rollback's quarantine, which it lists: that rollback's DSE has run since, so delete it, or move it outside
-`<quarantine>` and outside DSE's data directories, then run the block again; when it cannot create the quarantine (fix
-the cause, then run it again). To undo an interrupted restore, with the same `snap`, `Q` and `dirs` (it deletes the
-copies the block made, never a file that is also the snapshot's, moves the quarantined files back and removes the
-quarantine once it is empty):
+directories it created, is left): on a directory of `dirs` that holds no `system`, on `(no system_schema)` when no
+directory of `dirs` holds `system_schema`, an empty `dirs` or a directory listed twice; on a snapshot that is not the
+newest by its time (it names the newest: if that is the snapshot of this node's last upgrade, run step 5's
+`--paxos-rollback` again with `--snapshot <that tag>` and step 6's reads of its new files, then set `snap` to it and run
+again: `snap` is always the tag of the `Snapshot:` line of the Paxos report whose reads succeeded; if the newest it
+names is empty, meaning no snapshot was found, or is another snapshot: stop and report); on this rollback's restore,
+done (do not run it again) or interrupted (undo it as below, then run it again); on an earlier rollback's quarantine,
+which it lists: that rollback's DSE has run since, so delete it, or move it outside `<quarantine>` and outside DSE's
+data directories, then run the block again; when it cannot create the quarantine (fix the cause, then run it again). To
+undo an interrupted restore, with the same `snap`, `Q` and `dirs` (it deletes the copies the block made, never a file
+that is also the snapshot's, moves the quarantined files back and removes the quarantine once it is empty):
    ```
    if [ ! -d "$Q" ] || [ -e "$Q/.restored" ]; then echo "STOP: no interrupted restore at $Q"
    else
