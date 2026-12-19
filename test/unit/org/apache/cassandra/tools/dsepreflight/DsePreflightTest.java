@@ -468,6 +468,26 @@ public class DsePreflightTest
         assertThat(run.messages("GRAPH_KEYSPACE")).contains("people (graph_engine Core)").contains("classic_graph (rows in system_schema.vertices or system_schema.edges)");
     }
 
+    /**
+     * A DSE 6.8 Classic graph without graph_engine: the keyspaces g and g_system, the last with the graph's shared_data
+     * table. Keyspaces orders and orders_system, without that table, are no graph.
+     */
+    @Test
+    public void aClassicGraphWithoutGraphEngineBlocks() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.writeRows("system_schema", "keyspaces", KEYSPACES_KEY, List.of(),
+                       row("g").with("durable_writes", true).with("replication", simpleStrategy()),
+                       row("g_system").with("durable_writes", true).with("replication", simpleStrategy()),
+                       row("orders").with("durable_writes", true).with("replication", simpleStrategy()),
+                       row("orders_system").with("durable_writes", true).with("replication", simpleStrategy()));
+        node.writeRows("system_schema", "tables", KEYSPACES_KEY, TABLES_KEY,
+                       withTableOptions(row("g_system", "shared_data"), stcs(), lz4()),
+                       withTableOptions(row("orders_system", "events"), stcs(), lz4()));
+        Run run = assertBlocked(run(node), "GRAPH_KEYSPACE");
+        assertThat(run.messages("GRAPH_KEYSPACE")).isEqualTo("DSE Graph keyspaces: g (with g_system.shared_data)");
+    }
+
     @Test
     public void analyticsDsefsAndAdvancedReplicationKeyspacesBlockEvenEmpty() throws IOException
     {

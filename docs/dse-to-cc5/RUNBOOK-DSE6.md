@@ -494,9 +494,10 @@ before the first node; then set `authorization_options.allow_row_level_security:
 
 <a id="s1-item1b"></a>**1b. Only DSE core: no Search (Solr), Graph, Analytics (Spark, Hive), DSEFS/CFS or Advanced
 Replication.** On DSE: drop every search index (`DROP SEARCH INDEX ON <ks>.<table>`) and delete the `solr.data`
-directories; migrate elsewhere and drop the graph keyspaces (non-null `graph_engine`) and `dse_analytics`,
-`HiveMetaStore`, `dsefs` (or `dsefs_options.keyspace_name`), `cfs`, `cfs_archive`, `dse_advrep`, empty or not; restart
-every Search, Analytics and Graph node as a plain Cassandra node (no `-s`/`-k`/`-g`; `SOLR_ENABLED`, `SPARK_ENABLED`,
+directories; migrate elsewhere and drop the graph keyspaces (non-null `graph_engine`, or a Classic graph's `<g>` and
+`<g>_system`, the latter holding a `shared_data` table) and `dse_analytics`, `HiveMetaStore`, `dsefs` (or
+`dsefs_options.keyspace_name`), `cfs`, `cfs_archive`, `dse_advrep`, empty or not; restart every Search, Analytics and
+Graph node as a plain Cassandra node (no `-s`/`-k`/`-g`; `SOLR_ENABLED`, `SPARK_ENABLED`,
 `GRAPH_ENABLED` set to 0) while every other node is up. Leave `solr_admin` and DSE core's keyspaces (`dse_system`,
 `dse_security`, `dse_perf`, `dse_leases`, `dse_insights`, `dse_audit`, `dse_system_local`, `dse_insights_local`). An
 upgraded node refuses to start while a trace remains in its own schema, data directories or `nodes/local`
@@ -2388,7 +2389,7 @@ Everything below is done on DSE, before section 1 item 0. "Blocks" means the pre
 | Feature or setting | What to do on DSE | Check |
 |---|---|---|
 | DSE Search (Solr) | `DROP SEARCH INDEX ON <ks>.<table>` for each; delete the `solr.data` directories (and `solr_data_dir` of `dse.yaml`); restart Search nodes as plain Cassandra nodes (section 1 item 1b). `solr_admin` stays. | blocks [`SEARCH_INDEX`, `SOLR_DATA`], refuses |
-| DSE Graph | migrate the data; drop the keyspaces with a non-null `graph_engine`; restart Graph nodes as plain Cassandra nodes | blocks [`GRAPH_KEYSPACE`], refuses |
+| DSE Graph | migrate the data; drop the keyspaces with a non-null `graph_engine` and a Classic graph's `<g>` and `<g>_system` (with a `shared_data` table); restart Graph nodes as plain Cassandra nodes | blocks [`GRAPH_KEYSPACE`], refuses |
 | DSE Analytics (Spark, Hive), DSEFS, CFS | migrate what is needed; drop `dse_analytics`, `HiveMetaStore`, `dsefs` (or `dsefs_options.keyspace_name`), `cfs`, `cfs_archive`, empty or not; set `dsefs_options.enabled: false`; restart Analytics nodes as plain Cassandra nodes | blocks [`NON_CORE_KEYSPACE`, `DSEFS`], refuses |
 | DSE Advanced Replication | stop it, set `advanced_replication_options.enabled: false`, migrate and drop `dse_advrep`, empty or not; delete its directory | blocks [`ADVANCED_REPLICATION`], refuses |
 | Workloads other than Cassandra | restart each such node as a plain Cassandra node (no `-s`, `-k`, `-g`; `SOLR_ENABLED`, `SPARK_ENABLED`, `GRAPH_ENABLED` 0 in `/etc/default/dse`) while every other node is up | blocks [`NON_CORE_WORKLOAD`], refuses |

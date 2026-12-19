@@ -346,6 +346,10 @@ final class SchemaInspector
                 graph.add(name + " (with " + name + "_system and " + name + DSE51_GRAPH_PRIVATE_SUFFIX + ')');
             else if (dse51 && name.endsWith(DSE51_GRAPH_PRIVATE_SUFFIX) && isLocalStrategy(row))
                 graph.add(name + " (LocalStrategy)");
+            else if (!dse51 && tables.getOrDefault(name + DseNonCoreTraces.CLASSIC_GRAPH_SYSTEM_SUFFIX, Map.of())
+                           .containsKey(DseNonCoreTraces.CLASSIC_GRAPH_SHARED_DATA))
+                graph.add(name + " (with " + name + DseNonCoreTraces.CLASSIC_GRAPH_SYSTEM_SUFFIX + '.' +
+                          DseNonCoreTraces.CLASSIC_GRAPH_SHARED_DATA + ')');
             try
             {
                 KeyspaceParams.create(!row.has("durable_writes") || row.getBoolean("durable_writes"),

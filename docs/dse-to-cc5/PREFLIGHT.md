@@ -222,8 +222,10 @@ keyspaces, the search indexes or `solr.data` remain; the workloads that `nodes/p
 - **`NON_CORE_KEYSPACE`**, blocking: `<feature> keyspaces: <list>` (`dse_analytics`, `HiveMetaStore`, `dsefs` or the
   `dsefs_options.keyspace_name` of `dse.yaml`, `cfs`, `cfs_archive`, `dse_advrep`, even empty). Migrate what they hold
   elsewhere if it is needed, then drop them on DSE.
-- **`GRAPH_KEYSPACE`**, blocking: `DSE Graph keyspaces: <list>`. Migrate the graph data elsewhere and drop these
-  keyspaces on DSE.
+- **`GRAPH_KEYSPACE`**, blocking: `DSE Graph keyspaces: <list>`: a keyspace with a `graph_engine`, one with rows in
+  `system_schema.vertices` or `system_schema.edges`, and a Classic graph without `graph_engine`, listed as
+  `<g> (with <g>_system.shared_data)`: the keyspaces `<g>` and `<g>_system`, the latter holding a `shared_data` table.
+  Migrate the graph data elsewhere and drop these keyspaces (with `<g>_system`) on DSE.
 - **`SEARCH_INDEX`**, blocking: `DSE Search indexes: <list>`. `DROP SEARCH INDEX ON <keyspace>.<table>` on DSE for
   each, then delete the `solr.data` directories.
 - **`SOLR_DATA`**, blocking: `the DSE Search data directory <dir>[ (solr_data_dir in dse.yaml)] exists`. Drop every
