@@ -279,9 +279,10 @@ public class V1OnDiskFormat implements OnDiskFormat
     /**
      * Checks the checksum of {@code input}, the file of {@code component}. Without segment compaction
      * ({@code enable_segment_compaction: false}) DSE 6.8 appends each segment of a per-index component to its file with
-     * a header and a footer whose checksum covers that segment only: an {@code aa} per-index component whose whole file
-     * fails the check is accepted when the slices its segments have in the index metadata cover the file, one after
-     * the other, and each passes its own check.
+     * a header and a footer whose checksum covers that segment only: an {@code aa} per-index component other than the
+     * metadata whose whole file fails the check is accepted when the metadata passes its own check, the slices its
+     * segments have in it cover the file, one after the other, and each passes its own check. A failure of a slice
+     * carries that of the whole file as suppressed.
      */
     private static void validateChecksum(IndexComponent.ForRead component, IndexInput input, Version earliest)
     throws IOException
@@ -293,28 +294,54 @@ public class V1OnDiskFormat implements OnDiskFormat
         catch (CorruptIndexException wholeFile)
         {
             IndexComponents.ForRead parent = component.parent();
-            if (parent.version() != Version.AA || !parent.isPerIndexGroup())
+            if (parent.version() != Version.AA || !parent.isPerIndexGroup()
+                || component.componentType() == parent.metadataComponent() || !parent.has(parent.metadataComponent()))
                 throw wholeFile;
-            long covered = 0;
-            MetadataSource metadata = MetadataSource.loadMetadata(parent);
-            IndexComponentType type = component.componentType();
-            for (SegmentMetadata segment : SegmentMetadata.loadWithoutFullResolutionBounds(metadata, parent.context()))
+            boolean covered;
+            try
             {
-                SegmentMetadata.ComponentMetadata slice = segment.componentMetadatas.getOptional(type);
-                if (slice == null)
-                    continue;
-                if (slice.offset != covered || slice.length > input.length() - covered)
-                    throw wholeFile;
-                IndexInput segmentInput = input.slice(component + " segment at " + slice.offset, slice.offset,
-                                                      slice.length);
-                segmentInput.seek(0);
-                SAICodecUtils.validate(segmentInput, earliest);
-                SAICodecUtils.validateChecksum(segmentInput, earliest);
-                covered += slice.length;
+                covered = segmentsCover(component, input, earliest);
             }
-            if (covered != input.length())
+            catch (IOException | RuntimeException e)
+            {
+                e.addSuppressed(wholeFile);
+                throw e;
+            }
+            if (!covered)
                 throw wholeFile;
         }
+    }
+
+    /**
+     * Whether the slices of the segments of {@code component} in the metadata of its index cover {@code input}, one
+     * after the other, each passing its own check; the metadata is parsed once its checksum is checked.
+     */
+    private static boolean segmentsCover(IndexComponent.ForRead component, IndexInput input, Version earliest)
+    throws IOException
+    {
+        IndexComponents.ForRead parent = component.parent();
+        try (IndexInput metadataInput = parent.get(parent.metadataComponent()).openInput())
+        {
+            SAICodecUtils.validateChecksum(metadataInput, earliest);
+        }
+        long covered = 0;
+        MetadataSource metadata = MetadataSource.loadMetadata(parent);
+        IndexComponentType type = component.componentType();
+        for (SegmentMetadata segment : SegmentMetadata.loadWithoutFullResolutionBounds(metadata, parent.context()))
+        {
+            SegmentMetadata.ComponentMetadata slice = segment.componentMetadatas.getOptional(type);
+            if (slice == null)
+                continue;
+            if (slice.offset != covered || slice.length > input.length() - covered)
+                return false;
+            IndexInput segmentInput = input.slice(component + " segment at " + slice.offset, slice.offset,
+                                                  slice.length);
+            segmentInput.seek(0);
+            SAICodecUtils.validate(segmentInput, earliest);
+            SAICodecUtils.validateChecksum(segmentInput, earliest);
+            covered += slice.length;
+        }
+        return covered == input.length();
     }
 
     @Override
