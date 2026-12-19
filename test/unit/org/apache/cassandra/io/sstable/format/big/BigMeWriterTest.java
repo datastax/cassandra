@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
@@ -27,6 +28,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -73,12 +75,14 @@ import org.apache.cassandra.db.rows.ComplexColumnData;
 import org.apache.cassandra.db.rows.EncodingStats;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
+import org.apache.cassandra.db.rows.UnwritableDroppedColumnException;
 import org.apache.cassandra.db.streaming.CassandraOutgoingFile;
 import org.apache.cassandra.db.streaming.DseStreamTestUtil;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.dsecompat.DseFixtures;
+import org.apache.cassandra.io.FSWriteError;
 import org.apache.cassandra.io.sstable.Component;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.ISSTableScanner;
@@ -105,6 +109,7 @@ import org.apache.cassandra.service.DseStartupChecks;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.streaming.StreamOperation;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.Throwables;
 import org.apache.cassandra.utils.TimeUUID;
@@ -368,11 +373,56 @@ public class BigMeWriterTest extends CQLTester
         ColumnFamilyStore cfs = withDse51SSTableAndUDropped("t_dropped_u_early", " USING TIMESTAMP 1");
         SSTableReader dse = Iterables.getOnlyElement(cfs.getLiveSSTables());
 
-        assertThatThrownBy(cfs::forceMajorCompaction).rootCause()
-                                                     .isInstanceOf(IllegalStateException.class)
-                                                     .hasMessageEndingWith(", u] is not a subset of [fu n tp v l m]");
+        List<Throwable> diskErrors = new ArrayList<>();
+        Consumer<Throwable> diskHandler = JVMStabilityInspector.getDiskErrorHandler();
+        JVMStabilityInspector.setDiskErrorHandler(diskErrors::add);
+        try
+        {
+            assertThatThrownBy(cfs::forceMajorCompaction)
+            .satisfies(e -> assertThat(com.google.common.base.Throwables.getCausalChain(e)).noneMatch(FSWriteError.class::isInstance))
+            .rootCause()
+            .isInstanceOf(UnwritableDroppedColumnException.class)
+            .hasMessageStartingWith("Dropped column u has data newer than its drop")
+            .hasMessageEndingWith("DSE 5.1 does not read its type tuple<text, int>");
+        }
+        finally
+        {
+            JVMStabilityInspector.setDiskErrorHandler(diskHandler);
+        }
+        assertThat(diskErrors).isEmpty();
         assertThat(cfs.getLiveSSTables()).containsExactly(dse);
         assertRowCount(execute("SELECT * FROM " + KS + ".t_dropped_u_early"), DseFixtures.COLLECTION_TABLE_COUNT_STAR);
+    }
+
+    /**
+     * A dropped column of a type DSE 5.1 reads stays in the header written for DSE 5.1, with its data newer than the
+     * drop: sstables opened after the drop, as at a restart, whose headers list it as a dropped column, are compacted.
+     */
+    @Test
+    public void aDroppedColumnOfATypeDse51ReadsKeepsItsDataNewerThanTheDrop() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int, x int)");
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        cfs.disableAutoCompaction();
+        for (int k = 0; k < 2; k++)
+        {
+            execute("INSERT INTO %s (k, v, x) VALUES (?, ?, ?)", k, k, k);
+            flush();
+        }
+        alterTable("ALTER TABLE %s DROP x USING TIMESTAMP 1");
+        List<Descriptor> descriptors = new ArrayList<>();
+        cfs.getLiveSSTables().forEach(sstable -> descriptors.add(sstable.descriptor));
+        cfs.clearUnsafe();
+        List<SSTableReader> reopened = new ArrayList<>();
+        for (Descriptor descriptor : descriptors)
+            reopened.add(SSTableReader.open(cfs, descriptor, cfs.metadata));
+        cfs.getTracker().addInitialSSTables(reopened);
+
+        cfs.forceMajorCompaction();
+        SSTableReader compacted = Iterables.getOnlyElement(cfs.getLiveSSTables());
+        assertWrittenForDse51(compacted);
+        assertThat(compacted.header.columns()).anyMatch(c -> c.name.toString().equals("x") && c.isDropped());
+        assertRowCount(execute("SELECT * FROM %s"), 2);
     }
 
     /**
