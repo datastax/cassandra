@@ -1204,7 +1204,9 @@ step 5 below stops on it (appendix A.2).
    the one that runs); if it cannot be fixed, stop and report (DSE would apply writes from before a `TRUNCATE`,
    appendix A.7). Then `dsepreflight` as in way back 3, with
    `--json /tmp/preflight-files-$(hostname).json`, reports no `SSTABLE_FORMAT`, no `COMMITLOG_VERSION`, no
-   `NON_DSE_HINTS`, no `TRUNCATION_RECORDS`, no `HINTS_DAMAGED` and no `HINTS_UNVERIFIED`; ignore its other findings
+   `NON_DSE_HINTS`, no `TRUNCATION_RECORDS`, no `HINTS_DAMAGED`, no `HINTS_UNVERIFIED`, no `TXN_LOG_INVALID`, no
+   `INSPECTION_ERROR` of the data directories, the hints directory or the commit log directory and no `PENDING_HINTS`
+   `cannot list the hints directory`; ignore its other findings
    (`NODE_RAN_HCD`, `PENDING_HINTS` for the hints files that stay, `HINTS_TRUNCATED`: a file a crash cut, of which DSE
    delivers the hints before the cut, logging WARN `Unexpected EOF replaying hints (<file>), likely due to unflushed
    hint file on shutdown; continuing`, then deletes it; the writes of the others come back with the repair, and the
@@ -1217,7 +1219,10 @@ step 5 below stops on it (appendix A.2).
    start or when it delivers it, and the rollback from the snapshot keeps it too. `HINTS_UNVERIFIED`: the check could
    not read the file here, which does not make it damaged; run the check again as the user HCD 2.0 runs as (or root), on
    a host where the compressor of the files loads and with a heap that holds their blocks; if it stays, stop and report,
-   and move the file out as for `HINTS_DAMAGED` only with the upgrade owner's go-ahead.
+   and move the file out as for `HINTS_DAMAGED` only with the upgrade owner's go-ahead. `TXN_LOG_INVALID`: neither DSE
+   nor HCD 2.0 starts while such a log remains: stop and report, without deleting the log or the files it names.
+   `INSPECTION_ERROR` of one of those directories, or `cannot list the hints directory`: the files of that directory
+   were not checked; run the check again as the user HCD 2.0 runs as (or root); if it stays, stop and report.
 5. <a id="s4-ip5"></a>Remove what DSE must not load (paths relative to DSE's base data directory, `/var/lib/cassandra`
    for a package install): `saved_caches/*` (HCD 2.0's caches), `metadata/nodes/.imported-by-hcd`,
    `metadata/nodes/.hcd-import-marker.tmp` and `metadata/nodes/local.txn` (a write of HCD 2.0 that a crash cut). Delete
@@ -1355,14 +1360,16 @@ saved in `system.local`, those of a run outside the mode included, and refuses `
 the file put back. Then check that HCD 2.0 left no file DSE cannot read, which this section does not remove:
 `dsepreflight` as in way back 3 (section 3b), run from `<hcd>` with `--json /tmp/preflight-files-$(hostname).json`, must
 report no `SSTABLE_FORMAT` and no `COMMITLOG_VERSION` but one that counts only version 7 (the segments of the drain of a
-run outside the mode, removed below); ignore its other findings but `HINTS_DAMAGED` and `HINTS_UNVERIFIED`, and the exit
-1 they can cause; the run counts only as way back 3 says. If it reports one of the first two, stop and report: such a
-rollback also needs those files dealt with, which this section does not do (appendix A.2 names the choices for the
-sstables; for a commit log segment, stop and report). `HINTS_DAMAGED`: the restore keeps the hints files, and DSE fails
-on such a file, at its start or when it delivers it; handle it as step 4 of the rollback in place says: move it with the
-upgrade owner's go-ahead, then run the check again, else stop and report. `HINTS_UNVERIFIED`: handle it as step 4 of the
-rollback in place says. Then, before the restore below, run the preflight tool of the required build in its rollback
-mode, with the Java of the staging:
+run outside the mode, removed below); ignore its other findings but `HINTS_DAMAGED`, `HINTS_UNVERIFIED`,
+`TXN_LOG_INVALID`, `INSPECTION_ERROR` of the data directories, the hints directory or the commit log directory and
+`PENDING_HINTS` `cannot list the hints directory`, and the exit 1 they can cause; the run counts only as way back 3
+says. If it reports one of the first two, stop and report: such a rollback also needs those files dealt with, which this
+section does not do (appendix A.2 names the choices for the sstables; for a commit log segment, stop and report).
+`HINTS_DAMAGED`: the restore keeps the hints files, and DSE fails on such a file, at its start or when it delivers it;
+handle it as step 4 of the rollback in place says: move it with the upgrade owner's go-ahead, then run the check again,
+else stop and report. `HINTS_UNVERIFIED`, `TXN_LOG_INVALID`, `INSPECTION_ERROR` and `cannot list the hints directory`:
+handle them as step 4 of the rollback in place says. Then, before the restore below, run the preflight tool of the
+required build in its rollback mode, with the Java of the staging:
    ```
    <hcd>/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos-reads.cql \
        --json /tmp/paxos-$(hostname).json
