@@ -456,11 +456,11 @@ public class StatementRestrictions
                     if (!forView)
                         throw invalidRequest("Unsupported restriction: %s", relation);
 
-                    notNullColumnsBuilder.addAll(relation.toRestriction(table, boundNames, indexHints).getColumnDefs());
+                    notNullColumnsBuilder.addAll(relation.toRestriction(table, boundNames, indexRegistry, indexHints).getColumnDefs());
                 }
                 else
                 {
-                    Restriction restriction = relation.toRestriction(table, boundNames, indexHints);
+                    Restriction restriction = relation.toRestriction(table, boundNames, indexRegistry, indexHints);
 
                     if (relation.isLIKE() && (!type.allowUseOfSecondaryIndices() || !restriction.hasSupportingIndex(indexRegistry, indexHints)))
                     {

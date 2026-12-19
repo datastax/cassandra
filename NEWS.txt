@@ -206,6 +206,13 @@ Upgrading
     - A base write no longer fails on its replica when that replica's paired view replica is down: the view update is
       hinted, where hints are allowed, and kept in the local batchlog, which the write's own send removes only once the
       paired view replica and every pending view replica have acknowledged it.
+    - A materialized view's restrictions are prepared without indexes. A view whose filter has = on a column with an
+      analyzed SAI index compares raw values; such a view failed every write to its base table. Creating an index that
+      could serve a view's key restrictions no longer fails the writes to its base table, and a view build no longer
+      reads the base table through an index. CREATE MATERIALIZED VIEW no longer warns about such an =, nor rejects it
+      as ambiguous when the column also has an index that is not analyzed. UPDATE and DELETE with = on such a non-key
+      column fail with "Non PRIMARY KEY columns found in where clause" without the analyzer warning or ambiguity error
+      they gave before.
     - The offline tools that write sstables (sstableupgrade, sstablescrub, sstablesplit) and clients such as
       CQLSSTableWriter write what a node in their configured storage compatibility mode writes: the
       storage_compatibility_mode of the cassandra.yaml they read or, for a client, the system property
