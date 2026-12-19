@@ -83,7 +83,7 @@ public class SegmentMetadataBuilder
     public SegmentMetadataBuilder(long segmentRowIdOffset, IndexComponents.ForWrite components)
     {
         IndexContext context = Objects.requireNonNull(components.context());
-        this.version = context.version();
+        this.version = components.version();
         this.segmentRowIdOffset = segmentRowIdOffset;
         this.byteComparableVersion = components.byteComparableVersionFor(IndexComponentType.TERMS_DATA);
 

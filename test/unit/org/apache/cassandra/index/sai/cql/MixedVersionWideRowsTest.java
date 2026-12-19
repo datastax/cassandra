@@ -44,6 +44,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 @RunWith(Parameterized.class)
 public class MixedVersionWideRowsTest extends SAITester
 {
+    // Sorts the filtered rows without the graph, which a flush that changes the version builds from the rows.
+    private static final String BRUTE_FORCE = " WITH optimizer_options = {'hybrid_sort_order': 'filter_then_sort'}";
+
     @Parameterized.Parameter
     public Version older;
 
@@ -81,9 +84,9 @@ public class MixedVersionWideRowsTest extends SAITester
             assertSameRowsAsFiltering(List.of(older, older, Version.GA), false, false, firstPk, older.hashCode());
     }
 
-    // An index keeps the key factory of the version it was created at, and a flush writes the current version: the
-    // indexes are created at the first version, rows go to their memtable indexes after the current version changes to
-    // the second, and the flush writes SSTables of the second version from them.
+    // An index keeps the version it was created at, and a flush writes the current version: the indexes are created at
+    // the first version, rows go to their memtable indexes after the current version changes to the second, and the
+    // flush builds the SSTable indexes of the second version from the flushed rows.
     @Test
     public void testVersionChangeWithMemtableIndexesSkinny() throws Throwable
     {
@@ -103,8 +106,8 @@ public class MixedVersionWideRowsTest extends SAITester
 
             assertRowsBeforeAndAfterFlush(versions[1],
                                           "SELECT pk FROM %s WHERE v = 1", expected,
-                                          "SELECT pk FROM %s ORDER BY vec ANN OF [0, 0] LIMIT 3",
-                                          row(0), row(1), row(2));
+                                          "SELECT pk FROM %s WHERE v = 1 ORDER BY vec ANN OF [0, 0] LIMIT 3" + BRUTE_FORCE,
+                                          row(1), row(3), row(5));
         }
     }
 
@@ -133,8 +136,8 @@ public class MixedVersionWideRowsTest extends SAITester
 
             assertRowsBeforeAndAfterFlush(versions[1],
                                           "SELECT pk, ck FROM %s WHERE v = 1 AND s = 1", expected,
-                                          "SELECT pk, ck FROM %s ORDER BY vec ANN OF [0, 0] LIMIT 3",
-                                          row(0, 0), row(0, 1), row(1, 0));
+                                          "SELECT pk, ck FROM %s WHERE v = 1 ORDER BY vec ANN OF [0, 0] LIMIT 3" + BRUTE_FORCE,
+                                          row(0, 1), row(1, 1), row(2, 1));
         }
     }
 
