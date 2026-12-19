@@ -37,6 +37,8 @@ import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.db.filter.IndexHints;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.marshal.Redaction;
+import org.apache.cassandra.index.sai.IndexContext;
+import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.vector.VectorMemtableIndex;
 import org.apache.cassandra.index.sai.iterators.KeyRangeIterator;
 import org.apache.cassandra.index.sai.iterators.LongIterator;
@@ -68,7 +70,9 @@ public class PlanTest
 
     private static Orderer annOrderer()
     {
-        Orderer orderer = Mockito.mock(Orderer.class);
+        IndexContext context = Mockito.mock(IndexContext.class);
+        Mockito.when(context.version()).thenAnswer(invocation -> Version.current(KEYSPACE));
+        Orderer orderer = Mockito.mock(Orderer.class, Mockito.withSettings().useConstructor(context, Operator.ANN, null, null));
         Mockito.when(orderer.isANN()).thenReturn(true);
         Mockito.when(orderer.toString(Redaction.REDACT)).thenReturn("ORDER BY v ANN OF ?");
         Mockito.when(orderer.toString(Redaction.NONE)).thenReturn("ORDER BY v ANN OF X");

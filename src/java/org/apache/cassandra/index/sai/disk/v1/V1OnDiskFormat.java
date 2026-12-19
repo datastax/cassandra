@@ -50,6 +50,7 @@ import org.apache.cassandra.index.sai.disk.format.IndexDescriptor;
 import org.apache.cassandra.index.sai.disk.format.IndexFeatureSet;
 import org.apache.cassandra.index.sai.disk.format.OnDiskFormat;
 import org.apache.cassandra.index.sai.disk.format.Version;
+import org.apache.cassandra.index.sai.memory.MemtableIndex;
 import org.apache.cassandra.index.sai.memory.RowMapping;
 import org.apache.cassandra.index.sai.metrics.AbstractMetrics;
 import org.apache.cassandra.index.sai.utils.NamedMemoryLimiter;
@@ -196,15 +197,16 @@ public class V1OnDiskFormat implements OnDiskFormat
     {
         IndexContext context = index.getIndexContext();
         IndexComponents.ForWrite perIndexComponents = indexDescriptor.newPerIndexComponentsForWrite(context);
+        MemtableIndex memtableIndex = tracker.opType() == OperationType.FLUSH ? context.getPendingMemtableIndex(tracker) : null;
         // Build the index from the SSTable's rows instead of writing the memtable index if this isn't a flush, the
         // initial build hasn't started yet, or the components are written in another version than the memtable
-        // index's. The index context, and so its memtable index, keeps the version it was loaded with, while the
-        // SSTable's components take the version selected for the keyspace when the flush starts, which a version
-        // selector can change at runtime. A memtable index written into components of another version can miss rows,
-        // such as an analyzed index across version ec.
+        // index's. A memtable index keeps the version of its memtable, while the components take the table's version
+        // when the flush starts, which differs if the version selected for the keyspace changed at runtime in between.
+        // A memtable index written into components of another version can miss rows, such as an analyzed index across
+        // version ec. A flush without a memtable index has nothing to write.
         if (tracker.opType() != OperationType.FLUSH
             || !index.canFlushFromMemtableIndex()
-            || !perIndexComponents.version().equals(context.version()))
+            || (memtableIndex != null && !perIndexComponents.version().equals(memtableIndex.version())))
         {
             NamedMemoryLimiter limiter = SEGMENT_BUILD_MEMORY_LIMITER;
             logger.debug(index.getIndexContext().logMessage("Starting a compaction index build. Global segment memory usage: {}"),
@@ -213,19 +215,20 @@ public class V1OnDiskFormat implements OnDiskFormat
             return new SSTableIndexWriter(perIndexComponents, limiter, index.isDropped(), index.isUnloaded(), keyCount);
         }
 
-        return new MemtableIndexWriter(context.getPendingMemtableIndex(tracker),
+        return new MemtableIndexWriter(memtableIndex,
                                        perIndexComponents,
-                                       context.keyFactory(),
+                                       memtableIndex == null ? context.keyFactory() : memtableIndex.keyFactory(),
                                        rowMapping);
     }
 
-    protected Version getExpectedEarliestVersion(IndexContext context, IndexComponentType indexComponentType)
+    protected Version getExpectedEarliestVersion(IndexComponent.ForRead component)
     {
         Version earliest = Version.EARLIEST;
-        if (isVectorDataComponent(context, indexComponentType))
+        if (isVectorDataComponent(component.parent().context(), component.componentType()))
         {
-            if (!context.version().onOrAfter(Version.VECTOR_EARLIEST))
-                throw new IllegalStateException("Configured current version " + context.version() + " is not compatible with vector index");
+            Version version = component.parent().version();
+            if (!version.onOrAfter(Version.VECTOR_EARLIEST))
+                throw new IllegalStateException("Component version " + version + " is not compatible with vector index");
             earliest = Version.VECTOR_EARLIEST;
         }
         return earliest;
@@ -248,7 +251,7 @@ public class V1OnDiskFormat implements OnDiskFormat
         boolean validatesChecksum = checksum && !(component.componentType() == IndexComponentType.TERMS_DATA
                                                   && component.parent().version() == Version.AA);
 
-        Version earliest = getExpectedEarliestVersion(context, component.componentType());
+        Version earliest = getExpectedEarliestVersion(component);
         try (IndexInput input = component.openInput())
         {
             if (validatesChecksum)

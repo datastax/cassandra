@@ -17,8 +17,10 @@
  */
 package org.apache.cassandra.index.sai.disk.format;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 import javax.annotation.Nonnull;
@@ -33,7 +35,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
+import org.apache.cassandra.cql3.statements.schema.IndexTarget;
+import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.index.TargetParser;
 import org.apache.cassandra.index.sai.IndexContext;
+import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.sai.disk.v1.V1OnDiskFormat;
 import org.apache.cassandra.index.sai.disk.v2.V2OnDiskFormat;
 import org.apache.cassandra.index.sai.disk.v3.V3OnDiskFormat;
@@ -45,8 +51,12 @@ import org.apache.cassandra.index.sai.disk.v8.V8OnDiskFormat;
 import org.apache.cassandra.index.sai.disk.v9.V9OnDiskFormat;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
+import org.apache.cassandra.schema.ColumnMetadata;
+import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.SchemaConstants;
+import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.Pair;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 
@@ -135,6 +145,69 @@ public class Version implements Comparable<Version>
     {
         assert keyspace != null : "Keyspace name must not be null";
         return SELECTOR.select(keyspace);
+    }
+
+    /**
+     * @param table the table of the SSTables to write, assumed to belong to an existing keyspace.
+     * @param indexes the indexes written, which the table's metadata may not list yet or any more.
+     * @param existingVersions the versions of the complete SAI components of the SSTables of the table, only read if
+     *                         this version can't write the indexes.
+     * @return the version to use on new SSTables of the provided table when this version is selected for its keyspace:
+     * this version if it can write every SAI index of the table, otherwise the newest of the existing versions if it can,
+     * otherwise {@link #LATEST}.
+     */
+    public Version forTable(TableMetadata table, Collection<StorageAttachedIndex> indexes, Supplier<List<Version>> existingVersions)
+    {
+        if (firstUnwritableIndex(table, indexes) == null)
+            return this;
+
+        Version newest = null;
+        for (Version existing : existingVersions.get())
+        {
+            if (newest == null || existing.compareTo(newest) > 0)
+                newest = existing;
+        }
+        return newest != null && newest.firstUnwritableIndex(table, indexes) == null ? newest : LATEST;
+    }
+
+    /**
+     * @return the first SAI index of the provided table or indexes that this version can't write, as its type and name,
+     * or {@code null} if it can write all of them
+     */
+    @Nullable
+    public String firstUnwritableIndex(TableMetadata table, Collection<StorageAttachedIndex> indexes)
+    {
+        for (IndexMetadata index : table.indexes)
+        {
+            if (!StorageAttachedIndex.class.getName().equals(index.getIndexClassName()))
+                continue;
+
+            Pair<ColumnMetadata, IndexTarget.Type> target = TargetParser.parse(table, index);
+            if (!canWrite(TypeUtil.cellValueType(target.left, target.right)))
+                return "vector index " + index.name;
+        }
+        for (StorageAttachedIndex index : indexes)
+        {
+            if (!canWrite(index.getIndexContext()))
+                return "vector index " + index.getIndexMetadata().name;
+        }
+        return null;
+    }
+
+    /**
+     * @return whether this version can write the provided index
+     */
+    public boolean canWrite(IndexContext context)
+    {
+        return canWrite(context.getValidator());
+    }
+
+    /**
+     * @return whether this version can write an index of values of the provided type
+     */
+    private boolean canWrite(AbstractType<?> indexedType)
+    {
+        return !indexedType.isVector() || onOrAfter(JVECTOR_EARLIEST);
     }
 
     /**

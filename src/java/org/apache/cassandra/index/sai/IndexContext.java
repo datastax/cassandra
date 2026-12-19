@@ -150,9 +150,6 @@ public class IndexContext
     private final boolean hasEuclideanSimilarityFunc;
     private final AbstractAnalyzer.AnalyzerFactory analyzerFactory;
     private final AbstractAnalyzer.AnalyzerFactory queryAnalyzerFactory;
-    private final PrimaryKey.Factory primaryKeyFactory;
-
-    private final Version version;
     private final int maxTermSize;
 
     private volatile boolean dropped = false;
@@ -178,8 +175,6 @@ public class IndexContext
         this.viewManager = new IndexViewManager(this);
         this.validator = TypeUtil.cellValueType(column, indexType);
         this.cfs = cfs;
-        this.version = Version.current(keyspace);
-        this.primaryKeyFactory = version.onDiskFormat().newPrimaryKeyFactory(clusteringComparator);
 
         String columnName = column.name.toString();
 
@@ -225,9 +220,14 @@ public class IndexContext
         logger.debug(logMessage("Initialized index context with index writer config: {}"), indexWriterConfig);
     }
 
+    /**
+     * @return the version of the table of this index (see {@link StorageAttachedIndexGroup#currentVersion}), or that
+     * of the keyspace for a context that isn't for an index of a table with SAI indexes
+     */
     public Version version()
     {
-        return version;
+        StorageAttachedIndexGroup group = config == null ? null : StorageAttachedIndexGroup.getIndexGroup(cfs);
+        return group == null ? Version.current(keyspace) : group.version();
     }
 
     public AbstractType<?> keyValidator()
@@ -237,7 +237,7 @@ public class IndexContext
 
     public PrimaryKey.Factory keyFactory()
     {
-        return primaryKeyFactory;
+        return version().onDiskFormat().newPrimaryKeyFactory(clusteringComparator);
     }
 
     public ClusteringComparator comparator()
@@ -279,9 +279,18 @@ public class IndexContext
         return cfs.getPartitioner();
     }
 
+    /**
+     * @return the memtable index of the provided memtable, created with the version of the memtable. Only a memtable
+     * from before the index was added can have a version that can't write it; its index is created with the latest
+     * version, and the initial build of the index flushes that memtable from its rows.
+     */
     public MemtableIndex initializeMemtableIndex(Memtable memtable)
     {
-        return liveMemtables.computeIfAbsent(memtable, mt -> MemtableIndex.createIndex(this, mt));
+        return liveMemtables.computeIfAbsent(memtable, mt -> {
+            StorageAttachedIndexGroup group = StorageAttachedIndexGroup.getIndexGroup(cfs);
+            Version version = group == null ? Version.current(keyspace) : group.memtableVersion(mt);
+            return MemtableIndex.createIndex(this, mt, version.canWrite(this) ? version : Version.LATEST);
+        });
     }
 
     public void index(DecoratedKey key, Row row, Memtable mt, OpOrder.Group opGroup)
@@ -416,16 +425,16 @@ public class IndexContext
 
     public void update(DecoratedKey key, Row oldRow, Row newRow, Memtable memtable, OpOrder.Group opGroup)
     {
-        if (version.equals(Version.AA))
+        MemtableIndex target = liveMemtables.get(memtable);
+        if (target == null)
+            return;
+
+        if (target.version().equals(Version.AA))
         {
             // AA cannot handle updates because it indexes partition keys instead of fully qualified primary keys.
             index(key, newRow, memtable, opGroup);
             return;
         }
-
-        MemtableIndex target = liveMemtables.get(memtable);
-        if (target == null)
-            return;
 
         // Use 0 for nowInSecs to get the value(s) from the oldRow regardless of its liveness status. To get to this point,
         // C* has already determined this is the current represntation of the oldRow in the memtable, and that means
@@ -481,7 +490,7 @@ public class IndexContext
     private KeyRangeIterator getNonEqIterator(QueryContext context, Collection<MemtableIndex> memtables, Expression expression, AbstractBounds<PartitionPosition> keyRange)
     {
         KeyRangeIterator allKeys = scanMemtable(keyRange, memtables);
-        if (TypeUtil.supportsRounding(expression.validator) || !version.onDiskFormat().indexFeatureSet().isRowAware())
+        if (TypeUtil.supportsRounding(expression.validator) || hasPartitionAwareIndex(memtables))
         {
             return allKeys;
         }
@@ -491,6 +500,16 @@ public class IndexContext
             KeyRangeIterator matchedKeys = searchMemtable(context, memtables, negExpression, keyRange);
             return KeyRangeAntiJoinIterator.create(allKeys, matchedKeys);
         }
+    }
+
+    private static boolean hasPartitionAwareIndex(Collection<MemtableIndex> memtables)
+    {
+        for (MemtableIndex memtable : memtables)
+        {
+            if (!memtable.version().onDiskFormat().indexFeatureSet().isRowAware())
+                return true;
+        }
+        return false;
     }
 
     public KeyRangeIterator searchMemtable(QueryContext context, Collection<MemtableIndex> memtables, Expression expression, AbstractBounds<PartitionPosition> keyRange)
@@ -535,7 +554,7 @@ public class IndexContext
             for (MemtableIndex memtableIndex : memtables)
             {
                 Memtable memtable = memtableIndex.getMemtable();
-                KeyRangeIterator memtableIterator = new MemtableKeyRangeIterator(memtable, primaryKeyFactory, keyRange);
+                KeyRangeIterator memtableIterator = new MemtableKeyRangeIterator(memtable, memtableIndex.keyFactory(), keyRange);
                 builder.add(memtableIterator);
             }
 
@@ -664,7 +683,7 @@ public class IndexContext
      */
     public int openPerIndexFiles()
     {
-        return viewManager.getView().size() * version.onDiskFormat().openFilesPerIndex(this);
+        return viewManager.getView().size() * version().onDiskFormat().openFilesPerIndex(this);
     }
 
     public void prepareSSTablesForRebuild(Collection<SSTableReader> sstablesToRebuild)
@@ -1088,7 +1107,8 @@ public class IndexContext
 
     public IndexFeatureSet indexFeatureSet()
     {
-        IndexFeatureSet.Accumulator accumulator = new IndexFeatureSet.Accumulator(version);
+        IndexFeatureSet.Accumulator accumulator = new IndexFeatureSet.Accumulator(version());
+        liveMemtables.values().forEach(memtableIndex -> accumulator.accumulate(memtableIndex.version().onDiskFormat().indexFeatureSet()));
         getView().getIndexes().stream().map(SSTableIndex::indexFeatureSet).forEach(set -> accumulator.accumulate(set));
         return accumulator.complete();
     }

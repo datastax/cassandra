@@ -134,7 +134,7 @@ public class VectorMemtableIndexTest extends SAITester
     public void randomQueryTest()
     {
         var memtable = cfs.getCurrentMemtable();
-        memtableIndex = new VectorMemtableIndex(indexContext, memtable);
+        memtableIndex = new VectorMemtableIndex(indexContext, memtable, indexContext.version());
 
         // insert rows
         int rowCount = ThreadLocalRandom.current().nextInt(1000, 5000);
@@ -224,7 +224,7 @@ public class VectorMemtableIndexTest extends SAITester
     public void testUpsertChargesMemtable()
     {
         var memtable = cfs.getCurrentMemtable();
-        memtableIndex = new VectorMemtableIndex(indexContext, memtable);
+        memtableIndex = new VectorMemtableIndex(indexContext, memtable, indexContext.version());
         ByteBuffer oldValue = randomVectorSerialized();
         addRow(0, oldValue);
         var onHeap = ((AbstractAllocatorMemtable) memtable).getAllocator().onHeap();
@@ -277,7 +277,7 @@ public class VectorMemtableIndexTest extends SAITester
 
     private WeakReference<Object> searchOnce(ExecutorService searchThread) throws Exception
     {
-        memtableIndex = new VectorMemtableIndex(indexContext, cfs.getCurrentMemtable());
+        memtableIndex = new VectorMemtableIndex(indexContext, cfs.getCurrentMemtable(), indexContext.version());
         for (int pk = 0; pk < 200; pk++)
             addRow(pk, randomVectorSerialized());
         // a full-ring search goes to the graph, not brute force, so it takes the thread's searcher

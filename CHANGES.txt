@@ -1,5 +1,6 @@
 5.0.9
  * Fix the cqlsh tests' venv setup and the deb/rpm packages for the db-all artifact name (CNDB-20668)
+ * Choose the SAI version per table from the types of its indexes (CNDB-20700)
  * Use the SAI component version when building, flushing and compacting indexes (CNDB-20676)
  * Fix flaky SAI primary key map tests by waiting for the index builds before writing (CNDB-17084)
  * Report cancelled read command execution to coordinator as a RequestFailure.TIMEOUT (CASSANDRA-21468)
