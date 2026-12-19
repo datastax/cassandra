@@ -526,7 +526,8 @@ settings is checked by the aggregate (section 4).
   stays, stop and report: do not move the files out as for `HINTS_DAMAGED` without the upgrade owner's go-ahead.
 - **`HINTS_UNREADABLE`**, warning: `DSE hints files whose header cannot be read: <list>`. Run the tool again (DSE may
   have been writing them); if a file stays unreadable, find out why before the first node is upgraded: HCD 2.0 leaves
-  a damaged DSE hints file in place undelivered.
+  a damaged DSE hints file in place undelivered (on a DSE 5.1 node, one whose descriptor fails its checksum blocks:
+  section 7.1).
 - **`PENDING_HINTS`**, warning: `DSE hints files not delivered yet: <targets>`, or `cannot list the hints directory
   <dir>: <error>`. The files counted are DSE's own (`<host id>-<timestamp>-v1.hints`) and, on a node that ran HCD 2.0
   in the DSE 6 mode, those of version 1 HCD 2.0 wrote there (`<host id>-<timestamp>-1.hints`), which DSE delivers after
@@ -1008,6 +1009,10 @@ it says: the authentication classes (`AUTH_SCHEME`, `AUTH_CONFIG_CHANGE`, `SCHEM
   wait until DSE has delivered them and they are gone from its hints directory, but for those of upgraded nodes
   (section 3b step 0). A hints directory that cannot be listed: make it readable by the user running the tool and run
   the tool again before the upgrade; until then the hints files are not checked for `HINTS_COMPRESSION`.
+- **`HINTS_UNREADABLE`**, blocking: `DSE hints files whose descriptor fails its checksum, on which HCD 2.0 fails at its
+  start: <file> (<reason>)`. HCD 2.0, as DSE 5.1, stops its start with an `FSReadError` on such a file. Move it, with
+  its companions, out of the hints directory before the upgrade (its hints are lost: repair the tables of its target),
+  then run the tool again. The other unreadable headers are the warning of section 3.
 - **`NON_DSE_HINTS`**, blocking: `hints files DSE did not write: <list>`. DSE 5.1 never delivers them and blocks the
   later files of their target: remove them, as the rollback of a node to DSE 5.1 does.
 - **`COMMITLOG_VERSION`**, blocking (a warning when the directory cannot be listed): `commit log segments of versions

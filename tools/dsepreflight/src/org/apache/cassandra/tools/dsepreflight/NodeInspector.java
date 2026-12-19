@@ -1711,6 +1711,7 @@ final class NodeInspector
         List<String> notDse = new ArrayList<>();
         List<String> compressed = new ArrayList<>();
         List<String> unreadableHeaders = new ArrayList<>();
+        List<String> failingHeaders = new ArrayList<>();
         List<String> damaged = new ArrayList<>();
         List<String> unverified = new ArrayList<>();
         List<String> truncated = new ArrayList<>();
@@ -1747,7 +1748,12 @@ final class NodeInspector
                     }
                     catch (IOException | RuntimeException e)
                     {
-                        unreadableHeaders.add(file.name() + " (" + rootCause(e) + ')');
+                        // HCD 2.0 skips a DSE 6 file whose descriptor it cannot read, and fails at its start on a
+                        // file of DSE 5.1 whose descriptor fails a checksum, as DSE 5.1 does
+                        if (dse51 && e instanceof DamagedHeader && ((DamagedHeader) e).checksumMismatch)
+                            failingHeaders.add(file.name() + " (" + e.getMessage() + ')');
+                        else
+                            unreadableHeaders.add(file.name() + " (" + rootCause(e) + ')');
                     }
                 }
                 String target = targets.get(hostId);
@@ -1791,6 +1797,9 @@ final class NodeInspector
         if (!unreadableHeaders.isEmpty())
             findings.add(warning("HINTS_UNREADABLE", "DSE hints files whose header cannot be read: " +
                                                      list(unreadableHeaders)));
+        if (!failingHeaders.isEmpty())
+            findings.add(blocking("HINTS_UNREADABLE", "DSE hints files whose descriptor fails its checksum, on which " +
+                                                      "HCD 2.0 fails at its start: " + list(failingHeaders)));
         if (!damaged.isEmpty())
             findings.add(warning("HINTS_DAMAGED", "hints files of HCD 2.0 that cannot be read to their end, which " +
                                                   "DSE does not deliver whole: " + list(damaged)));
@@ -1877,9 +1886,18 @@ final class NodeInspector
     /** A descriptor whose content is damaged, as opposed to a file that cannot be opened or read. */
     static final class DamagedHeader extends IOException
     {
+        /** whether a checksum of the descriptor does not match: HintsDescriptor then fails with FSReadError */
+        final boolean checksumMismatch;
+
         DamagedHeader(String message)
         {
+            this(message, false);
+        }
+
+        DamagedHeader(String message, boolean checksumMismatch)
+        {
             super(message);
+            this.checksumMismatch = checksumMismatch;
         }
     }
 
@@ -1911,14 +1929,14 @@ final class NodeInspector
             int length = in.readInt();
             FBUtilities.updateChecksumInt(crc, length);
             if (in.readInt() != (int) crc.getValue())
-                throw new DamagedHeader("the checksum of its header does not match");
+                throw new DamagedHeader("the checksum of its header does not match", true);
             if (length < 0 || length > MAX_HINTS_PARAMETERS_BYTES)
                 throw new DamagedHeader("its header gives parameters of " + length + " bytes");
             byte[] parameters = new byte[length];
             in.readFully(parameters);
             crc.update(parameters, 0, length);
             if (in.readInt() != (int) crc.getValue())
-                throw new DamagedHeader("the checksum of its parameters does not match");
+                throw new DamagedHeader("the checksum of its parameters does not match", true);
             try
             {
                 return new HintsFileHeader(version, new UUID(values[1], values[2]),

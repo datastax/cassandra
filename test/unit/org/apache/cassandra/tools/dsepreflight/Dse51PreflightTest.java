@@ -845,9 +845,21 @@ public class Dse51PreflightTest
         assertThat(assertBlocked(run, "NON_DSE_HINTS").messages("NON_DSE_HINTS"))
         .isEqualTo("hints files DSE did not write: " + node3 + "-1793958749200-2.hints");
         assertThat(run.messages("HINTS_UNREADABLE")).contains(node3 + "-1793958749300-1.hints (");
+        assertThat(run.findings("HINTS_UNREADABLE")).extracting(f -> f.severity)
+                                                    .containsExactly(Finding.Severity.WARNING);
         assertThat(run.messages("PENDING_HINTS"))
         .contains("DSE hints files for host ids neither in system.local nor in system.peers: " + unknown +
                   ": 1 file(s)");
+
+        // HCD 2.0, as DSE 5.1, fails at its start on a descriptor whose checksum does not match
+        byte[] header = hintsHeader(node3, 1793958749500L, Map.of());
+        header[5] ^= 1; // the timestamp
+        String failing = node3 + "-1793958749500-1.hints";
+        Files.write(node.hints.resolve(failing), header);
+        DsePreflightTest.Run checksum = assertBlocked(run(node), "HINTS_UNREADABLE");
+        assertThat(checksum.findings("HINTS_UNREADABLE")).extracting(f -> f.message)
+        .contains("DSE hints files whose descriptor fails its checksum, on which HCD 2.0 fails at its start: " +
+                  failing + " (the checksum of its header does not match)");
     }
 
     @Test
