@@ -28,6 +28,8 @@ import java.util.Set;
 import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
 
+import javax.annotation.Nullable;
+
 import com.googlecode.concurrenttrees.radix.ConcurrentRadixTree;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
@@ -647,6 +649,16 @@ public class TypeUtil
     public static boolean skipsEmptyValue(AbstractType<?> type)
     {
         return !type.allowsEmpty() || !isLiteral(type);
+    }
+
+    /**
+     * @return {@code true} if the value belongs in the index: non-null, and not empty unless the type indexes empty
+     *         values (see {@link #skipsEmptyValue(AbstractType)}). Inserts and updates both use it, so an update
+     *         removes exactly what an insert added.
+     */
+    public static boolean indexesValue(@Nullable ByteBuffer value, AbstractType<?> type)
+    {
+        return value != null && (value.hasRemaining() || !skipsEmptyValue(type));
     }
 
     /**
