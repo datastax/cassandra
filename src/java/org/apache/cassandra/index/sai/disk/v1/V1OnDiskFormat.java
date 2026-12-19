@@ -64,6 +64,7 @@ import org.apache.cassandra.utils.Throwables;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 import org.apache.cassandra.utils.bytecomparable.ByteSource;
 import org.apache.cassandra.utils.bytecomparable.ByteSourceInverse;
+import org.apache.lucene.index.CorruptIndexException;
 import org.apache.lucene.store.IndexInput;
 
 import static org.apache.cassandra.utils.FBUtilities.prettyPrintMemory;
@@ -255,7 +256,7 @@ public class V1OnDiskFormat implements OnDiskFormat
         try (IndexInput input = component.openInput())
         {
             if (validatesChecksum)
-                SAICodecUtils.validateChecksum(input, earliest);
+                validateChecksum(component, input, earliest);
             else
                 SAICodecUtils.validate(input, earliest);
         }
@@ -272,6 +273,47 @@ public class V1OnDiskFormat implements OnDiskFormat
             if (e.getCause() instanceof IOException)
                 throw new UncheckedIOException((IOException) e.getCause());
             throw Throwables.unchecked(e);
+        }
+    }
+
+    /**
+     * Checks the checksum of {@code input}, the file of {@code component}. Without segment compaction
+     * ({@code enable_segment_compaction: false}) DSE 6.8 appends each segment of a per-index component to its file with
+     * a header and a footer whose checksum covers that segment only: an {@code aa} per-index component whose whole file
+     * fails the check is accepted when the slices its segments have in the index metadata cover the file, one after
+     * the other, and each passes its own check.
+     */
+    private static void validateChecksum(IndexComponent.ForRead component, IndexInput input, Version earliest)
+    throws IOException
+    {
+        try
+        {
+            SAICodecUtils.validateChecksum(input, earliest);
+        }
+        catch (CorruptIndexException wholeFile)
+        {
+            IndexComponents.ForRead parent = component.parent();
+            if (parent.version() != Version.AA || !parent.isPerIndexGroup())
+                throw wholeFile;
+            long covered = 0;
+            MetadataSource metadata = MetadataSource.loadMetadata(parent);
+            IndexComponentType type = component.componentType();
+            for (SegmentMetadata segment : SegmentMetadata.loadWithoutFullResolutionBounds(metadata, parent.context()))
+            {
+                SegmentMetadata.ComponentMetadata slice = segment.componentMetadatas.getOptional(type);
+                if (slice == null)
+                    continue;
+                if (slice.offset != covered || slice.length > input.length() - covered)
+                    throw wholeFile;
+                IndexInput segmentInput = input.slice(component + " segment at " + slice.offset, slice.offset,
+                                                      slice.length);
+                segmentInput.seek(0);
+                SAICodecUtils.validate(segmentInput, earliest);
+                SAICodecUtils.validateChecksum(segmentInput, earliest);
+                covered += slice.length;
+            }
+            if (covered != input.length())
+                throw wholeFile;
         }
     }
 

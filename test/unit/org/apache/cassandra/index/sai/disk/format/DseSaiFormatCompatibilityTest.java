@@ -21,6 +21,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -69,6 +70,7 @@ import org.apache.cassandra.index.sai.disk.PostingList;
 import org.apache.cassandra.index.sai.disk.PrimaryKeyMap;
 import org.apache.cassandra.index.sai.disk.TermsIterator;
 import org.apache.cassandra.index.sai.disk.v1.MetadataSource;
+import org.apache.cassandra.index.sai.disk.v1.SegmentBuilder;
 import org.apache.cassandra.index.sai.disk.v1.SegmentMetadata;
 import org.apache.cassandra.index.sai.disk.v1.TermsReader;
 import org.apache.cassandra.index.sai.disk.v1.bitpack.NumericValuesMeta;
@@ -348,6 +350,108 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
         flipMiddleByte(cfs.getDirectories().getDirectoryForNewSSTables().toPath()
                           .resolve(FIXTURE_PREFIX + "SAI_" + LONG_TERMS_INDEX + "_PostingLists.db"));
         assertThatThrownBy(() -> verify(cfs, sstable)).hasRootCauseInstanceOf(CorruptIndexException.class);
+    }
+
+    /**
+     * Without segment compaction ({@code enable_segment_compaction: false}) DSE 6.8 appends each segment of a
+     * component to its file with a header and a footer whose checksum covers that segment only: verify accepts the
+     * postings of such a file, whose segments the index metadata lists ({@link #withDse68PostingsOfSeveralSegments}).
+     */
+    @Test
+    public void verifiesDse68PostingsOfSeveralSegments() throws Throwable
+    {
+        ColumnFamilyStore cfs = createLongTermsSchema();
+        withDse68PostingsOfSeveralSegments(cfs);
+
+        verify(cfs, Iterables.getOnlyElement(cfs.getLiveSSTables()));
+        for (int k = 0; k < LONG_TERMS_ROWS; k++)
+            assertRows(execute("SELECT k FROM test_ks." + LONG_TERMS_TABLE + " WHERE v = ?", longTerm(k)), row(k));
+    }
+
+    /** A segment of such postings whose bytes do not match its own checksum fails verify. */
+    @Test
+    public void verifyRefusesACorruptSegmentOfDse68Postings() throws Throwable
+    {
+        ColumnFamilyStore cfs = createLongTermsSchema();
+        List<SegmentMetadata.ComponentMetadata> slices = withDse68PostingsOfSeveralSegments(cfs);
+        SSTableReader sstable = Iterables.getOnlyElement(cfs.getLiveSSTables());
+
+        // one byte of the first segment, between its header and its footer
+        Path postings = postingsFile(cfs, sstable);
+        byte[] corrupt = Files.readAllBytes(postings);
+        corrupt[(int) (slices.get(0).offset + slices.get(0).length / 2)] ^= 0x01;
+        Files.write(postings, corrupt);
+        assertThatThrownBy(() -> verify(cfs, sstable)).hasRootCauseInstanceOf(CorruptIndexException.class);
+    }
+
+    /** Bytes after the segments of such postings, which no segment of the metadata lists, fail verify. */
+    @Test
+    public void verifyRefusesDse68PostingsWithBytesOfNoSegment() throws Throwable
+    {
+        ColumnFamilyStore cfs = createLongTermsSchema();
+        List<SegmentMetadata.ComponentMetadata> slices = withDse68PostingsOfSeveralSegments(cfs);
+        SSTableReader sstable = Iterables.getOnlyElement(cfs.getLiveSSTables());
+
+        // a copy of the last segment, itself valid
+        Path postings = postingsFile(cfs, sstable);
+        SegmentMetadata.ComponentMetadata last = slices.get(slices.size() - 1);
+        byte[] bytes = Files.readAllBytes(postings);
+        Files.write(postings, Arrays.copyOfRange(bytes, (int) last.offset, (int) (last.offset + last.length)),
+                    StandardOpenOption.APPEND);
+        assertThatThrownBy(() -> verify(cfs, sstable)).hasRootCauseInstanceOf(CorruptIndexException.class);
+    }
+
+    /**
+     * Writes the long terms in {@code cfs} at {@code aa}, in one sstable whose index has several segments, then gives
+     * the footer of each segment of its postings the checksum DSE 6.8 writes, that of the segment only.
+     *
+     * @return the slices of the postings, one per segment
+     */
+    private List<SegmentMetadata.ComponentMetadata> withDse68PostingsOfSeveralSegments(ColumnFamilyStore cfs)
+    throws Throwable
+    {
+        SAIUtil.setCurrentVersion(Version.AA);
+        for (int k = 0; k < LONG_TERMS_ROWS; k++)
+            execute("INSERT INTO test_ks." + LONG_TERMS_TABLE + " (k, v) VALUES (?, ?)", k, longTerm(k));
+        flush(KEYSPACE_NAME, LONG_TERMS_TABLE);
+        // the compaction's index build starts a segment every 10 rows
+        long lastValidSegmentRowId = SegmentBuilder.updateLastValidSegmentRowId(9);
+        try
+        {
+            cfs.forceMajorCompaction();
+        }
+        finally
+        {
+            SegmentBuilder.updateLastValidSegmentRowId(lastValidSegmentRowId);
+        }
+        SSTableReader sstable = Iterables.getOnlyElement(cfs.getLiveSSTables());
+        IndexContext context = index(cfs, LONG_TERMS_INDEX).getIndexContext();
+        IndexComponents.ForRead perIndex = IndexDescriptor.load(sstable, Set.of(context)).perIndexComponents(context);
+        assertThat(perIndex.version()).isEqualTo(Version.AA);
+        List<SegmentMetadata.ComponentMetadata> slices = new ArrayList<>();
+        MetadataSource metadata = MetadataSource.loadMetadata(perIndex);
+        for (SegmentMetadata segment : SegmentMetadata.loadWithoutFullResolutionBounds(metadata, context))
+            slices.add(segment.componentMetadatas.get(IndexComponentType.POSTING_LISTS));
+        assertThat(slices).hasSize(LONG_TERMS_ROWS / 10);
+
+        Path postings = postingsFile(cfs, sstable);
+        byte[] bytes = Files.readAllBytes(postings);
+        for (SegmentMetadata.ComponentMetadata slice : slices)
+        {
+            CRC32 crc = new CRC32();
+            crc.update(bytes, (int) slice.offset, (int) slice.length - Long.BYTES);
+            ByteBuffer.wrap(bytes).putLong((int) (slice.offset + slice.length - Long.BYTES), crc.getValue());
+        }
+        assertThat(footerChecksum(bytes)).isNotEqualTo(crc32BeforeFooter(bytes));
+        Files.write(postings, bytes);
+        return slices;
+    }
+
+    private Path postingsFile(ColumnFamilyStore cfs, SSTableReader sstable)
+    {
+        IndexContext context = index(cfs, LONG_TERMS_INDEX).getIndexContext();
+        return IndexDescriptor.load(sstable, Set.of(context)).perIndexComponents(context)
+                              .get(IndexComponentType.POSTING_LISTS).file().toPath();
     }
 
     /** DSE 6.9 writes the {@code ca} terms of the same long values with their CRC32, which verify checks. */
