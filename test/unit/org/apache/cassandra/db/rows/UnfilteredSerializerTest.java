@@ -28,6 +28,7 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.SerializationHeader;
 import org.apache.cassandra.db.marshal.BytesType;
@@ -35,10 +36,12 @@ import org.apache.cassandra.db.marshal.IntegerType;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
+import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.FBUtilities;
 
 import static org.assertj.core.api.Assertions.assertThatIOException;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assert.assertEquals;
 
 public class UnfilteredSerializerTest
@@ -93,6 +96,28 @@ public class UnfilteredSerializerTest
         ByteBuffer largeRow = getSerializedRow(10000);
         assertThatIOException().isThrownBy(() ->
                 testRowBodySerDe(1000, buf -> replaceRowContent(buf, largeRow))).withMessageMatching("EOF after \\d+ bytes out of 10000");
+    }
+
+    /**
+     * A row with data of a column that the header does not have, as many columns as the header (all-columns flag), is
+     * refused: here a dropped column that a header written for DSE 5.1 leaves out.
+     */
+    @Test
+    public void testRowWithAColumnOutsideTheHeaderIsRefused()
+    {
+        ColumnMetadata dropped = ColumnMetadata.droppedColumn("ks", "cf", ColumnIdentifier.getInterned("x", true),
+                                                              BytesType.instance, ColumnMetadata.Kind.REGULAR, null);
+        Row.Builder builder = PartitionUpdate.rowBuilder(md, false, true);
+        builder.newRow(Clustering.EMPTY);
+        builder.addCell(BufferCell.live(md.regularColumns().getSimple(0), 1, ByteBuffer.allocate(1)));
+        builder.addCell(BufferCell.live(dropped, 1, ByteBuffer.allocate(1)));
+        Row row = builder.build();
+        SerializationHeader header = new SerializationHeader(true, md, md.regularAndStaticColumns(), EncodingStats.NO_STATS);
+
+        assertThatThrownBy(() -> UnfilteredSerializer.serializer.serialize(row, new SerializationHelper(header),
+                                                                           new DataOutputBuffer(), 0, 0))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("Dropped column x has data but is not in the serialization header");
     }
 
     public static void testRowBodySerDe(int cellSize, Function<ByteBuffer, ByteBuffer> transform) throws IOException

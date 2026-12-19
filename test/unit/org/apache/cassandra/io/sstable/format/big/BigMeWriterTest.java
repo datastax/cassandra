@@ -359,6 +359,51 @@ public class BigMeWriterTest extends CQLTester
     }
 
     /**
+     * Dropped at a timestamp older than its cells, the column keeps them on read: the compaction, which cannot write
+     * them under a header without the column, fails and leaves the sstable in place.
+     */
+    @Test
+    public void aDse51SSTableWithCellsNewerThanTheDropOfTheirColumnIsNotCompacted() throws Throwable
+    {
+        ColumnFamilyStore cfs = withDse51SSTableAndUDropped("t_dropped_u_early", " USING TIMESTAMP 1");
+        SSTableReader dse = Iterables.getOnlyElement(cfs.getLiveSSTables());
+
+        assertThatThrownBy(cfs::forceMajorCompaction).rootCause()
+                                                     .isInstanceOf(IllegalStateException.class)
+                                                     .hasMessageEndingWith(", u] is not a subset of [fu n tp v l m]");
+        assertThat(cfs.getLiveSSTables()).containsExactly(dse);
+        assertRowCount(execute("SELECT * FROM " + KS + ".t_dropped_u_early"), DseFixtures.COLLECTION_TABLE_COUNT_STAR);
+    }
+
+    /**
+     * Table {@code table} of the schema of DSE 5.1.51's {@code test_ks.t}, with its non-frozen UDT column {@code u}
+     * dropped ({@code ALTER TABLE ... DROP u} followed by {@code dropClause}), holding a copy of DSE's sstable of it.
+     */
+    private ColumnFamilyStore withDse51SSTableAndUDropped(String table, String dropClause) throws Throwable
+    {
+        schemaChange("CREATE KEYSPACE IF NOT EXISTS " + KS + " WITH replication = " +
+                     "{'class': 'SimpleStrategy', 'replication_factor': 1}");
+        schemaChange("CREATE TYPE IF NOT EXISTS " + KS + ".addr (street text, zip int)");
+        schemaChange("CREATE TABLE " + KS + '.' + table + " (id int, ck text, fu frozen<addr>, l list<int>, " +
+                     "m map<text, int>, n bigint, s int static, tp frozen<tuple<int, text>>, u addr, v text, " +
+                     "PRIMARY KEY (id, ck))" + LZ4_64K);
+        schemaChange("ALTER TABLE " + KS + '.' + table + " DROP u" + dropClause);
+        ColumnFamilyStore cfs = ColumnFamilyStore.getIfExists(KS, table);
+        cfs.disableAutoCompaction();
+
+        Path fixture = DseFixtures.dse51().tableDirectory(DseFixtures.dse51().userSSTables().resolve(KS), "t");
+        Descriptor descriptor = cfs.newSSTableDescriptor(cfs.getDirectories().getDirectoryForNewSSTables(),
+                                                         BigFormat.getInstance().getVersion("me"));
+        for (Path file : DseFixtures.dse51().sstableComponents(fixture))
+        {
+            String name = file.getFileName().toString().replaceFirst("^me-1-big-", "me-" + descriptor.id + "-big-");
+            Files.copy(file, descriptor.directory.toPath().resolve(name));
+        }
+        cfs.addSSTable(SSTableReader.open(cfs, descriptor, cfs.metadata));
+        return cfs;
+    }
+
+    /**
      * The level of the sstable DSE 5.1.51 wrote for a table with a frozen tuple column, which it names without its
      * FrozenType, is rewritten in its statistics, as LCS and the offline level tools do.
      */

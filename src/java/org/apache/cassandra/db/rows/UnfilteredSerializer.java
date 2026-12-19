@@ -259,7 +259,12 @@ public class UnfilteredSerializer
                 // with. So we use the ColumnMetadata from the "header" which is "current". Also see #11810 for what
                 // happens if we don't do that.
                 ColumnMetadata column = si.next(cd.column());
-                assert column != null : cd.column.toString();
+                // such as a dropped column that a header written for DSE 5.1 leaves out
+                // (SerializationHeader#forSSTableVersion)
+                if (column == null)
+                    throw new IllegalStateException((cd.column().isDropped() ? "Dropped column " : "Column ") +
+                                                    cd.column() + " has data but is not in the serialization header " +
+                                                    headerColumns);
 
                 try
                 {

@@ -191,7 +191,11 @@ public class SerializationHeader
 
     /**
      * This header for the rows of an sstable of {@code version}: for a 3.x version (big {@code me}, DSE 5.1), one
-     * that writes LIVE with the local deletion time {@code Integer.MAX_VALUE} its 32-bit readers take for LIVE.
+     * that writes LIVE with the local deletion time {@code Integer.MAX_VALUE} its 32-bit readers take for LIVE. Written
+     * for DSE 5.1, it also leaves out the dropped columns that the header of a rewritten sstable lists, as DSE 5.1's
+     * own headers hold the table's columns only: the type of a dropped non-frozen UDT is a non-frozen tuple, which
+     * DSE 5.1 does not read. The cells of a dropped column older than its drop are not read; a row that still has
+     * data of such a column, newer than the drop, fails the write ({@link UnfilteredSerializer}).
      */
     public SerializationHeader forSSTableVersion(Version version)
     {
@@ -199,8 +203,21 @@ public class SerializationHeader
         boolean pre40 = isForSSTable && version.hasPre40Encoding();
         if (pre40 == pre40LiveDeletionTime)
             return this;
-        return new SerializationHeader(isForSSTable, keyType, clusteringTypes, columns, stats, typeMap,
+        RegularAndStaticColumns written = pre40 && DseCompat.writesForDse51() ? withoutDroppedColumns(columns)
+                                                                              : columns;
+        return new SerializationHeader(isForSSTable, keyType, clusteringTypes, written, stats, typeMap,
                                        udtColumnsAsWritten, pre40);
+    }
+
+    private static RegularAndStaticColumns withoutDroppedColumns(RegularAndStaticColumns columns)
+    {
+        RegularAndStaticColumns without = columns;
+        for (ColumnMetadata column : columns)
+        {
+            if (column.isDropped())
+                without = without.without(column);
+        }
+        return without;
     }
 
     public boolean hasStatic()
