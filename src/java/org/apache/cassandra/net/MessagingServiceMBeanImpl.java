@@ -19,7 +19,9 @@ package org.apache.cassandra.net;
 
 import java.net.UnknownHostException;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
@@ -307,10 +309,12 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
     {
         Map<String, String> result = new HashMap<>();
         InetAddressAndPort self = FBUtilities.getBroadcastAddressAndPort();
-        for (Map.Entry<InetAddressAndPort, EndpointState> e : Gossiper.instance.endpointStateMap.entrySet())
+        // the peers in gossip and those with a recorded version, which may have no gossip state yet
+        Set<InetAddressAndPort> peers = new HashSet<>(Gossiper.instance.endpointStateMap.keySet());
+        peers.addAll(versions.endpoints());
+        for (InetAddressAndPort peer : peers)
         {
-            InetAddressAndPort peer = e.getKey();
-            EndpointState state = e.getValue();
+            EndpointState state = Gossiper.instance.getEndpointStateForEndpoint(peer);
             // a DSE node that left or was removed stays in gossip for days: it is not a peer any more
             if (peer.equals(self) || DsePeers.hasLeftTheRing(state))
                 continue;
@@ -321,7 +325,7 @@ public class MessagingServiceMBeanImpl implements MessagingServiceMBean
             if (!DsePeers.gossipsDseVersion(state) && (version >= MessagingService.VERSION_40 || recorded == null
                                                        || !DsePeers.isDseVersion(recorded, state)))
                 continue;
-            VersionedValue release = state.getApplicationState(ApplicationState.RELEASE_VERSION);
+            VersionedValue release = state == null ? null : state.getApplicationState(ApplicationState.RELEASE_VERSION);
             StringBuilder description = new StringBuilder("release ")
                                         .append(release == null ? "unknown" : release.value)
                                         .append(", NET_VERSION ")

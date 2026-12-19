@@ -355,15 +355,18 @@ public final class DsePeers
 
     /**
      * True when {@code state} gossips the {@code NET_VERSION} of a DSE peer whose version may not be recorded yet: in a
-     * DSE mode only DSE 6's own (256 or more), since a node at the pre-4.0 dialect that is not DSE gossips 10 or 11
-     * too, and only from a node that does not gossip another release ({@link #gossipedDseVersion}); without one any
+     * DSE mode DSE 6's own (256 or more) from a node that does not gossip another release ({@link #gossipedDseVersion}),
+     * or 10 or 11 from a node gossiping the {@code RELEASE_VERSION} of DSE 5.1, since a node at the pre-4.0 dialect
+     * that is not DSE gossips 10 or 11 too, and in {@code DSE_5_1} the {@code dse_version} of DSE 5.1; without one any
      * that passes {@link #isDseVersion}.
      */
     static boolean gossipsDseVersion(EndpointState state)
     {
-        if (DseCompat.enabled())
-            return gossipedDseVersion(state) >= 0;
         int version = gossipedNetVersion(state);
+        if (DseCompat.enabled())
+            return gossipedDseVersion(state) >= 0
+                   || ((version == MessagingService.VERSION_30 || version == MessagingService.VERSION_3014)
+                       && gossipsDse51ReleaseVersion(state));
         return version >= 0 && isDseVersion(version, state);
     }
 
@@ -405,11 +408,15 @@ public final class DsePeers
      */
     static boolean gossipsDse51Release(@Nullable EndpointState state)
     {
-        if (state == null)
-            return false;
-        VersionedValue release = state.getApplicationState(ApplicationState.RELEASE_VERSION);
-        return (release != null && DseCompat.isDse51ReleaseVersion(parseRelease(release.value)))
-               || DseCompat.isDse51DseVersion(gossipedDseRelease(state));
+        return state != null
+               && (gossipsDse51ReleaseVersion(state) || DseCompat.isDse51DseVersion(gossipedDseRelease(state)));
+    }
+
+    /** True when {@code state} gossips a {@code RELEASE_VERSION} of DSE 5.1 ({@link DseCompat#isDse51ReleaseVersion}). */
+    private static boolean gossipsDse51ReleaseVersion(@Nullable EndpointState state)
+    {
+        VersionedValue release = state == null ? null : state.getApplicationState(ApplicationState.RELEASE_VERSION);
+        return release != null && DseCompat.isDse51ReleaseVersion(parseRelease(release.value));
     }
 
     @Nullable
