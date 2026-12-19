@@ -56,6 +56,15 @@ using the provided 'sstableupgrade' tool.
 
 Upgrading
 ---------
+    - Set -Dcassandra.sai.bm25_compute_ec_term_count=true on all nodes to make BM25 with SAI version ec
+      average document length over the SSTable and memtable indexes of the BM25 column in a replica's view of
+      the query, as with ed and later. This can change ranking and LIMIT results. BM25 queries read each ec
+      segment's document lengths once per index load and cache the total; as ec is the default SAI version, this
+      includes the segments of every new SSTable. A read cut short by a query timeout starts over on the next
+      query, and a query waiting for another query's read gives up at its own timeout. The default is false, which
+      keeps per-segment averages when any SSTable index in that view is older than ed.
+      Rebuild ec indexes written before CNDB-13739 (count numRows correctly) before enabling it: they store a
+      wrong row count.
     - Please beware that if you use Ec2Snitch or Ec2MultiRegionSnitch, by default it will 
       communicate with AWS IMDS of version 2. This change is transparent, there does not need 
       to be done anything upon upgrade. Furthermore, IMDS of version 2 can be configured to be required in AWS EC2 console.
