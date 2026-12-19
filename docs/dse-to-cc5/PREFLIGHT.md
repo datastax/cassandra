@@ -380,12 +380,13 @@ fail to load shows here first.
   - `encrypted (TDE) tables: <list>`: decrypt them on DSE (`ALTER TABLE ... WITH compression = {'class':
     'LZ4Compressor'}`, then `nodetool upgradesstables -a` on every node) before the upgrade.
   - The rewrite of the other tables, checked on this node's files: `sstables still encrypted, or with a
-    CompressionInfo.db that cannot be read: <list>`, with the entries of the fourth form below. The schema no longer
-    encrypts the table, but the rewrite was skipped or failed on this node. HCD 2.0 has no encrypting compressor and
-    fails to open such an sstable: with `disk_failure_policy` `stop` or `die` the node does not start; with
-    `best_effort` or `ignore` the sstable is left out and its data is missing from reads. Remedy: run
-    `nodetool upgradesstables -a <keyspace> <table>` on this node, with the key directory still in place, then the tool
-    again.
+    CompressionInfo.db that cannot be read: <list>`, with the entries of the fourth form below; the tables of the first
+    form are not listed again. The schema no longer encrypts the table, but the rewrite was skipped or failed on this
+    node. HCD 2.0 has no encrypting compressor and fails to open such an sstable: with `disk_failure_policy` `stop` or
+    `die` the node does not start; with `best_effort` or `ignore` the sstable is left out and its data is missing from
+    reads. Remedy: run `nodetool upgradesstables -a <keyspace> <table>` on this node, with the key directory still in
+    place, then the tool again. An entry that cannot be read is not known to be encrypted: find out why its file cannot
+    be read (permissions, a damaged or missing file) and fix it.
   - `system_info_encryption.enabled is true in dse.yaml`, or `tables system_info_encryption encrypted, still with an
     encrypting compression: <list>` (`system.batches`, `system.paxos`, `system_backups.backup_configurations`,
     `system_backups.backup_stores`): do not `ALTER` these system tables; set `enabled: false` under
@@ -398,13 +399,15 @@ fail to load shows here first.
   - The rewrite of the four tables, checked with the setting off (or `dse.yaml` unreadable): `sstables of the tables
     system_info_encryption encrypts, still encrypted or with a CompressionInfo.db that cannot be read, while the setting
     is off in dse.yaml: <list>` (or `... while dse.yaml cannot be read: <list>`). Each entry is `<table>:
-    <CompressionInfo.db path> (<compressor>[, listed without the transaction logs])` or `(cannot be read: <error class>:
-    <message>[, listed without the transaction logs])`. An sstable without a TOC.txt whose CompressionInfo.db cannot be
-    read in a directory listed without its log is left out, as the log's `TXN_LOG_UNREADABLE` or `TXN_LOG_INVALID` entry
-    names it. An entry listed without the transaction logs may be an sstable a committed rewrite replaced, which DSE
-    deletes in the background: run the tool again once the log of that directory reads. HCD 2.0 fails to open a live
-    sstable whose `CompressionInfo.db` names an encrypting compressor, as in the second form. Remedy: run the rewrite
-    of that table on this node, with the key directory still in place, then the tool again.
+    <CompressionInfo.db path> (<compressor>[, listed without the transaction logs])`, `(cannot be read: <error class>:
+    <message>[, listed without the transaction logs])` or, for a CompressionInfo.db that is missing while the TOC.txt of
+    its sstable lists it, `(cannot be read: missing, listed in its TOC.txt[, listed without the transaction logs])`. An
+    sstable without a TOC.txt whose CompressionInfo.db cannot be read in a directory listed without its log is left out,
+    as the log's `TXN_LOG_UNREADABLE` or `TXN_LOG_INVALID` entry names it. An entry listed without the transaction logs
+    may be an sstable a committed rewrite replaced, which DSE deletes in the background: run the tool again once the log
+    of that directory reads. HCD 2.0 fails to open a live sstable whose `CompressionInfo.db` names an encrypting
+    compressor, as in the second form. Remedy: run the rewrite of that table on this node, with the key directory still
+    in place, then the tool again.
 - **`MATERIALIZED_VIEW`**, blocking: `materialized views: <ks>.<view> (base table <ks>.<t>), ...`. Drop them on DSE
   before the upgrade (`DROP MATERIALIZED VIEW <keyspace>.<view>`; the base tables keep their data); the applications
   read the base table or a table they maintain instead.
@@ -996,13 +999,15 @@ it says: the authentication classes (`AUTH_SCHEME`, `AUTH_CONFIG_CHANGE`, `SCHEM
   `DseSimpleSnitch`, use `GossipingPropertyFileSnitch` with `dc=` and `rack=` of `system.local`.
 - **`TDE_TABLE`** (`system_info_encryption`), **`TDE_COMMITLOG`**, blocking: turn them off as in section 3
   (appendix B).
+- **`TDE_TABLE`** (schema and sstables of the other tables), blocking: `encrypted (TDE) tables: <list>` and `sstables
+  still encrypted, or with a CompressionInfo.db that cannot be read: <list>`, as in section 3, with the same remedies
+  on DSE 5.1.
 - **`TDE_TABLE`** (sstables), blocking: `sstables of the tables system_info_encryption encrypts, still encrypted or with
   a CompressionInfo.db that cannot be read, while the setting is off in dse.yaml: <list>` (or `... while dse.yaml
   cannot be read: <list>`; the entries as in section 3; DSE 5.1 has no `system_backups`). HCD 2.0 has no encrypting
   compressor and fails to open such an sstable, as in section 3: the node does not start, or starts without the
-  batches and Paxos state it holds. With the
-  `system_key_directory` still in place, run `nodetool upgradesstables -a system batches paxos` on this node, then the
-  tool again, before the first node of the cluster is upgraded.
+  batches and Paxos state it holds. With the `system_key_directory` still in place, run `nodetool upgradesstables -a
+  system batches paxos` on this node, then the tool again, before the first node of the cluster is upgraded.
 - **`SSTABLE_FORMAT`**, blocking: `big sstables older than me` (also names before Cassandra 2.2): `nodetool
   upgradesstables` on DSE 5.1 first (section 1 item 2); a release that does not write `me` is upgraded within DSE 5.1
   first, with DataStax's procedure. `big sstables newer than me`, `trie sstables, which DSE 5.1 does not write`,

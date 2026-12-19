@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -137,6 +138,9 @@ final class SchemaInspector
     private final List<UntypedResultSet.Row> droppedColumns = new ArrayList<>();
     private final Set<String> graphSchemaKeyspaces = new TreeSet<>();
     private final Map<String, TableMetadata> built = new HashMap<>();
+
+    /** the tables whose compression is an encrypting one, by {@code <keyspace>.<table>} */
+    final Set<String> encryptedTables = new HashSet<>();
 
     /** whether the schema could be read; the summary depends on it */
     boolean schemaRead;
@@ -668,6 +672,7 @@ final class SchemaInspector
         if (compressionClass != null && NodeInspector.isEncryptingCompressor(compressionClass))
         {
             encrypted.add(name + " (compression class " + safe(compressionClass) + ')');
+            encryptedTables.add(name);
             classesLoad = false;
         }
         else if (!compression.isEmpty())

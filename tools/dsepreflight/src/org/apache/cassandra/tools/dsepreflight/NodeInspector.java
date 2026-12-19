@@ -22,6 +22,7 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.InetAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
@@ -166,6 +167,8 @@ final class NodeInspector
     private final Map<String, Long> liveBytesByDataDirectory = new LinkedHashMap<>();
     /** the listings of the table directories the data directory scan made */
     private final List<TableListing> tableListings = new ArrayList<>();
+    /** the tables the schema still encrypts, which the schema check lists ({@link SchemaInspector#encryptedTables}) */
+    private Set<String> schemaEncryptedTables = Set.of();
 
     /** The {@code -Data.db} files of a table directory, and whether its transaction logs could be used to list them. */
     static final class TableListing
@@ -253,6 +256,7 @@ final class NodeInspector
                                                      nodesByDataCenter(),
                                                      nodesWithoutDataCenter(), local != null && peersRead, findings);
         guarded("the schema", schema::inspect);
+        schemaEncryptedTables = schema.encryptedTables;
         guarded("the access controls", schema::checkAccessControls);
         if (schema.schemaRead)
         {
@@ -1626,13 +1630,14 @@ final class NodeInspector
     }
 
     /**
-     * The sstables whose {@code CompressionInfo.db} still names an encrypting compressor, or cannot be read: HCD 2.0
-     * has no encrypting compressor and fails to open such an sstable. Those of a table DSE encrypts until they are
-     * rewritten after the schema change of {@code TDE_TABLE}, if the rewrite was skipped or failed on this node; those
-     * of {@link #SYSTEM_INFO_ENCRYPTED_TABLES} while {@code system_info_encryption} is off in dse.yaml (it has its own
-     * finding while on). The sstables are those the data directory scan listed: of committed transactions, as DSE
-     * deletes those a committed rewrite replaced in the background, or every one when the transaction logs cannot be
-     * used.
+     * The sstables whose {@code CompressionInfo.db} still names an encrypting compressor, or cannot be read (missing
+     * while their {@code TOC.txt} lists it included): HCD 2.0 has no encrypting compressor and fails to open such an
+     * sstable. Those of a table the schema no longer encrypts until they are rewritten after the schema change of
+     * {@code TDE_TABLE}, if the rewrite was skipped or failed on this node; those of
+     * {@link #SYSTEM_INFO_ENCRYPTED_TABLES} while {@code system_info_encryption} is off in dse.yaml (it has its own
+     * finding while on). The tables the schema still encrypts have their finding from the schema check. The sstables
+     * are those the data directory scan listed: of committed transactions, as DSE deletes those a committed rewrite
+     * replaced in the background, or every one when the transaction logs cannot be used.
      */
     private void inspectEncryptedSSTables()
     {
@@ -1642,7 +1647,7 @@ final class NodeInspector
         for (TableListing listing : tableListings)
         {
             boolean systemInfo = SYSTEM_INFO_ENCRYPTED_TABLES.contains(listing.table);
-            if (systemInfo && systemInfoEncryption)
+            if (systemInfo && systemInfoEncryption || schemaEncryptedTables.contains(listing.table))
                 continue;
             List<String> found = systemInfo ? systemInfoEncrypted : encrypted;
             String withoutLogs = listing.throughLogs ? "" : ", listed without the transaction logs";
@@ -1654,8 +1659,15 @@ final class NodeInspector
                 try
                 {
                     String compressor = sstableCompressor(compressionInfo.toPath());
-                    if (compressor != null && isEncryptingCompressor(compressor))
+                    if (isEncryptingCompressor(compressor))
                         found.add(listing.table + ": " + compressionInfo + " (" + compressor + withoutLogs + ')');
+                }
+                catch (NoSuchFileException e)
+                {
+                    // an uncompressed sstable, or one a compaction removed since the listing (with its TOC.txt)
+                    if (tocLists(data, "CompressionInfo.db"))
+                        found.add(listing.table + ": " + compressionInfo + " (cannot be read: missing, listed in " +
+                                  "its TOC.txt" + withoutLogs + ')');
                 }
                 catch (IOException e)
                 {
@@ -1681,9 +1693,8 @@ final class NodeInspector
 
     /**
      * The simple class name of the compressor a {@code CompressionInfo.db} file names first; nothing else of the file
-     * is read. Null when there is no such file: an uncompressed sstable, or one a compaction removed since the listing.
+     * is read.
      */
-    @Nullable
     private static String sstableCompressor(Path file) throws IOException
     {
         try (DataInputStream in = new DataInputStream(Files.newInputStream(file)))
@@ -1691,9 +1702,25 @@ final class NodeInspector
             String name = in.readUTF();
             return name.substring(name.lastIndexOf('.') + 1);
         }
-        catch (NoSuchFileException e)
+    }
+
+    /** Whether the {@code TOC.txt} of the sstable of a {@code -Data.db} file lists the component; false without it. */
+    private static boolean tocLists(File dataFile, String component)
+    {
+        String name = dataFile.name();
+        File toc = new File(dataFile.parent(), name.substring(0, name.length() - "Data.db".length()) + "TOC.txt");
+        try
         {
-            return null;
+            for (String line : Files.readAllLines(toc.toPath(), StandardCharsets.UTF_8))
+            {
+                if (line.trim().equals(component))
+                    return true;
+            }
+            return false;
+        }
+        catch (IOException e)
+        {
+            return false;
         }
     }
 

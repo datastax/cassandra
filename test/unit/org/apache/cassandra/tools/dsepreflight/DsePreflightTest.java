@@ -1046,6 +1046,26 @@ public class DsePreflightTest
         assertThat(assertBlocked(run(node), "TDE_TABLE").messages("TDE_TABLE"))
         .isEqualTo("sstables still encrypted, or with a CompressionInfo.db that cannot be read: ks.t: " +
                    compressionInfo + " (cannot be read: EOFException)");
+
+        // missing while the TOC.txt lists it, not an uncompressed sstable
+        Files.delete(compressionInfo);
+        Files.write(table.resolve("bb-1-bti-TOC.txt"), List.of("Data.db", "CompressionInfo.db", "TOC.txt"));
+        assertThat(assertBlocked(run(node), "TDE_TABLE").messages("TDE_TABLE"))
+        .isEqualTo("sstables still encrypted, or with a CompressionInfo.db that cannot be read: ks.t: " +
+                   compressionInfo + " (cannot be read: missing, listed in its TOC.txt)");
+        Files.write(table.resolve("bb-1-bti-TOC.txt"), List.of("Data.db", "TOC.txt"));
+        assertReady(run(node));
+    }
+
+    /** The encrypted sstables of a table the schema still encrypts are left to the finding of the schema. */
+    @Test
+    public void encryptedSSTablesOfATableTheSchemaEncryptsAreNotListedTwice() throws IOException
+    {
+        DseNodeFixture node = node();
+        addTable(node, "lab", "secret", stcs(), Map.of("class", ENCRYPTING_LZ4), Set.of("compound"), Map.of());
+        sstableOf(node, "lab", "secret", TableId.generate(), "bb-1-bti", ENCRYPTING_LZ4);
+        assertThat(assertBlocked(run(node), "TDE_TABLE").messages("TDE_TABLE"))
+        .isEqualTo("encrypted (TDE) tables: lab.secret (compression class " + ENCRYPTING_LZ4 + ')');
     }
 
     /** An encrypted sstable that a committed rewrite replaced, which DSE deletes in the background, is left out. */
