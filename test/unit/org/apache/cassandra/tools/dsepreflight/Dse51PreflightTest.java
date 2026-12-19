@@ -776,6 +776,23 @@ public class Dse51PreflightTest
         assertBlocked(tde, "DSEFS");
     }
 
+    /**
+     * Without advanced_replication_directory, DSE 5.1's Advanced Replication directory is advrep next to its
+     * cdc_raw_directory, which DSE 5.1 sets with cdc_enabled: false too, as on the node.
+     */
+    @Test
+    public void theDefaultAdvancedReplicationDirectoryIsNextToTheCdcDirectoryWithCdcOff() throws IOException
+    {
+        Dse51NodeFixture node = thriftOff();
+        node.replace(NodeLayout.CASSANDRA_YAML, "cdc_raw_directory: " + node.root.resolve("var/cdc_raw"),
+                     "cdc_raw_directory: " + node.root.resolve("cdc/raw"));
+        Path advrep = Files.createDirectories(node.root.resolve("cdc/advrep"));
+        assertReady(run(node));
+        Files.write(advrep.resolve("channel.log"), new byte[]{ 1 });
+        assertThat(assertBlocked(run(node), "ADVANCED_REPLICATION").messages("ADVANCED_REPLICATION"))
+        .isEqualTo("the DSE Advanced Replication directory " + advrep + " holds files");
+    }
+
     @Test
     public void theIdentityOfTheNodeIsChecked() throws IOException
     {

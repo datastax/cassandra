@@ -170,17 +170,45 @@ final class NodeLayout
     }
 
     /**
-     * The directory of DSE Advanced Replication when {@code dse.yaml} does not set one: {@code advrep} next to the CDC
-     * directory, as DSE derives it; a relative {@code cdc_raw_directory} is taken under the storage directory, which
-     * also holds {@code advrep} when the CDC directory is the root.
+     * The directories DSE Advanced Replication uses when {@code dse.yaml} does not set one, none when it does, as DSE
+     * derives it: {@code advrep} next to the CDC directory ({@code cdc_raw_directory}, by default {@code cdc_raw} under
+     * the storage directory), which DSE 5.1 sets whatever {@code cdc_enabled} says and DSE 6 only with
+     * {@code cdc_enabled: true}; otherwise {@code /var/lib/cassandra/advrep}, whatever the installation. DSE resolves a
+     * relative {@code cdc_raw_directory} against its working directory, which this tool does not know: then both the
+     * resolution under the storage directory and {@code /var/lib/cassandra/advrep}.
      */
-    Path defaultAdvancedReplicationDirectory()
+    List<Path> defaultAdvancedReplicationDirectories(boolean dse51)
     {
+        Object advrep = get(dseConf, "advanced_replication_options", "advanced_replication_directory");
+        if (advrep != null && !advrep.toString().trim().isEmpty())
+            return List.of();
+        Path constant = DSE_STORAGE_DIR.resolve("advrep");
+        if (!dse51 && !isTrue(cassandraConf.get("cdc_enabled")))
+            return List.of(constant);
         Object cdc = cassandraConf.get("cdc_raw_directory");
-        Path cdcDirectory = cdc != null && !cdc.toString().isEmpty() ? storageDirectory.resolve(cdc.toString())
-                                                                     : storageDirectory.resolve("cdc_raw");
-        Path parent = cdcDirectory.toAbsolutePath().getParent();
-        return parent == null ? storageDirectory.resolve("advrep") : parent.resolve("advrep");
+        if (cdc == null || cdc.toString().isEmpty())
+            return List.of(storageDirectory.resolve("advrep"));
+        Path cdcDirectory = Path.of(cdc.toString());
+        Path parent = storageDirectory.resolve(cdcDirectory).getParent();
+        if (parent == null)
+            return List.of(constant);
+        if (cdcDirectory.isAbsolute())
+            return List.of(parent.resolve("advrep"));
+        return parent.resolve("advrep").equals(constant) ? List.of(constant)
+                                                         : List.of(parent.resolve("advrep"), constant);
+    }
+
+    /**
+     * The {@code cdc_raw_directory} {@link #defaultAdvancedReplicationDirectories} derives from when it is relative, as
+     * DSE resolves it against its working directory; null otherwise
+     */
+    @Nullable
+    String relativeCdcDirectoryOfAdvancedReplication(boolean dse51)
+    {
+        if (defaultAdvancedReplicationDirectories(dse51).isEmpty() || !dse51 && !isTrue(cassandraConf.get("cdc_enabled")))
+            return null;
+        Object cdc = cassandraConf.get("cdc_raw_directory");
+        return cdc == null || cdc.toString().isEmpty() || Path.of(cdc.toString()).isAbsolute() ? null : cdc.toString();
     }
 
     private Map<String, Object> readYaml(String what, Path path)
