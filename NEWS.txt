@@ -242,6 +242,8 @@ Upgrading
       column in their primary key, views whose schema DSE left inconsistent, and views a node has not finished
       building refuse the start of a node in DSE_6_8, DSE_6_9 or DSE_5_1. docs/dse-to-cc5/RUNBOOK-DSE6.md section 0
       lists what differs from DSE.
+    - dsepreflight blocks only on the materialized views an upgraded node refuses to start with (MATERIALIZED_VIEW) and
+      on views this node has not finished building (VIEW_BUILD).
     - The offline tools that write sstables (sstableupgrade, sstablescrub, sstablesplit) and clients such as
       CQLSSTableWriter write what a node in their configured storage compatibility mode writes: the
       storage_compatibility_mode of the cassandra.yaml they read or, for a client, the system property

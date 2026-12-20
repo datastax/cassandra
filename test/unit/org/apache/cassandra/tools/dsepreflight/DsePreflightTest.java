@@ -833,51 +833,136 @@ public class DsePreflightTest
         assertThat(run.messages("JAVASCRIPT_UDF")).contains("lab.plus_one(int)").contains("lab.minus_one(int)").doesNotContain("java_ok");
     }
 
+    /** A view blocks until this node has its built marker in system.built_views, and then passes. */
     @Test
-    public void aMaterializedViewBlocks() throws IOException
+    public void aViewBlocksUntilBuiltOnThisNode() throws IOException
     {
         DseNodeFixture node = DseNodeFixture.create(temporaryFolder.newFolder().toPath(), true);
-        Run run = assertBlocked(run(node), SchemaInspector.MATERIALIZED_VIEW);
-        assertThat(run.codes(Finding.Severity.BLOCKING)).containsExactly(SchemaInspector.MATERIALIZED_VIEW);
+        Run run = assertBlocked(run(node), SchemaInspector.VIEW_BUILD);
+        assertThat(run.codes(Finding.Severity.BLOCKING)).containsExactly(SchemaInspector.VIEW_BUILD);
+        assertThat(run.messages(SchemaInspector.VIEW_BUILD))
+            .isEqualTo("materialized views not built on this node: lab.wide_by_v (base table lab.wide)");
         @SuppressWarnings("unchecked")
         Map<String, Object> schema = (Map<String, Object>) run.report.inputs.get("schema");
         assertThat(schema).containsEntry("views", 1);
+
+        node.writeBuiltViews("lab", "wide_by_v");
+        assertReady(run(node));
     }
 
+    /** A node without views passes, whatever its system.built_views holds. */
     @Test
-    public void everyMaterializedViewIsListedOnceWhateverItsOptionsOrColumns() throws IOException
+    public void builtViewsAreNotReadWithoutViews() throws IOException
+    {
+        DseNodeFixture node = node();
+        node.writeBuiltViews("lab", "gone_view");
+        try (Stream<Path> files = Files.walk(node.data.resolve("system")))
+        {
+            for (Path file : (Iterable<Path>) files.filter(f -> f.toString().contains("built_views") && (f.toString().endsWith("-Data.db") || f.toString().endsWith("-Statistics.db")))::iterator)
+                Files.write(file, new byte[]{ 1, 2, 3 });
+        }
+        assertThat(run(node).codes(Finding.Severity.BLOCKING)).doesNotContain(SchemaInspector.VIEW_BUILD);
+    }
+
+    /**
+     * The views an upgraded node refuses to start with block under MATERIALIZED_VIEW, those it cannot load under the
+     * findings of the tables; the views of the system keyspaces are no traces.
+     */
+    @Test
+    public void viewsAnUpgradedNodeRefusesBlock() throws IOException
     {
         DseNodeFixture node = DseNodeFixture.create(temporaryFolder.newFolder().toPath(), true);
-        // views HCD 2.0 could not load, on tiered storage, encrypted: listed under MATERIALIZED_VIEW only
+        node.writeBuiltViews("lab", "wide_by_v", "no_columns", "orphan", "tiered", "secret", "liked", "ored", "future", "dropped");
+        UUID wide = tableId(node, "lab", "wide");
         Map<String, String> tiered = Map.of("class", SchemaInspector.TIERED_COMPACTION_STRATEGY);
         Map<String, String> encrypted = Map.of("class", "org.apache.cassandra.io.compress.Encryptor",
                                                "cipher_algorithm", "AES/ECB/PKCS5Padding");
         node.writeRows("system_schema", "views", KEYSPACES_KEY, List.of("view_name"),
-                       view("lab", "no_columns", "wide"), view("lab", "orphan", "gone"),
-                       view("lab", "tiered", "wide").with("compaction", tiered),
-                       view("lab", "secret", "wide").with("compression", encrypted),
+                       view("lab", "no_columns", "wide").with("base_table_id", wide),
+                       view("lab", "orphan", "gone"),
+                       view("lab", "tiered", "wide").with("base_table_id", wide).with("compaction", tiered),
+                       view("lab", "secret", "wide").with("base_table_id", wide).with("compression", encrypted),
+                       view("lab", "liked", "wide").with("base_table_id", wide).with("where_clause", "pk IS NOT NULL AND v LIKE 'a%'"),
+                       view("lab", "ored", "wide").with("base_table_id", wide).with("where_clause", "pk IS NOT NULL AND (v = 'a' OR v = 'b')"),
+                       view("lab", "future", "wide").with("base_table_id", wide).with("version", 2),
+                       view("lab", "dropped", "wide").with("base_table_id", wide).with("where_clause", "pk IS NOT NULL AND v IS NOT NULL AND gone IS NOT NULL"),
                        view("system_distributed", "not_a_trace", "view_build_status"));
-        node.writeRows("system_schema", "columns", KEYSPACES_KEY, COLUMNS_KEY,
-                       column("lab", "orphan", "pk", "partition_key", 0, "int"),
-                       column("lab", "orphan", "v", "clustering", 0, "text"));
+        List<DseNodeFixture.SchemaRow> columns = new ArrayList<>();
+        for (String view : new String[]{ "orphan", "tiered", "secret", "liked", "ored", "future", "dropped" })
+        {
+            columns.add(column("lab", view, "pk", "partition_key", 0, "int"));
+            columns.add(column("lab", view, "v", "clustering", 0, "text"));
+        }
+        node.writeRows("system_schema", "columns", KEYSPACES_KEY, COLUMNS_KEY, columns.toArray(new DseNodeFixture.SchemaRow[0]));
+        Run run = assertBlocked(run(node), SchemaInspector.MATERIALIZED_VIEW);
+        assertThat(run.codes(Finding.Severity.BLOCKING)).containsExactlyInAnyOrder(SchemaInspector.MATERIALIZED_VIEW, "TIERED_STORAGE", "TDE_TABLE");
+        assertThat(run.messages(SchemaInspector.MATERIALIZED_VIEW))
+            .startsWith("materialized views HCD 2.0 does not maintain: ")
+            .contains("lab.future (base table lab.wide) has the format version 2, which HCD 2.0 does not know",
+                      "lab.liked (base table lab.wide) filters with LIKE",
+                      "lab.no_columns (base table lab.wide) has no column in system_schema.columns",
+                      "lab.orphan (base table lab.gone) has no base table of id ",
+                      "lab.ored (base table lab.wide) filters with OR",
+                      "lab.dropped (base table lab.wide) filters on column gone, which its base table doesn't have")
+            .doesNotContain("wide_by_v", "tiered", "secret", "not_a_trace");
+        assertThat(run.messages("TIERED_STORAGE")).contains("lab.tiered");
+        assertThat(run.messages("TDE_TABLE")).contains("lab.secret");
+    }
+
+    /**
+     * A legacy view with more than one regular base column in its primary key blocks, which DSE 6.8 and 6.9 can't
+     * maintain either; a view of DSE's 6.7 format with them doesn't.
+     */
+    @Test
+    public void aLegacyViewWithTwoRegularKeyColumnsBlocks() throws IOException
+    {
+        DseNodeFixture node = DseNodeFixture.create(temporaryFolder.newFolder().toPath(), true);
+        node.writeBuiltViews("lab", "wide_by_v", "legacy_vw", "dse_vw");
+        UUID two = UUID.randomUUID();
+        node.writeRows("system_schema", "tables", KEYSPACES_KEY, TABLES_KEY,
+                       withTableOptions(row("lab", "two"), stcs(), lz4()).with("flags", Set.of("compound")).with("id", two));
+        List<DseNodeFixture.SchemaRow> columns = new ArrayList<>(List.of(column("lab", "two", "pk", "partition_key", 0, "int"),
+                                                                         column("lab", "two", "v", "regular", -1, "int"),
+                                                                         column("lab", "two", "w", "regular", -1, "int")));
+        for (String view : new String[]{ "legacy_vw", "dse_vw" })
+        {
+            columns.add(column("lab", view, "v", "partition_key", 0, "int"));
+            columns.add(column("lab", view, "w", "clustering", 0, "int"));
+            columns.add(column("lab", view, "pk", "clustering", 1, "int"));
+        }
+        node.writeRows("system_schema", "columns", KEYSPACES_KEY, COLUMNS_KEY, columns.toArray(new DseNodeFixture.SchemaRow[0]));
+        String where = "v IS NOT NULL AND w IS NOT NULL AND pk IS NOT NULL";
+        node.writeRows("system_schema", "views", KEYSPACES_KEY, List.of("view_name"),
+                       view("lab", "legacy_vw", "two").with("base_table_id", two).with("where_clause", where),
+                       view("lab", "dse_vw", "two").with("base_table_id", two).with("where_clause", where).with("version", 1));
         Run run = assertBlocked(run(node), SchemaInspector.MATERIALIZED_VIEW);
         assertThat(run.codes(Finding.Severity.BLOCKING)).containsExactly(SchemaInspector.MATERIALIZED_VIEW);
         assertThat(run.messages(SchemaInspector.MATERIALIZED_VIEW))
-            .isEqualTo("materialized views: lab.no_columns (base table lab.wide), lab.orphan (base table lab.gone), " +
-                       "lab.secret (base table lab.wide), lab.tiered (base table lab.wide), " +
-                       "lab.wide_by_v (base table lab.wide)");
+            .isEqualTo("materialized views HCD 2.0 does not maintain: lab.legacy_vw (base table lab.two) has more than one " +
+                       "regular base column in its primary key");
     }
 
     @Test
     public void aViewRowWithoutItsBaseTableIsListedWithAQuestionMark() throws IOException
     {
         DseNodeFixture node = DseNodeFixture.create(temporaryFolder.newFolder().toPath(), true);
+        node.writeBuiltViews("lab", "wide_by_v", "partial");
         node.writeRows("system_schema", "views", KEYSPACES_KEY, List.of("view_name"),
                        withTableOptions(row("lab", "partial"), stcs(), lz4()));
         Run run = assertBlocked(run(node), SchemaInspector.MATERIALIZED_VIEW);
         assertThat(run.codes(Finding.Severity.BLOCKING)).containsExactly(SchemaInspector.MATERIALIZED_VIEW);
         assertThat(run.messages(SchemaInspector.MATERIALIZED_VIEW))
-            .isEqualTo("materialized views: lab.partial (base table lab.?), lab.wide_by_v (base table lab.wide)");
+            .isEqualTo("materialized views HCD 2.0 does not maintain: lab.partial (base table lab.?) has no base table of id null");
+    }
+
+    private static UUID tableId(DseNodeFixture node, String keyspace, String table) throws IOException
+    {
+        DseTableReader.TableRows rows = DseTableReader.read(List.of(new File(node.data)), "system_schema", "tables",
+                                                            KEYSPACES_KEY, List.of("table_name"));
+        for (UntypedResultSet.Row row : rows.rows)
+            if (row.getString("keyspace_name").equals(keyspace) && row.getString("table_name").equals(table))
+                return row.getUUID("id");
+        throw new AssertionError("no table " + keyspace + '.' + table + " in the fixture");
     }
 
     /**

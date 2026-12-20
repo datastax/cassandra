@@ -51,7 +51,7 @@ public class Dse51TransactionLogsPreflightTest
 {
     /** The blocking findings of the schema as captured, which the operator clears on DSE 5.1 before the upgrade. */
     private static final Set<String> CAPTURED_SCHEMA_CODES =
-        Set.of("VIEW_TABLE_ROW", "MATERIALIZED_VIEW", "ROW_LEVEL_ACCESS", "COMPACT_STORAGE", "UNLOADABLE_CLASS");
+        Set.of("VIEW_TABLE_ROW", "VIEW_BUILD", "ROW_LEVEL_ACCESS", "COMPACT_STORAGE", "UNLOADABLE_CLASS");
 
     @Rule
     public TemporaryFolder temporaryFolder = new TemporaryFolder();

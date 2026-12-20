@@ -191,8 +191,8 @@ run on the same node while the whole cluster ran DSE 6.8.65: 5000 rows, in the o
 
 Every row of this view sstable was written by an `INSERT`, so its hidden cell has the timestamp of its
 primary key liveness; rows whose hidden cell differs (base rows written by `UPDATE`, a changed, deleted
-or expiring `v`) are not in it. The upgrade from DSE does not support materialized views (they are
-dropped on DSE before it): these files record what DSE writes for one.
+or expiring `v`) are not in it. These files record what DSE writes for one view of its 6.7 format; `views/` holds
+nodes with views of every kind.
 
 ## `system/dse-6.9.26/local-7ad54392bcdd35a684174e047860b377/`
 

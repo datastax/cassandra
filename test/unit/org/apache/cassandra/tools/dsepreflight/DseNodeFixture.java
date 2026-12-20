@@ -49,6 +49,7 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
 
 import org.apache.cassandra.db.SerializationHeader;
 import org.apache.cassandra.dht.Murmur3Partitioner;
+import org.apache.cassandra.db.marshal.BooleanType;
 import org.apache.cassandra.db.marshal.BytesType;
 import org.apache.cassandra.db.marshal.MapType;
 import org.apache.cassandra.db.marshal.UTF8Type;
@@ -334,6 +335,23 @@ final class DseNodeFixture
         List<PartitionUpdate> updates = new ArrayList<>();
         partitions.values().forEach(p -> updates.add(p.build()));
         write(format, keyspace, table, metadata, updates);
+    }
+
+    /** Writes the built markers of {@code views} of {@code keyspace} in {@code system.built_views}, as DSE writes them. */
+    void writeBuiltViews(String keyspace, String... views) throws IOException
+    {
+        Files.createDirectories(data.resolve("system").resolve("built_views-4b3c50a9ea873d7691016dbc9c38494a"));
+        TableMetadata metadata = TableMetadata.builder("system", "built_views")
+                                              .partitioner(Murmur3Partitioner.instance)
+                                              .addPartitionKeyColumn("keyspace_name", UTF8Type.instance)
+                                              .addClusteringColumn("view_name", UTF8Type.instance)
+                                              .addRegularColumn("status_replicated", BooleanType.instance)
+                                              .build();
+        PartitionUpdate.SimpleBuilder partition = PartitionUpdate.simpleBuilder(metadata, keyspace)
+                                                                 .timestamp(FBUtilities.timestampMicros());
+        for (String view : views)
+            partition.row(view).add("status_replicated", true);
+        write(BtiFormat.getInstance(), "system", "built_views", metadata, new ArrayList<>(List.of(partition.build())));
     }
 
     /**
