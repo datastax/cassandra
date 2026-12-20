@@ -15,6 +15,9 @@
  */
 package org.apache.cassandra.index.sai.cql;
 
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+
 import org.junit.Assume;
 import org.junit.Test;
 
@@ -23,14 +26,23 @@ import org.apache.cassandra.cql3.statements.SelectOptions;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.filter.OptimizerOptions;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.gms.FakePeer;
 import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.plan.QueryController;
 import org.apache.cassandra.index.sai.plan.StorageAttachedIndexQueryPlan;
 import org.apache.cassandra.index.sai.plan.StorageAttachedIndexSearcher;
 import org.apache.cassandra.inject.Injections;
+import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.locator.TokenMetadata;
+import org.apache.cassandra.net.Message;
+import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.net.NoPayload;
+import org.apache.cassandra.net.Verb;
+import org.apache.cassandra.service.StorageService;
 
 import static org.apache.cassandra.inject.InvokePointBuilder.newInvokePoint;
+import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -100,6 +112,75 @@ public class OptimizerOptionsTest extends SAITester
 
         ReadCommand command = parseReadCommand(formatQuery("SELECT * FROM %s WHERE v = 1"));
         assertThat(command.rowFilter().optimizerOptions).isSameAs(OptimizerOptions.NONE);
+    }
+
+    /**
+     * A peer that announced DS 12, with a connection pool that isn't connected (nothing listens at its address, port 1),
+     * refuses the options until it announces DS 20, as after a restart on a newer release, while the connections of
+     * the pool stay disconnected.
+     */
+    @Test
+    public void testAcceptedOncePeerWithIdleConnectionsAnnouncesNewerVersion() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
+        execute("INSERT INTO %s (k, v) VALUES (0, 1)");
+        String select = "SELECT k FROM %s WHERE v = 1 WITH optimizer_options = {'intersection_clause_limit': '3'}";
+
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.79:1");
+        MessagingService messaging = MessagingService.instance();
+        TokenMetadata ring = StorageService.instance.getTokenMetadata();
+        int minClusterVersionBefore = messaging.versions.minClusterVersion;
+        try
+        {
+            messaging.versions.set(peer, MessagingService.VERSION_DS_12);
+            ring.updateHostId(UUID.randomUUID(), peer); // a ring member that owns no token
+            // an ECHO opens the pool; it expires soon, so that the pool can close
+            messaging.send(Message.out(Verb.ECHO_REQ, NoPayload.noPayload, approxTime.now() + TimeUnit.SECONDS.toNanos(1)), peer);
+            assertThat(messaging.channelManagers.get(peer).small.isConnected()).isFalse();
+            assertInvalidThrowMessage("SAI optimizer options are not supported in clusters below DS 20.",
+                                      InvalidRequestException.class,
+                                      select);
+
+            messaging.versions.set(peer, MessagingService.VERSION_DS_20);
+            assertRows(execute(select), row(0));
+        }
+        finally
+        {
+            messaging.closeOutboundNow(peer);
+            messaging.versions.reset(peer);
+            messaging.versions.minClusterVersion = minClusterVersionBefore;
+            ring.removeEndpoint(peer);
+        }
+    }
+
+    /**
+     * Without a connection to it, a peer counts by the version it announced, and one of unknown version while it's
+     * alive.
+     */
+    @Test
+    public void testPeerWithoutConnections() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
+        execute("INSERT INTO %s (k, v) VALUES (0, 1)");
+        String select = "SELECT k FROM %s WHERE v = 1 WITH optimizer_options = {'intersection_clause_limit': '3'}";
+        String refusal = "SAI optimizer options are not supported in clusters below DS 20.";
+
+        try (FakePeer peer = new FakePeer("127.0.0.81"))
+        {
+            assertRows(execute(select), row(0));
+            peer.alive(true);
+            assertInvalidThrowMessage(refusal, InvalidRequestException.class, select);
+
+            peer.messagingVersion(MessagingService.VERSION_DS_12);
+            assertInvalidThrowMessage(refusal, InvalidRequestException.class, select);
+            // a local table is only read on this node
+            assertRows(execute("SELECT key FROM system.local WHERE key = 'local' WITH optimizer_options = {'intersection_clause_limit': '3'}"),
+                       row("local"));
+            peer.messagingVersion(MessagingService.VERSION_DS_20);
+            assertRows(execute(select), row(0));
+        }
     }
 
     @Test

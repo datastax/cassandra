@@ -29,6 +29,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.IntPredicate;
 import java.util.stream.Collectors;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -811,37 +812,34 @@ public class MessagingService extends MessagingServiceMBeanImpl implements Messa
     }
 
     /**
-     * Returns the endpoints for the given keyspace that are known to be alive and have a connection whose
-     * messaging version is older than the given version. To be used for example when we want to be sure a message
-     * can be serialized to all endpoints, according to their negotiated version at connection time.
+     * Whether any of our messaging connections to the given node uses a version the given predicate doesn't accept.
+     * A connection that isn't connected counts with the version we know the node announced, if we know it, capped to
+     * ours, because it negotiates its version again when it connects, and until then keeps the one of its last
+     * connection, or the one known when it was created. A connection that is closed doesn't count.
      *
-     * @param keyspace a keyspace
-     * @param version a messaging version
-     * @return a set of alive endpoints in the given keyspace with messaging version below the given version
+     * @param node a node
+     * @param accepted the accepted messaging versions
+     * @return {@code true} if a connection to {@code node} uses a version that isn't accepted
      */
-    public Set<InetAddressAndPort> endpointsWithConnectionsOnVersionBelow(String keyspace, int version)
-    {
-        Set<InetAddressAndPort> nodes = new HashSet<>();
-        for (InetAddressAndPort node : StorageService.instance.getTokenMetadataForKeyspace(keyspace).getAllEndpoints())
-        {
-            if (hasConnectionWithVersionBelow(node, version))
-                nodes.add(node);
-        }
-        return nodes;
-    }
-
-    private boolean hasConnectionWithVersionBelow(InetAddressAndPort node, int version)
+    public boolean hasConnectionWithVersionNotMatching(InetAddressAndPort node, IntPredicate accepted)
     {
         OutboundConnections connections = getOutbound(node, false);
 
         if (connections == null)
             return false;
 
+        Integer announced = versions.getRawIfKnown(node);
         for (ConnectionType type : ConnectionType.MESSAGING_TYPES)
         {
             OutboundConnection connection = connections.connectionFor(type);
-            if (connection != null && connection.messagingVersion() < version)
-                return true;
+            if (connection != null && !connection.isClosed())
+            {
+                int version = connection.isConnected() || announced == null
+                              ? connection.messagingVersion()
+                              : Math.min(announced, current_version);
+                if (!accepted.test(version))
+                    return true;
+            }
         }
 
         return false;

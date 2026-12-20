@@ -473,7 +473,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         {
             // getQuery(...) validates the query it builds before returning it; do the same for the supplied one.
             query = externalQuery;
-            query.validateSelectOptions(selectOptions, state.getClientState());
+            query.validateSelectOptions(selectOptions, state.getClientState(), options.getConsistency());
             query.maybeValidateIndexes();
         }
 
@@ -527,7 +527,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
      * this runs the very same code as {@link #execute(QueryState, QueryOptions, Dispatcher.RequestTime)} — both
      * delegate to {@link #execute(QueryState, QueryOptions, ReadQuery, Dispatcher.RequestTime)}: consistency
      * validation, guardrails ({@link #validateQueryOptions}, {@code pageSize.guard}), the per-query validation
-     * {@code getQuery} applies to the query it builds ({@link ReadQuery#validateSelectOptions(SelectOptions, ClientState)},
+     * {@code getQuery} applies to the query it builds ({@link ReadQuery#validateSelectOptions(SelectOptions, ClientState, ConsistencyLevel)},
      * {@link ReadQuery#maybeValidateIndexes()}), read-threshold tracking
      * ({@link ReadQuery#trackWarnings()}), selection/projection, user {@code LIMIT}/{@code OFFSET}, aggregation,
      * dynamic-data masking, the single-shot fast path when paging can be skipped, read metrics/sensors, and page
@@ -637,7 +637,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         else
             query = getSliceCommands(options, state, columnFilter, rowFilter, dataLimits, nowInSec);
 
-        query.validateSelectOptions(selectOptions, state);
+        query.validateSelectOptions(selectOptions, state, options.getConsistency());
 
         // If there's a secondary index that the command can use, have it validate the request parameters.
         query.maybeValidateIndexes();

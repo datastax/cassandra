@@ -96,12 +96,10 @@ public class Dse6DialectSmokeTest extends DseDialectTestBase
     /**
      * A read with SAI optimizer options (CNDB-19234) coordinated by the upgraded node, in a cluster with an HCD 1.2
      * peer at version 11. The in-JVM cluster delivers messages without opening connections, so the upgraded node has
-     * no outbound connection pool, as with a DSE 6 peer it has never opened a connection to: the options' own check
-     * ({@code OptimizerOptions.validate}, which looks at the connection pools) lets the read through, and the
-     * DSE 6 read guard refuses it with its own message and counts it. With a pool at version 11, as in a real
-     * cluster once the peers talk, that check refuses the read first, in generic words and uncounted, as the unit test
-     * {@code Dse6ReadGuardTest} shows. The clause on a read without a filtering restriction is dropped with its empty
-     * row filter, so that read is served.
+     * no outbound connection pool, as with a DSE 6 peer it has never opened a connection to. The options' own check
+     * ({@code OptimizerOptions.validate}) leaves the read to the DSE 6 read guard, which refuses it with its own
+     * message and counts it. The clause on a read without a filtering restriction is dropped with its empty row
+     * filter, so that read is served.
      */
     @Test
     public void optimizerOptionsAreRefusedWithoutAConnectionPool() throws Throwable
@@ -115,9 +113,6 @@ public class Dse6DialectSmokeTest extends DseDialectTestBase
             assertThat(peersAtDialect(cluster, node)).isEqualTo(1);
             IInvokableInstance upgraded = (IInvokableInstance) cluster.get(node);
             assertThat(upgraded.callOnInstance(() -> MessagingService.instance().channelManagers.isEmpty())).isTrue();
-            int ds20 = MessagingService.VERSION_DS_20;
-            assertThat(upgraded.callOnInstance(() ->
-                MessagingService.instance().endpointsWithConnectionsOnVersionBelow(KEYSPACE, ds20).isEmpty())).isTrue();
 
             String filtered = "SELECT k FROM " + KEYSPACE + ".t WHERE v = 'one' ALLOW FILTERING";
             String options = " WITH optimizer_options = {'query_optimization_level': '0'}";
