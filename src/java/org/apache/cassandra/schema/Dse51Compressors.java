@@ -79,7 +79,7 @@ public final class Dse51Compressors
     }
 
     /**
-     * Every table of {@code keyspaces} DSE 5.1 could not read, as {@code keyspace.table (class)}, sorted;
+     * Every table or view of {@code keyspaces} DSE 5.1 could not read, as {@code keyspace.table (class)}, sorted;
      * a compressor of another package than DSE 5.1's is named in full.
      */
     @VisibleForTesting
@@ -88,7 +88,7 @@ public final class Dse51Compressors
         List<String> tables = new ArrayList<>();
         for (KeyspaceMetadata keyspace : keyspaces)
         {
-            for (TableMetadata table : keyspace.tables)
+            for (TableMetadata table : keyspace.tablesAndViews())
             {
                 CompressionParams compression = table.params.compression;
                 if (!compression.isEnabled())

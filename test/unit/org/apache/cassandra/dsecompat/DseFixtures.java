@@ -1177,12 +1177,16 @@ public final class DseFixtures
     /**
      * Single DSE nodes with materialized views in keyspace {@code v}, of cluster {@code dse_fixture}, DC {@code dc1},
      * rack {@code rack1} and one token, whose files {@link #viewsNodeDirectory} holds: those of {@code views}, with
-     * views of both formats.
+     * views of both formats, and those of {@code views-filtered}, with legacy views that filter on columns outside their
+     * primary key.
      */
     public enum DseViewsNode
     {
         DSE_6_8_66("views", "dse-6.8.66", "1340326297122284446"),
-        DSE_6_9_26("views", "dse-6.9.26", "1054942250772450058");
+        DSE_6_9_26("views", "dse-6.9.26", "1054942250772450058"),
+        FILTERED_DSE_6_8_66("views-filtered", "dse-6.8.66", "1198511599491486965"),
+        FILTERED_DSE_6_9_26("views-filtered", "dse-6.9.26", "1521647563984483274"),
+        FILTERED_DSE_5_1_51("views-filtered", "dse-5.1.51", "-9000000000000000000");
 
         public final String fixture;
         public final String dir;
@@ -1198,12 +1202,43 @@ public final class DseFixtures
 
     /**
      * What a single DSE node with views left after a drain: the data directories of its {@code system_schema} and of
-     * keyspace {@code v}, those of {@code system.built_views} and {@code system.view_builds_in_progress}, and
-     * {@code nodes/local} of its metadata directory.
+     * keyspace {@code v}, those of {@code system.built_views} and of the table of view builds in progress, and its node
+     * metadata ({@code nodes/local}, or {@code system.local} on DSE 5.1).
      */
     public static Path viewsNodeDirectory(DseViewsNode node)
     {
         return existing(ROOT.resolve(node.fixture).resolve(node.dir));
+    }
+
+    /**
+     * The writes of {@code views/writes.cql} on {@code v.t1}, made on {@code v.<table>}, with its {@code -- flush} and
+     * {@code -- sleep <seconds>} lines.
+     */
+    public static List<String> viewsWrites(String table) throws IOException
+    {
+        return writes(ROOT.resolve("views").resolve("writes.cql"), "v.t1 ", table);
+    }
+
+    /**
+     * The writes of {@code views-filtered/writes.cql} on {@code v.f}, made on {@code v.<table>}, as
+     * {@link #viewsWrites} gives them.
+     */
+    public static List<String> filteredViewsWrites(String table) throws IOException
+    {
+        return writes(ROOT.resolve("views-filtered").resolve("writes.cql"), "v.f ", table);
+    }
+
+    private static List<String> writes(Path file, String base, String table) throws IOException
+    {
+        List<String> lines = new ArrayList<>();
+        for (String line : Files.readAllLines(existing(file)))
+        {
+            if (line.equals("-- flush") || line.startsWith("-- sleep "))
+                lines.add(line);
+            else if (!line.isEmpty() && !line.startsWith("--"))
+                lines.add(line.replace(base, "v." + table + ' '));
+        }
+        return lines;
     }
 
     static Path existing(Path path)

@@ -1,0 +1,191 @@
+> SELECT * FROM v.t1_v
+ v | k  | c | a    | b
+---+----+---+------+------
+ 5 | 14 | 1 | null |    6
+ 1 |  1 | 1 |    1 |    2
+ 1 |  6 | 1 | null |    3
+ 1 |  7 | 1 |    1 |    1
+ 1 |  8 | 1 | null | null
+ 1 | 10 | 1 | null | null
+ 1 | 12 | 1 | null |    2
+ 1 | 16 | 1 |    1 |    1
+ 2 |  7 | 2 | null | null
+ 2 | 11 | 1 | null | null
+ 2 | 17 | 2 |    1 | null
+ 6 | 15 | 1 | null | null
+(12 rows)
+> SELECT * FROM v.t1_keyonly
+ c | k
+---+----
+ 1 |  1
+ 1 |  2
+ 1 |  3
+ 1 |  6
+ 1 |  7
+ 1 |  8
+ 1 | 10
+ 1 | 11
+ 1 | 12
+ 1 | 13
+ 1 | 14
+ 1 | 15
+ 1 | 16
+ 1 | 18
+ 2 |  4
+ 2 |  7
+ 2 | 17
+(17 rows)
+> SELECT * FROM v.t1_sub
+ k  | c | a
+----+---+------
+ 10 | 1 | null
+ 16 | 1 |    1
+ 13 | 1 | null
+ 11 | 1 | null
+  1 | 1 |    1
+  8 | 1 | null
+  2 | 1 |    1
+  4 | 2 |    6
+ 18 | 1 | null
+ 15 | 1 | null
+  7 | 1 |    1
+  7 | 2 | null
+  6 | 1 | null
+ 14 | 1 | null
+ 17 | 2 |    1
+ 12 | 1 | null
+  3 | 1 | null
+(17 rows)
+> SELECT * FROM v.t1_filt
+ k  | c | v
+----+---+------
+ 16 | 1 |    1
+  1 | 1 |    1
+  2 | 1 | null
+  7 | 1 |    1
+ 17 | 2 |    2
+(5 rows)
+> SELECT * FROM v.t1_filt_sel
+ c | k  | a | b
+---+----+---+------
+ 1 |  1 | 1 |    2
+ 1 |  2 | 1 | null
+ 1 |  7 | 1 |    1
+ 1 | 16 | 1 |    1
+ 2 | 17 | 1 | null
+(5 rows)
+> SELECT * FROM v.t1_two
+ k  | c | v | a
+----+---+---+---
+ 16 | 1 | 1 | 1
+  1 | 1 | 1 | 1
+  7 | 1 | 1 | 1
+ 17 | 2 | 2 | 1
+(4 rows)
+> SELECT * FROM v.t1_vf
+ v | k  | c | b
+---+----+---+------
+ 1 |  1 | 1 |    2
+ 1 |  7 | 1 |    1
+ 1 | 16 | 1 |    1
+ 2 | 17 | 2 | null
+(4 rows)
+> SELECT * FROM v.lt_v
+ v | k  | c | a    | b
+---+----+---+------+------
+ 5 | 14 | 1 | null | null
+ 1 |  1 | 1 |    1 |    2
+ 1 |  6 | 1 | null | null
+ 1 |  7 | 1 |    1 |    1
+ 1 |  8 | 1 | null | null
+ 1 | 12 | 1 | null |    2
+ 1 | 16 | 1 |    1 |    1
+ 2 |  7 | 2 | null | null
+ 2 | 10 | 1 | null | null
+ 2 | 11 | 1 | null | null
+ 2 | 17 | 2 |    1 | null
+ 6 | 15 | 1 | null | null
+(12 rows)
+> SELECT * FROM v.lt_sub
+ c | k  | a
+---+----+------
+ 1 |  1 |    1
+ 1 |  2 |    1
+ 1 |  3 | null
+ 1 |  6 | null
+ 1 |  7 |    1
+ 1 |  8 | null
+ 1 | 10 | null
+ 1 | 11 | null
+ 1 | 12 | null
+ 1 | 13 | null
+ 1 | 14 | null
+ 1 | 15 | null
+ 1 | 16 |    1
+ 1 | 18 | null
+ 2 |  4 |    6
+ 2 |  7 | null
+ 2 | 17 |    1
+(17 rows)
+> SELECT * FROM v.lt_keyonly
+ c | k
+---+----
+ 1 |  1
+ 1 |  6
+ 1 |  7
+ 1 |  8
+ 1 | 10
+ 1 | 11
+ 1 | 12
+ 1 | 13
+ 1 | 14
+ 1 | 15
+ 1 | 16
+ 1 | 18
+ 2 |  7
+ 2 | 17
+(14 rows)
+> SELECT * FROM v.t2_keyonly
+ c | k
+---+---
+ 1 | 1
+ 1 | 2
+(2 rows)
+> SELECT * FROM v.t2_ti
+ ti | k | c | l    | u
+----+---+---+------+----------------------------------
+  2 | 2 | 1 | null |       {street: 'd', since: null}
+  1 | 1 | 1 |  [2] | {street: 'a', since: 2020-01-03}
+(2 rows)
+> SELECT * FROM v.tg_sub
+ c | k | a
+---+---+---
+ 1 | 1 | 1
+ 1 | 2 | 2
+(2 rows)
+> SELECT * FROM v.tg_sel
+ c | k | a
+---+---+---
+ 1 | 1 | 1
+ 1 | 2 | 2
+(2 rows)
+> SELECT * FROM v.tadd_all
+ c | k | a    | n
+---+---+------+------
+ 1 | 1 |    1 | null
+ 1 | 2 |    2 | null
+ 1 | 3 | null |    3
+(3 rows)
+> SELECT * FROM v.tadd_sub
+ c | k
+---+---
+ 1 | 1
+ 1 | 2
+ 1 | 3
+(3 rows)
+> SELECT * FROM v.tadd_a
+ a | k | c
+---+---+---
+ 1 | 1 | 1
+ 2 | 2 | 1
+(2 rows)

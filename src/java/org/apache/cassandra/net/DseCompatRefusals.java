@@ -45,6 +45,7 @@ public final class DseCompatRefusals
         ROLLBACK_UNREADABLE("DSE could not read what it writes after a rollback"),
         NOT_ENFORCED("this software does not enforce them"),
         NOT_SUPPORTED("this software does not support them; remove them on DSE as the preflight report says"),
+        NOT_BUILT("this node has not finished building them; let their builds finish on DSE as the preflight report says"),
         THRIFT("this software does not serve Thrift clients; set start_rpc: false on the DSE 5.1 nodes");
 
         public final String text;

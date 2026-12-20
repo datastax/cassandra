@@ -44,14 +44,14 @@ later rolling restart sets `NONE`.
 
 1. **Prepare the cluster, on DSE** (section 1, "Security first", appendices B and C): DSE 6.8 (from 6.8.63) on every
    node, or DSE 6.9 (from 6.9.19) on every node; remove what HCD 2.0 does not support (DSE features outside DSE core,
-   `RESTRICT`, row-level access control, scheme permissions, materialized views, the
-   `VECTOR` columns of DSE 6.9; a second native port removed in a client cutover agreed with the application teams
-   (section 1, "One native port")); pin the drivers, and every `cqlsh` that runs `COPY`, to native protocol V4; turn off
-   the NodeSync flag of every replicated table; note the storage mode of the DSE release (section 2); restart every DSE
-   node once if these changes touched `dse.yaml` or `cassandra.yaml` (step 2 of the order of work), with DSE's legacy
-   TLS port turned on if internode TLS runs on DSE 6.9; `system_auth` with replicas in every data center (three, or as
-   many as the nodes, recommended), with several data centers on `NetworkTopologyStrategy` with the other replicated
-   system keyspaces too, and repaired once changed (item 7).
+   `RESTRICT`, row-level access control, scheme permissions, the few materialized views HCD 2.0 does not maintain (the
+   others are kept), the `VECTOR` columns of DSE 6.9; a second native port removed in a client cutover agreed with the
+   application teams (section 1, "One native port")); pin the drivers, and every `cqlsh` that runs `COPY`, to native
+   protocol V4; turn off the NodeSync flag of every replicated table and view; note the storage mode of the DSE release
+   (section 2); restart every DSE node once if these changes touched `dse.yaml` or `cassandra.yaml` (step 2 of the order
+   of work), with DSE's legacy TLS port turned on if internode TLS runs on DSE 6.9; `system_auth` with replicas in every
+   data center (three, or as many as the nodes, recommended), with several data centers on `NetworkTopologyStrategy`
+   with the other replicated system keyspaces too, and repaired once changed (item 7).
 2. **Run the preflight on every DSE node** until every node and the aggregate are `READY`; record the schema version;
    turn the NodeSync service off; run the full repair right before the first node (section 1, items 0, 3 and 6).
 3. **Upgrade the nodes one at a time** (section 3), one data center at a time, the seeds last in each: stage HCD 2.0
@@ -133,8 +133,8 @@ fast on them:
 
 1. **Refused (remove them on DSE before the first node):**
    * `RESTRICT` entries: run `UNRESTRICT` for each.
-   * Row-level access control (tables with the `DSE_RLACA` extension, `rows/…` grants):
-     `UNRESTRICT ROWS ON <ks>.<table>` on each such table, `REVOKE` the row-level grants, then set
+   * Row-level access control (tables and views with the `DSE_RLACA` extension, `rows/…` grants):
+     `UNRESTRICT ROWS ON <ks>.<table>` on each such table or view, `REVOKE` the row-level grants, then set
      `authorization_options.allow_row_level_security: false` in `dse.yaml`.
    * `authentication_options.scheme_permissions: true` in `dse.yaml` (with authentication enabled): give the roles that
      must log in `EXECUTE` on their scheme, make the others unable to log in (`ALTER ROLE … WITH LOGIN = false`), then
@@ -198,11 +198,60 @@ timed-out request may have run, so retry it only if it is idempotent ([CLIENTS.m
   back to DSE.
 * **Only DSE core.** No DSE Search, Graph, Analytics, DSEFS/CFS or Advanced Replication: remove them on DSE (appendix
   B).
-* **No materialized views.** The in-place upgrade does not support them: drop every view on DSE (section 1 item 2); the
-  base tables keep their data. The preflight blocks on them (`MATERIALIZED_VIEW`), an upgraded node refuses to start
-  while the schema holds one, and the DSE 6 mode refuses `CREATE MATERIALIZED VIEW`. Once every node runs `UPGRADING`,
-  views can be created again as HCD 2.0 views, only with `materialized_views_enabled: true` (`false` in the shipped
-  `cassandra.yaml`, which calls them experimental and not recommended for production).
+* **Materialized views are kept.** Views of both DSE formats, those DSE 6.7 and later created
+  (`system_schema.views.version` 1, with hidden columns in `system_schema.hidden_columns`) and legacy ones (`version` 0
+  or null), keep their data through the upgrade, a rollback (section 4) and after it, with no rebuild, and the upgraded
+  nodes maintain them as DSE does. Before the upgrade, drop the few views HCD 2.0 does not maintain and let every view
+  build finish (section 1 item 2): the preflight blocks on them (`MATERIALIZED_VIEW`, `VIEW_BUILD`), and an upgraded
+  node refuses to start with them (appendix A.4). Views follow the schema freeze of every table: no change of a view, of
+  a base table, or of a keyspace or type a view uses until every node runs `UPGRADING` (also not with
+  `-Dcassandra.storage_compatibility_mode.allow_ddl=true`, which already ends the rollback in place: DSE nodes keep
+  their own schema); the DSE 6 mode refuses `CREATE MATERIALIZED VIEW` in any case. Once every node runs `UPGRADING`,
+  views take schema changes as tables do (`DROP MATERIALIZED VIEW` is a `DROP` for F4), and `CREATE MATERIALIZED VIEW`
+  makes an HCD 2.0 view, only with `materialized_views_enabled: true` (`false` in the shipped `cassandra.yaml`, which
+  calls them experimental and not recommended for production; the views kept from DSE work without it). `nodetool
+  rebuild_view <keyspace> <table> [<view> …]`, as on DSE, builds views again from the node's own base rows without
+  removing theirs (run it on every replica of the base table for a whole view; refused in the DSE 6 mode and while a
+  node knows a DSE peer). Regular repairs cover views as tables (section 5). What differs from DSE:
+  * From `UPGRADING` on, three defects of DSE in views of its 6.7 format are fixed: a compaction no longer drops a
+    fragment a view read repair wrote, once a TTL in it has passed (on DSE, and in the DSE 6 mode, a deleted value can
+    come back, or an update be lost, on that node until the view is repaired); a view row whose key column is set to an
+    empty value over its deleted or expired value gets all its cells (on DSE its other columns can read as null or as
+    older values); and a view row whose key column is set again to an equal value written differently, as a `decimal`
+    `1.0` set to `1.00`, stays if the column is a clustering column (on DSE it is gone until the base row is written
+    again) and moves to the new value's partition if it is a partition key column (on DSE it stays in the old value's
+    partition). During F2, nodes still in the DSE 6 mode and nodes in `UPGRADING` can return different rows of such
+    data, also from the same replicas, and keep different cells of such a row; a read repair (above `ONE`, between the
+    replicas it contacts) and F3 settle the cells, but cannot bring back a view row that every view replica missed, as
+    on DSE.
+  * Views of DSE's 6.7 format keep DSE's delivery: the deletions of old view entries, and the view updates of base
+    writes from read repair, hints, commit log replay, streaming and the replay of a batch on the base replica that
+    replays it, go to every replica of the view. Legacy views get paired delivery in every mode: their updates go to the
+    paired view replica, where DSE 6 also sends the deletions of their old entries to every view replica.
+  * `SELECT *`, `DESCRIBE` and the drivers' schema metadata do not show the hidden columns, and a hidden column is an
+    undefined column in a query, as on DSE. A view of DSE's 6.7 format created again from its `DESCRIBE` output is an
+    HCD 2.0 view, into which the sstables of the old view cannot be loaded; `sstableloader` does not load the sstables
+    of a view of DSE's 6.7 format. A view created again follows HCD 2.0's rules: a filter on a column outside the base
+    table's primary key needs `-Dcassandra.mv.allow_filtering_nonkey_columns_unsafe=true` on the coordinator, every
+    column of the view's primary key needs a restriction (`IS NOT NULL`), a single-column partition key too, and at
+    most one regular base column may be in its primary key.
+  * `ALTER TABLE … ADD` of a regular column adds a hidden column to a view of DSE's 6.7 format that selects its columns
+    by name and has none required for the liveness of its rows, as on DSE; a `SELECT *` view gets the column itself.
+    `ADD` and `RENAME` refuse the name of a view's hidden column. `ALTER TABLE … DROP` of a column none of the base
+    table's views needs for liveness drops it from them when they all have DSE's 6.7 format, as on DSE; otherwise the
+    drop is refused, as is the drop of a column a view names in its filter, `IS NOT NULL` included.
+  * Legacy views that filter on a column outside their primary key keep DSE's known behaviour: a row whose filtered
+    column changes can keep its view row, and one that leaves the filter and comes back can stay missing. `CONTAINS` on
+    a frozen collection of decimals in a view's filter matches an element of equal value with another scale (`1.0` and
+    `1.00`), which DSE does not.
+  * In the DSE 6 mode, an upgraded node writes the `system_distributed.view_build_status` row and `system.built_views`
+    flag of a view built on DSE that DSE had not yet replicated, as DSE does at its start.
+  * A view of DSE's 6.7 format with several regular base columns in its primary key: DSE fails a write that would
+    create or delete the view row of a base row lacking one of them, after writing it to its commit log; an upgraded
+    node applies it. Until no DSE node is left, before setting or deleting one of these columns of a base row that
+    lacks another of them, or deleting such a row, set those it lacks to `null` in a separate write at `ALL`.
+  * As on DSE, a view with a regular base column in its primary key can bring back on a node an older value of a row
+    deleted and written again, after a compaction once `gc_grace_seconds` has passed; not fixed.
 * **No vector search.** ANN workloads and tables with `VECTOR` columns (DSE 6.9) are not supported by this upgrade:
   remove those columns or tables, or move that data by other means, before section 1 item 0 (appendix B). The preflight
   blocks on them (`VECTOR_COLUMN`).
@@ -216,9 +265,9 @@ timed-out request may have run, so retry it only if it is idempotent ([CLIENTS.m
   `system_backups.backup_stores`, its commit log, saved caches and hints files: section 1, "Required DSE release"); the
   preflight blocks on all three (`TDE_TABLE`, `TDE_COMMITLOG`). Check on a DSE node that no table uses the `Encryptor`
   compression class, or any class whose name contains `Encrypt`: `PAGING OFF;` then `SELECT keyspace_name, table_name,
-  compression FROM system_schema.tables;`; the four tables `system_info_encryption` encrypts are the exception: never
-  `ALTER` them (section 1, "Required DSE release"). A cluster that uses a KMIP key provider is out of scope of this
-  version.
+  compression FROM system_schema.tables;` and `SELECT keyspace_name, view_name, compression FROM system_schema.views;`;
+  the four tables `system_info_encryption` encrypts are the exception: never `ALTER` them (section 1, "Required DSE
+  release"). A cluster that uses a KMIP key provider is out of scope of this version.
 * **Internode TLS and compression.** `internode_compression` may be `dc` or `all`. With internode TLS (any
   `internode_encryption` but `none`): on HCD 2.0 carry DSE's `server_encryption_options` keys and `ssl_storage_port`,
   and keep `legacy_ssl_storage_port_enabled: false` (section 3b step 3); on DSE 6.9 set `enable_legacy_ssl_storage_port:
@@ -250,15 +299,15 @@ timed-out request may have run, so retry it only if it is idempotent ([CLIENTS.m
   automatically.** DSE applies it; the upgraded nodes do not, so reads and writes of a new table fail through upgraded
   coordinators (`table <table> does not exist`, or `keyspace <keyspace> does not exist`) and, through DSE, at `ALL`
   (`ReadFailure`/`WriteFailure`); at `QUORUM` they fail whenever DSE needs an upgraded replica; and the next upgraded
-  node would take DSE's new schema; an index of a class HCD 2.0 cannot load or a materialized view created that way is
-  reported by the next node's preflight (P0, `UNLOADABLE_CLASS` or `MATERIALIZED_VIEW`), or, if it was created after
-  that P0, makes that node fail to start (appendix A.4). Watch for a `schema push (ignored)` line in `nodetool
-  compatstatus` (counted since the node's last start), the WARN `Ignoring the schema pushes of peers not at this node's
-  messaging version (first: <peer>): …`, and P9. The only protection is section 1 item 5. If it happens: upgrade no
-  further node and report to the upgrade owner. The way back: roll back every upgraded node (section 4; the restart of
-  every DSE node after the last rollback comes first), then a repair on DSE with the NodeSync flags still off, within
-  the smallest `gc_grace_seconds` of the tables that take deletes, counted from the start of the repair before the first
-  node; then start again from section 1 item 0 (new reports, a new schema version).
+  node would take DSE's new schema; an index of a class HCD 2.0 cannot load, or a materialized view HCD 2.0 does not
+  maintain, created that way is reported by the next node's preflight (P0, `UNLOADABLE_CLASS` or `MATERIALIZED_VIEW`),
+  or, if it was created after that P0, makes that node fail to start (appendix A.4). Watch for a `schema push (ignored)`
+  line in `nodetool compatstatus` (counted since the node's last start), the WARN `Ignoring the schema pushes of peers
+  not at this node's messaging version (first: <peer>): …`, and P9. The only protection is section 1 item 5. If it
+  happens: upgrade no further node and report to the upgrade owner. The way back: roll back every upgraded node (section
+  4; the restart of every DSE node after the last rollback comes first), then a repair on DSE with the NodeSync flags
+  still off, within the smallest `gc_grace_seconds` of the tables that take deletes, counted from the start of the
+  repair before the first node; then start again from section 1 item 0 (new reports, a new schema version).
 * **Frozen UDT values written before an `ALTER TYPE … ADD`**, as on DSE: reads above `ONE` through a coordinator that
   is not a replica see a digest mismatch and a second read round, which read repair does not clear, until the sstables
   written before the `ALTER` are rewritten. Before item 0, on DSE, run `nodetool upgradesstables -a <keyspace> <table>`
@@ -424,7 +473,8 @@ item 0's inspection again on every DSE node, for the sstables the repair streame
 <a id="s1-item0"></a>**0. Run the preflight inspection on every DSE node** (after any schema change of items 6 and 7).
 Unpack the HCD 2.0 tarball anywhere on the node (for example `/tmp/hcd`) without installing it, with a supported Java
 for the tool where DSE's Java is not one (section 3, "Staging, before 3a"). On a running node first run
-`nodetool flush system_schema && nodetool flush system_auth` (one keyspace per command): the tool reads the sstables,
+`nodetool flush system_schema && nodetool flush system_auth && nodetool flush system built_views` (one keyspace per
+command): the tool reads the sstables,
 not what DSE has not flushed. Then, as root or as the DSE user:
    ```
    /tmp/hcd/tools/bin/dsepreflight --json /tmp/preflight-<broadcast address>.json
@@ -481,12 +531,12 @@ aggregate the reports of every node of every data center together, and compare e
    standard names refuses to start on its changed data center or rack (appendix A.2). A snitch class of the same name in
    another package than `org.apache.cassandra.locator` is not taken for these snitches: check how it names data centers.
 
-<a id="s1-item1"></a>**1. Security checks** ("Security first"): run `UNRESTRICT` for every
-restriction, `UNRESTRICT ROWS ON <ks>.<table>` on every table restricted to rows and `REVOKE` the row-level grants
-before the first node; then set `authorization_options.allow_row_level_security: false` in `dse.yaml`. With
-`authentication_options.scheme_permissions: true` and authentication enabled, give the roles that must log in
-`EXECUTE` on their scheme, make the others unable to log in (`ALTER ROLE … WITH LOGIN = false`), then set it to
-`false` in `dse.yaml`. No access-control statement on any node during the upgrade.
+<a id="s1-item1"></a>**1. Security checks** ("Security first"): run `UNRESTRICT` for every restriction, `UNRESTRICT ROWS
+ON <ks>.<table>` on every table or view restricted to rows and `REVOKE` the row-level grants before the first node; then
+set `authorization_options.allow_row_level_security: false` in `dse.yaml`. With
+`authentication_options.scheme_permissions: true` and authentication enabled, give the roles that must log in `EXECUTE`
+on their scheme, make the others unable to log in (`ALTER ROLE … WITH LOGIN = false`), then set it to `false` in
+`dse.yaml`. No access-control statement on any node during the upgrade.
 
 <a id="s1-item1b"></a>**1b. Only DSE core: no Search (Solr), Graph, Analytics (Spark, Hive), DSEFS/CFS or Advanced
 Replication.** On DSE: drop every search index (`DROP SEARCH INDEX ON <ks>.<table>`) and delete the `solr.data`
@@ -500,12 +550,34 @@ upgraded node refuses to start while a trace remains in its own schema, data dir
 nodes are checked only by the preflight of each node (`NON_CORE_WORKLOAD`), so a node restarted with another workload
 after its preflight is not seen: restart no node with another workload during the upgrade.
 
-<a id="s1-item2"></a>**2. Materialized views**: `PAGING OFF;` then `SELECT keyspace_name, view_name FROM
-system_schema.views;` on a DSE node, and `DROP MATERIALIZED VIEW <keyspace>.<view>` for every view outside the system
-keyspaces (the preflight blocks: `MATERIALIZED_VIEW`). The base tables keep their data; the applications read the base
-table or a table they maintain instead. With `auto_snapshot` on, DSE keeps a snapshot of each dropped view (`nodetool
-listsnapshots`); remove only that one, by its tag, with `nodetool clearsnapshot -t <tag> -- <keyspace>`, never `nodetool
-clearsnapshot` without a tag, which removes every snapshot of the node.
+<a id="s1-item2"></a>**2. Materialized views**: kept, but for the few HCD 2.0 does not maintain. On a DSE node,
+`PAGING OFF;` then `SELECT keyspace_name, view_name, base_table_name, version, where_clause FROM system_schema.views;`.
+Drop on DSE, before item 0, the views outside the system keyspaces that filter with `LIKE` or `OR` anywhere in
+`where_clause` (DSE evaluates `OR` in a view's filter as `AND`; HCD 2.0 cannot evaluate `LIKE` in a view), the views
+whose `where_clause` names a column their base table no longer has (DSE leaves it there when a `DROP` takes a column the
+view has only in an `IS NOT NULL`), and the legacy views (`version` 0 or null) with more than one regular base column in
+their primary key, which DSE 6.8 and 6.9 cannot maintain either: their build fails, and so does every write of the base
+table that reaches the view on a replica (the preflight blocks on all of them: `MATERIALIZED_VIEW`). For such a legacy
+view:
+   - drop it with `DROP MATERIALIZED VIEW <keyspace>.<view>`, and check on every node that `system_schema.views` no
+     longer has it: the drop can return an error after it is applied;
+   - restart each DSE node ("Stopping a node"): until then, the writes to the base table keep failing on it. The restart
+     replays the failed writes still in its commit log, also after a drain: before making a failed write again, check
+     whether it was applied, as a list append or a counter update would apply twice;
+   - let the batchlog deliver the view updates of the replayed writes: wait until `system.batches` is empty on each
+     node, which delivers a batch once it is old enough (twice the write request timeout by default; `nodetool
+     replaybatchlog` delivers those due), and until no node's hints directory holds a hints file other than a
+     `-Statistics.hints` file;
+   - if any write to the base table failed, repair it on every node (`nodetool repair --full <keyspace> <table>`), with
+     its NodeSync flag off (item 6).
+
+An application that needs a dropped view creates it again once every node runs `UPGRADING` (section 0, "Materialized
+views are kept", for HCD 2.0's rules). A view restricted to rows: "Security first". Then let every view finish building
+on every node: `nodetool viewbuildstatus <keyspace>.<view>` on a DSE node shows `SUCCESS` for every node; the preflight
+blocks on a view whose built marker this node lacks in `system.built_views` (`VIEW_BUILD`). With `auto_snapshot` on, DSE
+keeps a snapshot of each dropped view (`nodetool listsnapshots`); remove only that one, by its tag, with `nodetool
+clearsnapshot -t <tag> -- <keyspace>`, never `nodetool clearsnapshot` without a tag, which removes every snapshot of the
+node.
 
 <a id="s1-item3"></a>**3. NodeSync off on every DSE node, for good**: add `enabled: false` under the `nodesync:` block
 of DSE's `cassandra.yaml` and run `nodetool nodesyncservice disable`; `nodetool nodesyncservice status` must say it is
@@ -528,8 +600,11 @@ until the switch to `UPGRADING`. `TRUNCATE` stays allowed (not on a table writte
 appendix A.7). `nodetool upgradesstables` stays allowed (it writes sstables DSE reads).
 
 <a id="s1-item6"></a>**6. A full repair first, and a time limit.** Read the deadline: on a DSE node, `PAGING OFF;` then
-`SELECT keyspace_name, table_name, gc_grace_seconds, nodesync FROM system_schema.tables;` and `SELECT keyspace_name,
-replication FROM system_schema.keyspaces;` (tables of `LocalStrategy` keyspaces are never repaired). Tables with
+`SELECT keyspace_name, table_name, gc_grace_seconds, nodesync FROM system_schema.tables;`, `SELECT keyspace_name,
+view_name, gc_grace_seconds, nodesync FROM system_schema.views;` and `SELECT keyspace_name, replication FROM
+system_schema.keyspaces;` (tables of `LocalStrategy` keyspaces are never repaired). A view has its own
+`gc_grace_seconds`, and takes deletes whenever a write to its base table changes a column of the view's primary key or
+a filtered column, or deletes base rows, even if the base table itself takes no deletes. Tables with
 `gc_grace_seconds` 0 or very short need a decision: they take no deletes, or raise the value on DSE before item 0 (user
 tables). DSE's own tables keep their value (a default DSE 6.9 cluster has some at 0 or 60): for them the only decision
 is that they take no deletes; otherwise report to the upgrade owner. Here **DSE's keyspaces** are the replicated
@@ -563,6 +638,16 @@ authentication is on):
        > nodesync-after.txt
      nsoff keyspaces.txt nodesync-after.txt | wc -l; grep -c "'enabled': 'false'" nodesync-after.txt
      ```
+     The same for the views, whose flag `ALTER MATERIALIZED VIEW` sets (the same checks, with these files):
+     ```
+     cqlsh <node> -e "PAGING OFF; SELECT keyspace_name, view_name, nodesync FROM system_schema.views;" \
+       > nodesync-views-before.txt
+     nsoff keyspaces.txt nodesync-views-before.txt | sed 's/^ALTER TABLE/ALTER MATERIALIZED VIEW/' > nodesync-views-off.cql
+     cqlsh <node> -f nodesync-views-off.cql > nodesync-views-off-output.txt 2>&1; grep -c '^nodesync-views-off\.cql:[0-9]*:' nodesync-views-off-output.txt
+     cqlsh <node> -e "PAGING OFF; SELECT keyspace_name, view_name, nodesync FROM system_schema.views;" \
+       > nodesync-views-after.txt
+     nsoff keyspaces.txt nodesync-views-after.txt | wc -l; grep -c "'enabled': 'false'" nodesync-views-after.txt
+     ```
      If DSE refuses a statement or a flag stays on: for a user table, do not start the upgrade and report it; for a
      table of DSE's keyspaces, report it before going on (its first repair is then F3, its time limit running from item
      3, or from NodeSync's last full pass over it if NodeSync was not keeping up);
@@ -572,8 +657,8 @@ authentication is on):
      the upgrade owner before going on;
    - if the upgrade is abandoned, once every node runs DSE again (after the restarts section 4 requires after the last
      rollback): the repair on DSE with the flags still off, checked as below; to start again from item 0, leave the
-     flags off; only when the upgrade is abandoned for good, set on each altered table exactly the map saved in
-     `nodesync-before.txt`, turn NodeSync back on on every node, and delete
+     flags off; only when the upgrade is abandoned for good, set on each altered table and view exactly the map saved in
+     `nodesync-before.txt` and `nodesync-views-before.txt`, turn NodeSync back on on every node, and delete
      `<metadata_directory>/dse-upgrade-in-progress` on every node that ran HCD 2.0.
 
 Then, right before the first node, on every node in turn (with several data centers, every node of every data center,
@@ -586,10 +671,10 @@ lines of the outputs, and, in `cqlsh` on a DSE node, `PAGING OFF;`, `CONSISTENCY
 columnfamily_names, started_at, finished_at FROM system_distributed.parent_repair_history;`, keeping the rows started
 after this repair: in each keyspace with more than one replica (the replication as it is now, after item 7: run `SELECT
 keyspace_name, replication FROM system_schema.keyspaces;` again rather than reading `keyspaces.txt`, saved before item 7
-raised the replication of `system_auth` and `dse_security`), every table of `nodesync-off.cql` must be in its keyspace's
-`columnfamily_names` for every node's run (`{''}` means nothing was repaired). If a user table was skipped, do not start
-the upgrade: turn its flag off, then run item 0 and this repair again. If a table of DSE's keyspaces was skipped, do not
-start the upgrade: report it to the upgrade owner.
+raised the replication of `system_auth` and `dse_security`), every table of `nodesync-off.cql` and every view of
+`nodesync-views-off.cql` must be in its keyspace's `columnfamily_names` for every node's run (`{''}` means nothing was
+repaired). If a user table was skipped, do not start the upgrade: turn its flag off, then run item 0 and this repair
+again. If a table of DSE's keyspaces was skipped, do not start the upgrade: report it to the upgrade owner.
 
 <a id="s1-item7"></a>**7. The replication of the replicated system keyspaces** (with one data center, `system_auth`
 only). At step 3b of the order of work. HCD 2.0 reads roles and permissions at `auth_read_consistency_level`
@@ -1722,7 +1807,9 @@ A node's first start in `UPGRADING` is its point of no return: from then on it r
   request with a prepared statement ID mismatch until every node runs `UPGRADING` (appendix C).
 - <a id="s5-f3"></a>F3. Every node in `UPGRADING`: `nodetool repair -full -pr`, then
   `nodetool repair -full -pr system_distributed`, on each node in turn (with several data centers, one data center after
-  the other). Mandatory, within the deadline of section 1 item 6.
+  the other). Mandatory, within the deadline of section 1 item 6. It repairs the views with the tables, and settles the
+  view rows the nodes in the DSE 6 mode and those in `UPGRADING` kept differently during F2 (section 0, "Materialized
+  views are kept").
 - <a id="s5-f4"></a>F4. The reverse index of the permissions (`system_auth.resource_role_permissons_index`): nothing to
   run. Each node fills it by itself at its first start in `UPGRADING`, in the background once the live nodes agree on
   the schema (tried again every 10 s until then, and after a failure; while it waits it logs, at most once a minute, the
@@ -2069,12 +2156,25 @@ grant what is needed once every node runs `UPGRADING`.
 
 * `storage_compatibility_mode <mode> refuses starting with DSE features: this software does not support them; remove
   them on DSE as the preflight report says; found: [<traces>]` (`this node's workloads [...]`, `this node's graph true`,
-  `this node's workload <w>`, `keyspace <ks>`, `graph keyspace <ks>`, `search index <ks>.<table>.<index>`, `materialized
-  view <ks>.<view>`, `directory <data>/solr.data`) — the node checked its schema, its data directories and `nodes/local`
+  `this node's workload <w>`, `keyspace <ks>`, `graph keyspace <ks>`, `search index <ks>.<table>.<index>`, `directory
+  <data>/solr.data`) — the node checked its schema, its data directories and `nodes/local`
   (an unreadable `nodes/local` fails the start with its read error: make it readable, or restore it from the copy of
   section 3b step 1). A trace of this node: roll it back (section 4), remove the trace on DSE (section 1 items 1b and 2,
-  appendix B; [PREFLIGHT.md](PREFLIGHT.md) gives what to do per finding) and upgrade it again. A keyspace, search index
-  or view created on DSE after the preflight: as the next item.
+  appendix B; [PREFLIGHT.md](PREFLIGHT.md) gives what to do per finding) and upgrade it again. A keyspace or search
+  index created on DSE after the preflight: as the next item.
+* `storage_compatibility_mode <mode> refuses starting with materialized views: this software does not support them;
+  remove them on DSE as the preflight report says; found: [materialized view <ks>.<view> <reason>, …]`, the reason being
+  `filters with LIKE`, `filters with OR`, `has more than one regular base column in its primary key`, `filters on column
+  <column>, which its base table doesn't have`, `has no base table of id <id>` or `doesn't have the columns DSE derives
+  for it: …` — a view of section 1 item 2, or one whose schema DSE
+  left inconsistent (as is a start that fails to load the schema with `Materialized view <ks>.<view> has version <n>,
+  which this release doesn't know`): roll the node back (section 4), drop the view on DSE as section 1 item 2 says, run
+  section 1 item 0 again and upgrade the node again.
+* `storage_compatibility_mode <mode> refuses starting with materialized views: this node has not finished building
+  them; let their builds finish on DSE as the preflight report says; found: [materialized view <ks>.<view>, …]` — the
+  node has no built marker of these views in `system.built_views` (the DSE 6 mode does not build views): roll the node
+  back (section 4), let the builds finish on DSE (`nodetool viewbuildstatus`), run its preflight again and upgrade it
+  again.
 * `Unable to find Index class '<class>'` when a keyspace is opened at the start — an index of a class HCD 2.0 cannot
   load, created on DSE after the preflight or one the preflight missed. This is the recovery from a mistake: schema
   changes are forbidden in the mixed phase and upgraded nodes refuse them, but a DSE node cannot be stopped from
@@ -2104,8 +2204,8 @@ No text: the storage mode selects the SAI on-disk version and nothing checks it 
 counted under `<operation>`. Refused on a node in the DSE 6 mode, and on a node outside it while it knows a DSE peer
 (`compatstatus` `DSE peers` not 0), with that node's mode in the text:
 * `repair`, `decommission`, `move`, `removenode`, `rebuild`, `bootstrap resume`, `join` (a node that has not completed
-  its bootstrap), `import`, `refresh`, `resetlocalschema`, `changing paxos_variant to <variant>` (a v2 variant) — wait
-  for the switch to `UPGRADING` (section 1 item 5); for a node gone for good, section 6, "A node lost for good during
+  its bootstrap), `import`, `refresh`, `resetlocalschema`, `rebuild_view`, `changing paxos_variant to <variant>` (a v2
+  variant) — wait for the switch to `UPGRADING` (section 1 item 5); for a node gone for good, section 6, "A node lost for good during
   the upgrade" (`nodetool assassinate`, never `removenode`).
 * `bulk load` — logged at WARN by the receiving node, `<tag> Refusing the stream #<plan> from <peer>:
   storage_compatibility_mode <mode> refuses bulk load: …`; the sender (`sstableloader`) sees the stream fail. The load
@@ -2129,8 +2229,8 @@ Refused in the DSE 6 mode only:
   '<role>' was not granted UNMASK, SELECT_MASKED on <resource>` (those two are never written in the mode): nothing to
   do.
 * `CREATE MATERIALIZED VIEW` (with or without `allow_ddl`; with `materialized_views_enabled: false`, the default, the
-  client gets `Materialized views are disabled. Enable in cassandra.yaml to use.` instead, not counted) — section 0, "No
-  materialized views".
+  client gets `Materialized views are disabled. Enable in cassandra.yaml to use.` instead, not counted) — section 0,
+  "Materialized views are kept".
 * `partition denylist` (loading, adding or removing an entry) — available after the switch to `UPGRADING`.
 * An entire-sstable stream, with its own text: `storage_compatibility_mode <mode> refuses entire-sstable streams of
   sstables DSE 6 does not read: DSE could not read what it writes after a rollback; found: <format>-<version> from
@@ -2347,7 +2447,7 @@ Everything below is done on DSE, before section 1 item 0. "Blocks" means the pre
 | Tiered storage, DSE-only compaction or compression classes | `ALTER TABLE … WITH compaction = {'class': 'SizeTieredCompactionStrategy'}` (or `LeveledCompactionStrategy`); remove `tiered_storage_options` | blocks [`TIERED_STORAGE`, `UNLOADABLE_CLASS`] |
 | Indexes of a class HCD 2.0 cannot load (other than Search; SASI among them) | `DROP INDEX`; recreate as SAI after the switch to `UPGRADING` if needed | blocks [`UNLOADABLE_CLASS`] |
 | `VECTOR` columns and ANN workloads (DSE 6.9) | not supported by this upgrade: remove the columns (after dropping the indexes on them; a column of the primary key with its table) or their tables, or move that data by other means; after dropping a column, `nodetool upgradesstables -a <keyspace> <table>` on every node | blocks [`VECTOR_COLUMN`]; warns on dropped vector columns |
-| Materialized views | `DROP MATERIALIZED VIEW` (section 1 item 2); the base tables keep their data | blocks [`MATERIALIZED_VIEW`], refuses |
+| Materialized views that filter with `LIKE` or `OR` or on a column their base table no longer has, or legacy views with several regular base columns in their key; views not built | drop those views (section 1 item 2); let the builds of the others finish | blocks [`MATERIALIZED_VIEW`, `VIEW_BUILD`], refuses |
 | JavaScript or other non-Java user-defined functions | rewrite in Java or drop them (and their aggregates) | blocks [`JAVASCRIPT_UDF`, `UDF_LANGUAGE`] |
 | `COMPACT STORAGE` tables | `ALTER TABLE … DROP COMPACT STORAGE`; the data stays, but CQL then shows the columns `COMPACT STORAGE` hid (such as `column1` and `value`) and may show regular columns as static: adapt the applications to the table's new columns first, or instead move the data on DSE to a new table without `COMPACT STORAGE` | blocks [`COMPACT_STORAGE`] |
 | Legacy authentication tables | check their content is in `roles`, `role_members`, `role_permissions`; drop them | blocks [`LEGACY_AUTH_TABLES`] |

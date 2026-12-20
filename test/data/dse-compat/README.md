@@ -784,3 +784,31 @@ views are legacy, has them): `SET v = 2 WHERE k = 10`, `DELETE v ... WHERE k = 1
 `AssertionError` ("Expect view v.tadd_all to be new but got legacy schema"), so `tadd` has no `st` and the update of
 `st` in `writes-after.cql` failed. Last, a keyspace `vb` got a view whose build was stopped with `nodetool stop
 VIEW_BUILD` (it had rows in `system.view_builds_in_progress` and none in `system.built_views`), and was dropped.
+
+`dse-6.8.66-rows.txt`, `dse-6.9.26-rows.txt`: what `cqlsh` printed for `SELECT * FROM v.<view>` of the views the tests
+read, on the `dse-*` node after the last of these CQL files and before the drain.
+
+## `views-filtered/`
+
+Single DSE nodes with legacy materialized views that filter on columns outside their primary key, in keyspace `v`, for
+the tests of such views in the DSE modes. Each DSE 6 node was the `docker.io/datastax/dse-server` image of its release,
+started with `-Dcassandra.mv.create_legacy_schema=true`, `CLUSTER_NAME=dse_fixture`, `NUM_TOKENS=1`, `DC=dc1` and
+`RACK=rack1` on 2026-12-07, given `schema.cql` and then `writes.cql` with `cqlsh -f` (a `-- flush` line was `nodetool
+flush v`, a `-- sleep <seconds>` line a pause), and drained. Every view of the DSE 6 nodes has DSE's legacy format
+(`system_schema.views.version` 0), the only one DSE 5.1 has. `rf` and its views, the twins of `f` and its views, were
+left empty. Copied as for `views/`.
+
+| Directory | `RELEASE_VERSION` | Schema version | Host id | Token |
+|---|---|---|---|---|
+| `dse-6.8.66` | `4.0.0.6866` | `c391bbdd-978a-3356-a3c4-e69d672d0f73` | `9f1a750a-2937-4854-a25d-c25c388b6703` | `1198511599491486965` |
+| `dse-6.9.26` | `4.0.0.6926` | `c167a0ab-4341-3d86-abf2-e69c4f9fde12` | `7dc38e3d-ea86-4fb4-b639-d65c968ac721` | `1521647563984483274` |
+| `dse-5.1.51` | `3.11.3.5151` | `332864a9-3ea8-3653-ae52-c8251b0b2f1b` | `f3741f0d-1c78-479b-8b4c-f9f76ae4eb4b` | `-9000000000000000000` |
+
+`dse-5.1.51` was the `docker.io/datastax/dse-server:5.1.51` image, a node started in the container with `bin/dse
+cassandra` on 127.0.0.1, cluster `dse_fixture`, `GossipingPropertyFileSnitch` (`dc1`, `rack1`), one token, Thrift off,
+on 2026-12-07, with `-Dcassandra.mv.allow_filtering_nonkey_columns_unsafe=true`, which DSE 5.1 needs to create such
+views, and given the same files. Copied as for `views/`, with `system.local` and `system.peers` instead of `nodes`, and
+`system.views_builds_in_progress`, DSE 5.1's name of that table.
+
+`dse-6.8.66-rows.txt`, `dse-6.9.26-rows.txt`, `dse-5.1.51-rows.txt`: what `cqlsh` printed for `SELECT * FROM v.<view>`
+of the views of `f`, on the `dse-*` node after `writes.cql` and before the drain. DSE 5.1.51 gave the rows DSE 6.8.66 gave.

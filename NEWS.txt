@@ -236,6 +236,12 @@ Upgrading
       the liveness of its rows, as DSE does, and refuses to drop a column a view's filter names.
     - nodetool rebuild_view <keyspace> <table> [<view>...] builds materialized views again from the node's own base
       data, without removing their rows.
+    - The in-place upgrade from DSE 6.8, 6.9 and 5.1 keeps DSE's materialized views, of DSE's legacy format and of DSE
+      6.7's format with its hidden columns, through the upgrade, a rollback and after it, with no rebuild. Views that
+      filter with LIKE or OR or on a column their base table no longer has, legacy views with more than one regular base
+      column in their primary key, views whose schema DSE left inconsistent, and views a node has not finished
+      building refuse the start of a node in DSE_6_8, DSE_6_9 or DSE_5_1. docs/dse-to-cc5/RUNBOOK-DSE6.md section 0
+      lists what differs from DSE.
     - The offline tools that write sstables (sstableupgrade, sstablescrub, sstablesplit) and clients such as
       CQLSSTableWriter write what a node in their configured storage compatibility mode writes: the
       storage_compatibility_mode of the cassandra.yaml they read or, for a client, the system property

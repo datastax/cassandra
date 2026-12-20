@@ -85,9 +85,9 @@ public final class DseAccessControlCheck
             KeyspaceMetadata metadata = Schema.instance.getKeyspaceMetadata(keyspace);
             if (metadata == null)
                 continue;
-            for (TableMetadata table : metadata.tables)
+            for (TableMetadata table : metadata.tablesAndViews())
                 if (table.params.extensions.containsKey(RLAC_EXTENSION_KEY))
-                    found.add("table " + table + " restricted to rows");
+                    found.add((table.isView() ? "view " : "table ") + table + " restricted to rows");
         }
         if (!delegations.isEmpty())
             logger.warn("Dropping DSE AUTHORIZE FOR delegations this software does not have: {}", listed(delegations));

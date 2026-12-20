@@ -57,7 +57,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class MetadataCollectorDse6Test extends CQLTester
 {
     /** The sstables DSE 5.1.51 wrote, among the fixtures. */
-    private static final int DSE_51_WRITTEN_SSTABLES = 34;
+    private static final int DSE_51_WRITTEN_SSTABLES = 75;
 
     private StorageCompatibilityMode modeBefore;
 
