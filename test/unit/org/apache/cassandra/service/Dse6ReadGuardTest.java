@@ -55,7 +55,9 @@ import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.io.util.DataOutputPlus;
+import org.apache.cassandra.locator.IEndpointSnitch;
 import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.locator.SimpleSnitch;
 import org.apache.cassandra.locator.TokenMetadata;
 import org.apache.cassandra.net.DseCompatRefusals;
 import org.apache.cassandra.net.DseCompatRefusalsCounters;
@@ -67,12 +69,15 @@ import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.transport.ProtocolVersion;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 
 import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -89,6 +94,8 @@ import static org.junit.Assert.assertTrue;
 @Category(SlowDseUpgradeTests.class)
 public class Dse6ReadGuardTest extends CQLTester
 {
+    private static final String OPTIMIZED_READ = "SELECT k FROM %s WHERE v = 'one' WITH optimizer_options = {'query_optimization_level': '0'}";
+
     private static final String REFUSED = "storage_compatibility_mode DSE_6_8 refuses read with ";
     private static final String REFUSAL_SUFFIX = ": it is not available while the upgrade from DSE is in progress";
 
@@ -509,16 +516,59 @@ public class Dse6ReadGuardTest extends CQLTester
     @Test
     public void optimizerOptionsCheckRefusesFirstWithAPoolToADsePeer() throws Throwable
     {
+        withPoolToDsePeer(false, () -> {
+            assertInvalidMessageNet("SAI optimizer options are not supported in clusters below DS 20.", OPTIMIZED_READ);
+            assertEquals(0, DseCompatRefusals.total());
+        });
+    }
+
+    /**
+     * As {@link #optimizerOptionsCheckRefusesFirstWithAPoolToADsePeer}, with the DSE 6 peer in another datacenter: a
+     * LOCAL_ONE read can't contact it, so CNDB-19234's check lets the read through, and the guard refuses it and counts
+     * it. At ONE that check refuses it first.
+     */
+    @Test
+    public void guardRefusesOptimizerOptionsAtLocalOneWithARemoteDsePeer() throws Throwable
+    {
+        withPoolToDsePeer(true, () -> {
+            assertThatThrownBy(() -> executeNet(ProtocolVersion.CURRENT, ConsistencyLevel.LOCAL_ONE, OPTIMIZED_READ))
+            .hasMessageContaining(REFUSED + "an SAI optimizer option" + REFUSAL_SUFFIX);
+            assertEquals(1, DseCompatRefusals.count("read with an SAI optimizer option"));
+            assertThatThrownBy(() -> executeNet(ProtocolVersion.CURRENT, ConsistencyLevel.ONE, OPTIMIZED_READ))
+            .hasMessageContaining("SAI optimizer options are not supported in clusters below DS 20.");
+            assertEquals(1, DseCompatRefusals.total());
+        });
+    }
+
+    /**
+     * Runs {@code checks}, reads with SAI optimizer options, while this node, in the DSE 6 mode, has a connection pool
+     * to a DSE 6 peer of the ring, recorded at version 11, in this node's datacenter or in another one. The pool's
+     * connections are never established, as nothing listens at the peer's address, port 1, so their version is the
+     * recorded one.
+     */
+    private void withPoolToDsePeer(boolean remote, ThrowingCallable checks) throws Throwable
+    {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
         createIndex("CREATE INDEX ON %s(v) USING 'sai'");
         execute("INSERT INTO %s (k, v) VALUES (1, 'one')");
-        String optimized = "SELECT k FROM %s WHERE v = 'one' WITH optimizer_options = {'query_optimization_level': '0'}";
 
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         InetAddressAndPort dsePeer = InetAddressAndPort.getByName("127.0.0.77:1");
         MessagingService messaging = MessagingService.instance();
         TokenMetadata ring = StorageService.instance.getTokenMetadata();
         int minClusterVersionBefore = messaging.versions.minClusterVersion;
+        IEndpointSnitch snitchBefore = DatabaseDescriptor.getEndpointSnitch();
+        if (remote)
+        {
+            DatabaseDescriptor.setEndpointSnitch(new SimpleSnitch()
+            {
+                @Override
+                public String getDatacenter(InetAddressAndPort endpoint)
+                {
+                    return dsePeer.equals(endpoint) ? "datacenter2" : super.getDatacenter(endpoint);
+                }
+            });
+        }
         try
         {
             messaging.versions.set(dsePeer, MessagingService.VERSION_3014);
@@ -532,8 +582,7 @@ public class Dse6ReadGuardTest extends CQLTester
             assertFalse(pool.small.isConnected() || pool.large.isConnected() || pool.urgent.isConnected());
             assertTrue(messaging.endpointsWithConnectionsOnVersionBelow(KEYSPACE, MessagingService.VERSION_DS_20).contains(dsePeer));
 
-            assertInvalidMessageNet("SAI optimizer options are not supported in clusters below DS 20.", optimized);
-            assertEquals(0, DseCompatRefusals.total());
+            checks.call();
         }
         finally
         {
@@ -552,6 +601,7 @@ public class Dse6ReadGuardTest extends CQLTester
                 finally
                 {
                     ring.removeEndpoint(dsePeer);
+                    DatabaseDescriptor.setEndpointSnitch(snitchBefore);
                 }
             }
         }

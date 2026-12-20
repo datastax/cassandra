@@ -22,6 +22,8 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 import org.apache.cassandra.cql3.QualifiedName;
 import org.apache.cassandra.cql3.restrictions.SingleColumnRestriction;
@@ -33,11 +35,17 @@ import org.apache.cassandra.index.sai.analyzer.AnalyzerEqOperatorSupport;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.cql3.CQLStatement;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.Operator;
+import org.apache.cassandra.cql3.QueryOptions;
+import org.apache.cassandra.cql3.QueryProcessor;
+import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.cql3.restrictions.StatementRestrictions;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.SyntaxException;
@@ -46,9 +54,20 @@ import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.TargetParser;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
+import org.apache.cassandra.locator.IEndpointSnitch;
+import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.locator.SimpleSnitch;
+import org.apache.cassandra.locator.TokenMetadata;
+import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
+import org.apache.cassandra.net.NoPayload;
+import org.apache.cassandra.net.Verb;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
+import org.apache.cassandra.service.QueryState;
+import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.transport.Dispatcher;
+import org.apache.cassandra.transport.messages.ResultMessage;
 import org.apache.cassandra.utils.Pair;
 import org.assertj.core.api.Assertions;
 import org.assertj.core.api.ThrowableAssert;
@@ -58,6 +77,7 @@ import static org.apache.cassandra.db.filter.IndexHints.CONFLICTING_INDEXES_ERRO
 import static org.apache.cassandra.db.filter.IndexHints.MISSING_INDEX_ERROR;
 import static org.apache.cassandra.db.filter.IndexHints.TOO_MANY_INDEXES_ERROR;
 import static org.apache.cassandra.db.filter.IndexHints.WRONG_KEYSPACE_ERROR;
+import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
 
 /**
  * Tests the {@link IndexHints} independently of the specific underlying index implementation details.
@@ -75,6 +95,63 @@ public class IndexHintsTest extends CQLTester
     {
         CQLTester.setUpClass();
         CQLTester.enableCoordinatorExecution();
+    }
+
+    /**
+     * A query with index hints is prepared while a node of another datacenter has a connection on DS 11 (nothing
+     * listens at its address, port 1, so the connection keeps the recorded version). Its execution is refused at ONE,
+     * which can contact that node, and served at LOCAL_ONE, which can't.
+     */
+    @Test
+    public void testPreparedWithPeerBelowDS12() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        createIndex("CREATE CUSTOM INDEX idx ON %s(v) USING 'StorageAttachedIndex'");
+        execute("INSERT INTO %s (k, v) VALUES (0, 1)");
+
+        InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.80:1");
+        MessagingService messaging = MessagingService.instance();
+        TokenMetadata ring = StorageService.instance.getTokenMetadata();
+        int minClusterVersionBefore = messaging.versions.minClusterVersion;
+        IEndpointSnitch snitchBefore = DatabaseDescriptor.getEndpointSnitch();
+        DatabaseDescriptor.setEndpointSnitch(new SimpleSnitch()
+        {
+            @Override
+            public String getDatacenter(InetAddressAndPort endpoint)
+            {
+                return peer.equals(endpoint) ? "datacenter2" : super.getDatacenter(endpoint);
+            }
+        });
+        try
+        {
+            messaging.versions.set(peer, MessagingService.VERSION_DS_11);
+            ring.updateHostId(UUID.randomUUID(), peer); // a ring member that owns no token
+            // an ECHO opens the pool; it expires soon, so that the pool can close
+            messaging.send(Message.out(Verb.ECHO_REQ, NoPayload.noPayload, approxTime.now() + TimeUnit.SECONDS.toNanos(1)), peer);
+
+            ResultMessage.Prepared prepared = prepare("SELECT k FROM %s WHERE v = 1 WITH included_indexes = {idx}");
+            CQLStatement select = QueryProcessor.instance.getPrepared(prepared.statementId).statement;
+            Assertions.assertThatThrownBy(() -> executePrepared(select, ConsistencyLevel.ONE))
+                      .isInstanceOf(InvalidRequestException.class)
+                      .hasMessage("Index hints are not supported in clusters below DS 12.");
+            assertRows(executePrepared(select, ConsistencyLevel.LOCAL_ONE), row(0));
+        }
+        finally
+        {
+            messaging.closeOutboundNow(peer);
+            messaging.versions.reset(peer);
+            messaging.versions.minClusterVersion = minClusterVersionBefore;
+            ring.removeEndpoint(peer);
+            DatabaseDescriptor.setEndpointSnitch(snitchBefore);
+        }
+    }
+
+    private static UntypedResultSet executePrepared(CQLStatement statement, ConsistencyLevel consistency)
+    {
+        ResultMessage result = statement.execute(QueryState.forInternalCalls(),
+                                                 QueryOptions.forInternalCalls(consistency, Collections.emptyList()),
+                                                 Dispatcher.RequestTime.forImmediateExecution());
+        return UntypedResultSet.create(((ResultMessage.Rows) result).result);
     }
 
     /**

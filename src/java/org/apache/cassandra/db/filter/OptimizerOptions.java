@@ -16,13 +16,13 @@
 package org.apache.cassandra.db.filter;
 
 import org.apache.cassandra.config.CassandraRelevantProperties;
+import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.TypeSizes;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.gms.DataStaxFeatureSupport;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputPlus;
-import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.MessagingService;
-import org.apache.cassandra.utils.FBUtilities;
 import org.apache.commons.lang3.StringUtils;
 
 import javax.annotation.Nullable;
@@ -31,7 +31,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 
 /**
  * User-provided directives that override SAI query-optimizer settings for a single {@code SELECT} query.
@@ -81,7 +80,7 @@ public class OptimizerOptions
         public String toCQLString() {return StringUtils.EMPTY;}
 
         @Override
-        public void validate(String keyspace)
+        public void validate(String keyspace, ConsistencyLevel consistency)
         {
             // no validation needed for NONE
         }
@@ -138,16 +137,12 @@ public class OptimizerOptions
     }
 
     /**
-     * Validates the optimizer options by checking that all peers support them.
+     * Validates the optimizer options by checking that this node and the nodes the query can contact support them.
      */
-    public void validate(String keyspace)
+    public void validate(String keyspace, ConsistencyLevel consistency)
     {
         assert keyspace != null;
-        Set<InetAddressAndPort> badNodes = MessagingService.instance().endpointsWithConnectionsOnVersionBelow(keyspace, MessagingService.VERSION_DS_20);
-        if (MessagingService.current_version < MessagingService.VERSION_DS_20)
-            badNodes.add(FBUtilities.getBroadcastAddressAndPort());
-        if (!badNodes.isEmpty())
-            throw new InvalidRequestException("SAI optimizer options are not supported in clusters below DS 20.");
+        DataStaxFeatureSupport.checkConnectionsSupport(keyspace, consistency, MessagingService.VERSION_DS_20, "SAI optimizer options are not supported in clusters below DS 20.");
     }
 
     /**

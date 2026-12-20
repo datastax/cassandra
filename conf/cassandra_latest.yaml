@@ -1758,6 +1758,14 @@ transparent_data_encryption_options:
   ## segment sizes.
   # segment_write_buffer_size: 1024MiB
 
+# ANN options, index hints and SAI optimizer options are rejected while a messaging connection to a node the query can
+# contact (see NEWS.txt) is below DS 11, DS 12 and DS 20 respectively, as such nodes can't read them. This setting can
+# also be set at runtime through the StorageService MBean (setNewFeaturePeerVersionCheck).
+# - messaging: the messaging versions of the nodes are checked.
+# - none: nothing is checked, and a read with these options fails on an older node. Only use it in a deployment that
+#   guarantees that every node runs the same build and messaging version, such as one without gossip.
+# new_feature_peer_version_check: messaging
+
 #####################
 # SAFETY THRESHOLDS #
 #####################

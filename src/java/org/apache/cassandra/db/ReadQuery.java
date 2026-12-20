@@ -126,9 +126,9 @@ public interface ReadQuery
             }
 
             @Override
-            public void validateSelectOptions(SelectOptions selectOptions, ClientState state)
+            public void validateSelectOptions(SelectOptions selectOptions, ClientState state, ConsistencyLevel consistency)
             {
-                selectOptions.validate(state, metadata(), limits.count(), IndexRegistry.obtain(metadata()), null);
+                selectOptions.validate(state, metadata(), consistency, limits.count(), IndexRegistry.obtain(metadata()), null);
             }
         };
     }
@@ -281,7 +281,7 @@ public interface ReadQuery
     /**
      * Validates the specified {@link SelectOptions} against this query.
      */
-    default void validateSelectOptions(SelectOptions selectOptions, ClientState state)
+    default void validateSelectOptions(SelectOptions selectOptions, ClientState state, ConsistencyLevel consistency)
     {
     }
 

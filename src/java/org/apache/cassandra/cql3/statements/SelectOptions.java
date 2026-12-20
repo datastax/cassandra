@@ -24,13 +24,16 @@ import javax.annotation.Nullable;
 import com.google.common.collect.ImmutableSet;
 
 import org.apache.cassandra.cql3.QualifiedName;
+import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.filter.ANNOptions;
 import org.apache.cassandra.db.filter.IndexHints;
 import org.apache.cassandra.db.filter.OptimizerOptions;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.RequestValidationException;
+import org.apache.cassandra.gms.DataStaxFeatureSupport;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.IndexRegistry;
+import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.ClientState;
 
@@ -60,6 +63,7 @@ public class SelectOptions extends PropertyDefinitions
      * Validates all the {@code SELECT} options.
      *
      * @param state the query state
+     * @param consistency the consistency level of the query
      * @param limit the {@code SELECT} query user-provided limit
      * @param indexRegistry the index registry for the queried table
      * @param indexQueryPlan the index query plan for the query, if any
@@ -67,16 +71,19 @@ public class SelectOptions extends PropertyDefinitions
      */
     public void validate(ClientState state,
                          TableMetadata table,
+                         ConsistencyLevel consistency,
                          int limit,
                          IndexRegistry indexRegistry,
                          @Nullable Index.QueryPlan indexQueryPlan) throws RequestValidationException
     {
         validate(keywords, Collections.emptySet());
-        parseANNOptions().validate(state, table.keyspace, limit);
+        parseANNOptions().validate(state, table.keyspace, consistency, limit);
         IndexHints indexHints = parseIndexHints(table, indexRegistry);
         indexHints.validate(indexQueryPlan);
+        if (indexHints != IndexHints.NONE)
+            DataStaxFeatureSupport.checkConnectionsSupport(table.keyspace, consistency, MessagingService.VERSION_DS_12, "Index hints are not supported in clusters below DS 12.");
         OptimizerOptions optimizerOptions = parseOptimizerOptions();
-        optimizerOptions.validate(table.keyspace);
+        optimizerOptions.validate(table.keyspace, consistency);
         if (!indexHints.included.isEmpty()
             && indexQueryPlan != null
             && indexQueryPlan.isTopK()

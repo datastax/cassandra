@@ -132,7 +132,7 @@ public class EndpointMessagingVersions
     }
 
     /** The raw version for {@code endpoint}, or null when none is known. */
-    Integer getRawIfKnown(InetAddressAndPort endpoint)
+    public Integer getRawIfKnown(InetAddressAndPort endpoint)
     {
         return versions.get(endpoint);
     }
