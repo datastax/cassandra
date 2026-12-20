@@ -34,6 +34,7 @@ import com.datastax.driver.core.exceptions.InvalidQueryException;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.SchemaCQLHelper;
+import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.Schema;
@@ -140,6 +141,26 @@ public class ViewSchemaTest extends ViewAbstractTest
         Assert.assertNotNull(metadata.getColumn(ByteBufferUtil.bytes("bar")));
     }
 
+
+    /**
+     * A view of every column built again after its base table gets a column has that column's cells, also those older
+     * than the row's other cells.
+     */
+    @Test
+    public void testBuildAfterAddColumn() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int, c int, v int, PRIMARY KEY (k, c))");
+        String view = createView("CREATE MATERIALIZED VIEW %s AS SELECT * FROM %s WHERE k IS NOT NULL AND c IS NOT NULL PRIMARY KEY (c, k)");
+        execute("INSERT INTO %s (k, c, v) VALUES (1, 1, 1) USING TIMESTAMP 10");
+        alterTable("ALTER TABLE %s ADD n int");
+        execute("UPDATE %s USING TIMESTAMP 5 SET n = 2 WHERE k = 1 AND c = 1");
+
+        Keyspace.open(keyspace()).getColumnFamilyStore(view).truncateBlocking();
+        SystemKeyspace.setViewRemoved(keyspace(), view);
+        Keyspace.open(keyspace()).viewManager.getByName(view).build();
+        waitForViewBuild(view);
+        assertRows(execute("SELECT k, c, v, n FROM " + keyspace() + '.' + view), row(1, 1, 1, 2));
+    }
 
     @Test
     public void testTwoTablesOneView() throws Throwable

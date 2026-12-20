@@ -64,8 +64,8 @@ public class View
     public volatile List<ColumnMetadata> baseNonPKColumnsInViewPK;
     private ViewBuilder builder;
 
-    private SelectStatement select;
-    private ReadQuery query;
+    // the view's internal SELECT and its query, prepared from the definition they hold
+    private volatile Statements statements;
 
     public View(ViewMetadata definition, ColumnFamilyStore baseCfs)
     {
@@ -165,42 +165,7 @@ public class View
      */
     SelectStatement getSelectStatement()
     {
-        if (null == select)
-        {
-            SelectStatement.Parameters parameters =
-                new SelectStatement.Parameters(Collections.emptyList(),
-                                               Collections.emptyList(),
-                                               false,
-                                               true,
-                                               false);
-
-            SelectStatement.RawStatement rawSelect =
-                new SelectStatement.RawStatement(new QualifiedName(baseCfs.getKeyspaceName(), baseCfs.name),
-                                                 parameters,
-                                                 selectClause(),
-                                                 definition.whereClause,
-                                                 null,
-                                                 null,
-                                                 null,
-                                                 SelectOptions.EMPTY);
-
-            rawSelect.setBindVariables(Collections.emptyList());
-
-            select = rawSelect.prepare(ClientState.forInternalCalls(), true, Constants.IDENTITY_STRING_MAPPER);
-        }
-
-        return select;
-    }
-
-    private List<RawSelector> selectClause()
-    {
-        return definition.metadata
-                         .columns()
-                         .stream()
-                         .map(c -> c.name.toString())
-                         .map(Selectable.RawIdentifier::forQuoted)
-                         .map(c -> new RawSelector(c, null))
-                         .collect(Collectors.toList());
+        return statements().select;
     }
 
     /**
@@ -209,10 +174,56 @@ public class View
      */
     ReadQuery getReadQuery()
     {
-        if (query == null)
-            query = getSelectStatement().queryForView(FBUtilities.nowInSeconds());
+        return statements().query;
+    }
 
-        return query;
+    // prepared again when the definition changes: the SELECT of a view of every column lists them
+    private Statements statements()
+    {
+        ViewMetadata definition = this.definition;
+        Statements statements = this.statements;
+        if (statements == null || statements.definition != definition)
+        {
+            SelectStatement select = prepare(definition);
+            statements = new Statements(definition, select, select.queryForView(FBUtilities.nowInSeconds()));
+            this.statements = statements;
+        }
+        return statements;
+    }
+
+    private SelectStatement prepare(ViewMetadata definition)
+    {
+        SelectStatement.Parameters parameters =
+            new SelectStatement.Parameters(Collections.emptyList(),
+                                           Collections.emptyList(),
+                                           false,
+                                           true,
+                                           false);
+
+        SelectStatement.RawStatement rawSelect =
+            new SelectStatement.RawStatement(new QualifiedName(baseCfs.getKeyspaceName(), baseCfs.name),
+                                             parameters,
+                                             selectClause(definition),
+                                             definition.whereClause,
+                                             null,
+                                             null,
+                                             null,
+                                             SelectOptions.EMPTY);
+
+        rawSelect.setBindVariables(Collections.emptyList());
+
+        return rawSelect.prepare(ClientState.forInternalCalls(), true, Constants.IDENTITY_STRING_MAPPER);
+    }
+
+    private static List<RawSelector> selectClause(ViewMetadata definition)
+    {
+        return definition.metadata
+                         .columns()
+                         .stream()
+                         .map(c -> c.name.toString())
+                         .map(Selectable.RawIdentifier::forQuoted)
+                         .map(c -> new RawSelector(c, null))
+                         .collect(Collectors.toList());
     }
 
     public synchronized void build()
@@ -270,5 +281,19 @@ public class View
     public boolean enforceStrictLiveness()
     {
         return !baseNonPKColumnsInViewPK.isEmpty();
+    }
+
+    private static final class Statements
+    {
+        final ViewMetadata definition;
+        final SelectStatement select;
+        final ReadQuery query;
+
+        Statements(ViewMetadata definition, SelectStatement select, ReadQuery query)
+        {
+            this.definition = definition;
+            this.select = select;
+            this.query = query;
+        }
     }
 }

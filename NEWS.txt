@@ -213,6 +213,8 @@ Upgrading
       as ambiguous when the column also has an index that is not analyzed. UPDATE and DELETE with = on such a non-key
       column fail with "Non PRIMARY KEY columns found in where clause" without the analyzer warning or ambiguity error
       they gave before.
+    - A materialized view's internal SELECT is prepared again when the view's definition changes: a view of every
+      column built after its base table gets a column has that column's cells.
     - The offline tools that write sstables (sstableupgrade, sstablescrub, sstablesplit) and clients such as
       CQLSSTableWriter write what a node in their configured storage compatibility mode writes: the
       storage_compatibility_mode of the cassandra.yaml they read or, for a client, the system property

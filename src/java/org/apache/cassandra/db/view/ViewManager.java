@@ -131,9 +131,9 @@ public class ViewManager
 
         for (View view : allViews())
         {
-            view.build();
             // We provide the new definition from the base metadata
             view.updateDefinition(newViewsByName.get(view.name));
+            view.build();
         }
     }
 
