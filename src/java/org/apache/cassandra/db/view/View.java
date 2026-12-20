@@ -35,6 +35,7 @@ import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.ReadQuery;
+import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.filter.RowFilter;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.schema.ColumnMetadata;
@@ -259,6 +260,19 @@ public class View
         stopBuild();
         builder = new ViewBuilder(baseCfs, this);
         builder.start();
+    }
+
+    /**
+     * Builds this view again from this node's base data, without removing its rows: stops a running build, then clears
+     * this node's build state of the view so that the build covers every local range again.
+     */
+    public synchronized void forceRebuild()
+    {
+        if (baseCfs.keyspace.viewManager.getByName(name) != this)
+            throw new IllegalStateException(String.format("Materialized view %s.%s was dropped", baseCfs.keyspace.getName(), name));
+        stopBuild();
+        SystemKeyspace.setViewRemoved(baseCfs.keyspace.getName(), name);
+        build();
     }
 
     /**

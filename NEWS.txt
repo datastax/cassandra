@@ -234,6 +234,8 @@ Upgrading
       ADD and RENAME refuse a name that collides with a hidden column.
     - ALTER TABLE DROP drops a column of a table whose views all have DSE 6.7's format when none of them needs it for
       the liveness of its rows, as DSE does, and refuses to drop a column a view's filter names.
+    - nodetool rebuild_view <keyspace> <table> [<view>...] builds materialized views again from the node's own base
+      data, without removing their rows.
     - The offline tools that write sstables (sstableupgrade, sstablescrub, sstablesplit) and clients such as
       CQLSSTableWriter write what a node in their configured storage compatibility mode writes: the
       storage_compatibility_mode of the cassandra.yaml they read or, for a client, the system property

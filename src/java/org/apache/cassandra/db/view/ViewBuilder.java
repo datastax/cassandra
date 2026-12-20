@@ -210,8 +210,11 @@ class ViewBuilder
         updateDistributed();
     }
 
-    private void updateDistributed()
+    private synchronized void updateDistributed()
     {
+        // a builder stopped since, as by a rebuild, leaves the build status to the builder that replaced it
+        if (isStopped)
+            return;
         try
         {
             SystemDistributedKeyspace.successfulViewBuild(ksName, view.name, localHostId);
