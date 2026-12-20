@@ -59,8 +59,9 @@ public class ViewUpdateGenerator
     private final RowPurger baseRowPurger;
     // whether the view is in DSE's format, which gets its updates as DSE 6.7 and later generate them
     private final boolean dseFormat;
-    // outside the DSE modes, a dead cell of a view key column counts as missing, as for views of this release's format;
-    // DSE compares its value, and a new empty value over it can then update the view row with only the changed cells
+    // outside the DSE modes, a dead cell of a view key column counts as missing, as for views of this release's format
+    // (DSE compares its value, and a new empty value over it can then update the view row with only the changed cells),
+    // and a key value compares as keyValueChanged says
     private final boolean outsideDseModes;
 
     // the view's filter, built once so that a bound such as current_timestamp() is the same for every row and cell
@@ -256,7 +257,7 @@ public class ViewUpdateGenerator
                 existed = false;
                 continue;
             }
-            if (compareAsDse(baseColumn.cellValueType(), before.buffer(), after.buffer()) != 0)
+            if (keyValueChanged(baseColumn, before.buffer(), after.buffer(), true))
                 return UpdateAction.SWITCH_ENTRY;
         }
         return existed ? UpdateAction.UPDATE_EXISTING : UpdateAction.NEW_ENTRY;
@@ -437,10 +438,23 @@ public class ViewUpdateGenerator
     private Cell<?> maybeAsTombstone(ColumnMetadata baseColumn, Cell<?> existing, Cell<?> merged)
     {
         ViewColumns columns = view.columns();
-        if ((columns.isRegularBaseColumnInViewPrimaryKey(baseColumn) && !existing.buffer().equals(merged.buffer()))
+        if ((columns.isRegularBaseColumnInViewPrimaryKey(baseColumn) && keyValueChanged(baseColumn, existing.buffer(), merged.buffer(), false))
             || (columns.isFilteredNonPrimaryKey(baseColumn) && !satisfiesViewFilter(merged)))
             return BufferCell.tombstone(existing.column(), existing.timestamp(), nowInSec, existing.path());
         return merged;
+    }
+
+    /**
+     * Whether the value of a regular base column in the view's primary key changed. DSE compares the values with the
+     * column type's comparison to choose the update action, and their bytes to write the tombstone of the view's
+     * required cell, so that an equal value written differently, as decimal 1.0 and 1.00, kills the view row. Outside
+     * the DSE modes the bytes decide for a column of the view's partition key, which they place, and the type's
+     * comparison for a clustering column.
+     */
+    private boolean keyValueChanged(ColumnMetadata baseColumn, ByteBuffer before, ByteBuffer after, boolean forAction)
+    {
+        boolean byType = outsideDseModes ? !view.getViewColumn(baseColumn).isPartitionKey() : forAction;
+        return byType ? compareAsDse(baseColumn.cellValueType(), before, after) != 0 : !before.equals(after);
     }
 
     /**

@@ -16,6 +16,7 @@
 
 package org.apache.cassandra.cql3;
 
+import java.math.BigDecimal;
 import java.util.Arrays;
 import java.util.Date;
 
@@ -422,6 +423,46 @@ public class DseFormatViewTest extends ViewAbstractTest
                 Integer b = writeMode == StorageCompatibilityMode.DSE_6_8 ? null : 10;
                 assertRowsIgnoringOrder(execute("SELECT v, k, c, b FROM " + KEYSPACE + '.' + view),
                                         row("", 1, 1, b), row("", 2, 1, b), row("y", 3, 1, 10), row("", 4, 1, b));
+            }
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(mode);
+        }
+    }
+
+    /**
+     * A decimal view key column set again to an equal value written differently: in a DSE mode, as on DSE, a view row
+     * clustered by it is gone and a view row partitioned by it stays in the partition of the old value; outside them
+     * the first stays and the second moves to the partition of the new value, with its cells.
+     */
+    @Test
+    public void testKeyValueRewrittenEqual() throws Throwable
+    {
+        StorageCompatibilityMode mode = DatabaseDescriptor.getStorageCompatibilityMode();
+        try
+        {
+            for (StorageCompatibilityMode writeMode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.DSE_6_8, StorageCompatibilityMode.UPGRADING, StorageCompatibilityMode.NONE })
+            {
+                DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.NONE);
+                createTable("CREATE TABLE %s (k int, c int, v decimal, b int, PRIMARY KEY (k, c))");
+                String view = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, c, v, b FROM %s WHERE k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL PRIMARY KEY (k, c, v)");
+                String byV = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, c, v, b FROM %s WHERE k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k, c)");
+                DseFormatViews.toDseFormat(KEYSPACE, view);
+                DseFormatViews.toDseFormat(KEYSPACE, byV);
+
+                DatabaseDescriptor.setStorageCompatibilityMode(writeMode);
+                execute("INSERT INTO %s (k, c, v, b) VALUES (1, 1, 1.0, 1) USING TIMESTAMP 10");
+                execute("UPDATE %s USING TIMESTAMP 20 SET v = 1.00 WHERE k = 1 AND c = 1");
+                waitForViewMutations();
+                boolean dse = writeMode == StorageCompatibilityMode.DSE_6_8;
+                if (dse)
+                    assertEmpty(execute("SELECT k FROM " + KEYSPACE + '.' + view));
+                else
+                    assertRows(execute("SELECT k, c, b FROM " + KEYSPACE + '.' + view), row(1, 1, 1));
+                assertRows(execute("SELECT v, b FROM " + KEYSPACE + '.' + byV), row(new BigDecimal(dse ? "1.0" : "1.00"), 1));
+                assertRowCount(execute("SELECT b FROM " + KEYSPACE + '.' + byV + " WHERE v = 1.0"), dse ? 1 : 0);
+                assertRowCount(execute("SELECT b FROM " + KEYSPACE + '.' + byV + " WHERE v = 1.00"), dse ? 0 : 1);
             }
         }
         finally
