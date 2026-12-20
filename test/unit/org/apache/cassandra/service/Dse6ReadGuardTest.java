@@ -688,6 +688,37 @@ public class Dse6ReadGuardTest extends CQLTester
         assertEquals(1, DseCompatRefusals.count("read with GROUP BY with a selector function"));
     }
 
+    /**
+     * With a DSE 6 peer in the ring, recorded at version 11, the guard refuses GROUP BY with a selector function and
+     * counts it: the check of the nodes on a version before 5.0 leaves the DSE modes to it.
+     */
+    @Test
+    public void refusesGroupByWithASelectorFunctionWithADsePeer() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk int, time timestamp, v int, PRIMARY KEY (pk, time))");
+        execute("INSERT INTO %s (pk, time, v) VALUES (1, '2016-09-27 16:10:00 UTC', 1)");
+        String byFunction = "SELECT pk, floor(time, 5m), count(v) FROM %s GROUP BY pk, floor(time, 5m)";
+
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
+        InetAddressAndPort dsePeer = InetAddressAndPort.getByName("127.0.0.78");
+        MessagingService messaging = MessagingService.instance();
+        TokenMetadata ring = StorageService.instance.getTokenMetadata();
+        int minClusterVersionBefore = messaging.versions.minClusterVersion;
+        try
+        {
+            messaging.versions.set(dsePeer, MessagingService.VERSION_3014);
+            ring.updateHostId(UUID.randomUUID(), dsePeer); // a ring member that owns no token
+            assertInvalidMessageNet(REFUSED + "GROUP BY with a selector function: it is not available", byFunction);
+            assertEquals(1, DseCompatRefusals.count("read with GROUP BY with a selector function"));
+        }
+        finally
+        {
+            messaging.versions.reset(dsePeer);
+            messaging.versions.minClusterVersion = minClusterVersionBefore;
+            ring.removeEndpoint(dsePeer);
+        }
+    }
+
     private static ColumnMetadata column(TableMetadata metadata, String name)
     {
         return metadata.getColumn(UTF8Type.instance.decompose(name));

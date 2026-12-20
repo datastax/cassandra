@@ -15,6 +15,7 @@
  */
 package org.apache.cassandra.gms;
 
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.function.IntPredicate;
@@ -31,6 +32,7 @@ import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.nodes.IPeerInfo;
 import org.apache.cassandra.nodes.Nodes;
 import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.utils.FBUtilities;
 
 /**
  * Tells whether the nodes a request can contact support a DataStax-only feature of it, such as a query option that
@@ -38,8 +40,50 @@ import org.apache.cassandra.service.StorageService;
  */
 public final class DataStaxFeatureSupport
 {
+    /** The results of {@link #checkRead50} per keyspace and scope. */
+    private static final PeerCheckCache<Set<InetAddressAndPort>> read50Checks = new PeerCheckCache<>(DataStaxFeatureSupport::checkRead50);
+
     private DataStaxFeatureSupport()
     {
+    }
+
+    /**
+     * Returns the nodes that a read of the given keyspace at the given consistency level can contact, plus this node,
+     * that aren't on a 5.0 messaging version (see {@link MessagingService#isVersion50OrLater}): only this node at
+     * NODE_LOCAL, the nodes of this node's datacenter at LOCAL_ONE, LOCAL_QUORUM and LOCAL_SERIAL, every node in the
+     * ring otherwise. A node counts as in {@link #supports}, a live node whose version isn't known yet among them. The
+     * result is reused until the nodes change (see {@link PeerCheckCache}).
+     */
+    public static Set<InetAddressAndPort> nodesBefore50ForRead(String keyspace, ConsistencyLevel consistency)
+    {
+        if (consistency == ConsistencyLevel.NODE_LOCAL)
+            return nodesNotSupporting(Collections.emptySet(), MessagingService::isVersion50OrLater);
+        return read50Checks.get(keyspace, consistency);
+    }
+
+    private static Set<InetAddressAndPort> checkRead50(String keyspace, @Nullable String datacenter)
+    {
+        return nodesNotSupporting(readEndpoints(keyspace, datacenter), MessagingService::isVersion50OrLater);
+    }
+
+    /**
+     * Returns the nodes among the given endpoints, plus this node, that don't support what the given messaging versions
+     * support (see {@link #supports}), a live node whose version isn't known among them.
+     */
+    private static Set<InetAddressAndPort> nodesNotSupporting(Iterable<InetAddressAndPort> endpoints, IntPredicate supportedVersion)
+    {
+        Set<InetAddressAndPort> nodes = new HashSet<>();
+
+        InetAddressAndPort local = FBUtilities.getBroadcastAddressAndPort();
+        if (!supportedVersion.test(MessagingService.current_version))
+            nodes.add(local);
+
+        for (InetAddressAndPort node : endpoints)
+        {
+            if (!node.equals(local) && !supports(node, supportedVersion, false))
+                nodes.add(node);
+        }
+        return nodes;
     }
 
     /**

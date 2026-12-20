@@ -35,8 +35,11 @@ import org.apache.cassandra.service.StorageService;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.ENABLE_NODELOCAL_QUERIES;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
+import static org.apache.cassandra.distributed.api.ConsistencyLevel.LOCAL_ONE;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ONE;
 import static org.apache.cassandra.distributed.impl.AbstractCluster.CURRENT_VERSION;
+import static org.apache.cassandra.distributed.shared.AssertUtils.assertRows;
+import static org.apache.cassandra.distributed.shared.AssertUtils.row;
 import static org.apache.cassandra.distributed.shared.NetworkTopology.dcAndRack;
 import static org.apache.cassandra.distributed.shared.NetworkTopology.networkTopology;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -44,13 +47,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
 /**
- * SAI optimizer options, which need DS 20, while nodes of this release in HCD_1 share the cluster with DataStax 4.0
- * nodes, on DS 12.
+ * SAI optimizer options, which need DS 20, and GROUP BY functions, which DataStax 4.0 can't deserialize, while nodes of
+ * this release in HCD_1 share the cluster with DataStax 4.0 nodes, on DS 12.
  */
 public class DataStax40QueryOptionsUpgradeTest extends DataStax40UpgradeTestBase
 {
     private static final String UNSUPPORTED = "SAI optimizer options are not supported in clusters below DS 20.";
     private static final String SELECT = "SELECT k FROM %s.t WHERE v = 1 WITH optimizer_options = {'intersection_clause_limit': '3'}";
+    private static final String GROUP_BY_FUNCTION_UNSUPPORTED = "GROUP BY functions aren't supported while the query can contact nodes on a messaging version before 5.0";
 
     /**
      * dc1 runs this release and dc2 DataStax 4.0. The keyspace is only replicated in dc1, so every read is served
@@ -115,6 +119,36 @@ public class DataStax40QueryOptionsUpgradeTest extends DataStax40UpgradeTestBase
                    .untilAsserted(() -> assertThatThrownBy(() -> cluster.coordinator(1).execute(select, ONE)).hasMessageContaining(UNSUPPORTED));
             // a NODE_LOCAL read runs on this node only, as a client's does
             assertThat(((IInvokableInstance) cluster.get(1)).callOnInstance(() -> QueryProcessor.process(select, org.apache.cassandra.db.ConsistencyLevel.NODE_LOCAL).size())).isEqualTo(1);
+        }
+    }
+
+    /**
+     * dc1 runs this release and dc2 DataStax 4.0. The keyspace is only replicated in dc1, so every read is served
+     * there, but a query that isn't LOCAL_* can contact dc2.
+     */
+    @Test
+    public void testGroupByFunctionWithDataStax40Datacenter() throws Throwable
+    {
+        try (UpgradeableCluster cluster = clusterBuilder(2, dataStax40Version())
+                                          .withNodeIdTopology(networkTopology(2, node -> dcAndRack("dc" + node, "rack1")))
+                                          .start())
+        {
+            cluster.schemaChange("CREATE KEYSPACE " + KEYSPACE + " WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': 1}");
+            cluster.schemaChange(withKeyspace("CREATE TABLE %s.t (k int, c timestamp, v int, PRIMARY KEY (k, c))"));
+            cluster.coordinator(1).execute(withKeyspace("INSERT INTO %s.t (k, c, v) VALUES (0, '2026-01-01 00:10:00+0000', 1)"), ALL);
+            cluster.coordinator(1).execute(withKeyspace("INSERT INTO %s.t (k, c, v) VALUES (0, '2026-01-01 00:20:00+0000', 2)"), ALL);
+            restart(cluster, 1, CURRENT_VERSION, "HCD_1");
+
+            String select = withKeyspace("SELECT k, sum(v) FROM %s.t WHERE k = 0 GROUP BY k, floor(c, 1h)");
+            assertThatThrownBy(() -> cluster.coordinator(1).execute(select, ONE)).hasMessageContaining(GROUP_BY_FUNCTION_UNSUPPORTED);
+            assertRows(cluster.coordinator(1).execute(withKeyspace("SELECT k, sum(v) FROM %s.t WHERE k = 0 GROUP BY k"), ONE), row(0, 3));
+            assertRows(cluster.coordinator(1).execute(select, LOCAL_ONE), row(0, 3));
+
+            ((IInvokableInstance) cluster.get(1)).runOnInstance(() -> StorageService.instance.setNewFeaturePeerVersionCheck("none"));
+            assertRows(cluster.coordinator(1).execute(select, ONE), row(0, 3));
+
+            ((IInvokableInstance) cluster.get(1)).runOnInstance(() -> StorageService.instance.setNewFeaturePeerVersionCheck("messaging"));
+            assertThatThrownBy(() -> cluster.coordinator(1).execute(select, ONE)).hasMessageContaining(GROUP_BY_FUNCTION_UNSUPPORTED);
         }
     }
 

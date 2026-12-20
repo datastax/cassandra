@@ -1246,8 +1246,8 @@ public class Config
 
     /**
      * How the requests using a feature that older nodes don't support check the messaging versions of the other nodes
-     * (see {@code org.apache.cassandra.gms.DataStaxFeatureSupport}): ANN options, index hints and SAI optimizer
-     * options, which every node that the query can contact must read.
+     * (see {@code org.apache.cassandra.gms.DataStaxFeatureSupport}): ANN options, index hints, SAI optimizer options
+     * and GROUP BY functions, which every node that the query can contact must read.
      */
     public enum NewFeaturePeerVersionCheck
     {

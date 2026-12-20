@@ -50,6 +50,7 @@ import io.netty.util.concurrent.Promise; //checkstyle: permit this import
 import io.netty.util.concurrent.PromiseNotifier;
 import io.netty.util.concurrent.SucceededFuture;
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.gms.PeerCheckCache;
 import org.apache.cassandra.io.util.DataOutputBufferFixed;
 import org.apache.cassandra.net.OutboundConnectionInitiator.Result.MessagingSuccess;
 import org.apache.cassandra.tracing.Tracing;
@@ -1182,6 +1183,8 @@ public class OutboundConnection
                         Channel channel = success.channel;
                         Established established = new Established(success.messagingVersion, channel, payloadAllocator, settings);
                         state = established;
+                        // the checks of the nodes that reads can contact count a connection by whether it's connected
+                        PeerCheckCache.peersChanged();
                         channel.pipeline().addLast("handleExceptionalStates", new ChannelInboundHandlerAdapter() {
                             @Override
                             public void channelInactive(ChannelHandlerContext ctx)
@@ -1481,6 +1484,7 @@ public class OutboundConnection
     {
         assert state == null || state.isEstablished();
         state = Disconnected.dormant(eventLoop.scheduleAtFixedRate(queue::maybePruneExpired, 100L, 100L, TimeUnit.MILLISECONDS));
+        PeerCheckCache.peersChanged();
     }
 
     /**
@@ -1535,6 +1539,7 @@ public class OutboundConnection
                 // start by setting ourselves to definitionally closed
                 State state = this.state;
                 this.state = State.CLOSED;
+                PeerCheckCache.peersChanged();
 
                 try
                 {
