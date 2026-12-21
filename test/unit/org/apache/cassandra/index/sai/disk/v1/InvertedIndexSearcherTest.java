@@ -20,6 +20,7 @@ package org.apache.cassandra.index.sai.disk.v1;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Collection;
+import java.util.Iterator;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -38,6 +39,8 @@ import org.apache.cassandra.index.sai.disk.MemtableTermsIterator;
 import org.apache.cassandra.index.sai.disk.format.IndexComponents;
 import org.apache.cassandra.index.sai.disk.format.IndexDescriptor;
 import org.apache.cassandra.index.sai.disk.format.Version;
+import org.apache.cassandra.index.sai.disk.io.IndexFileUtils;
+import org.apache.cassandra.index.sai.disk.io.TrackingIndexFileUtils;
 import org.apache.cassandra.index.sai.disk.v1.kdtree.KDTreeIndexBuilder;
 import org.apache.cassandra.index.sai.disk.v1.trie.InvertedIndexWriter;
 import org.apache.cassandra.index.sai.iterators.KeyRangeIterator;
@@ -173,6 +176,26 @@ public class InvertedIndexSearcherTest extends SaiRandomizedTest
         catch (IllegalArgumentException e)
         {
             // expected
+        }
+    }
+
+    /** A pattern search that rejects every term of its prefix range leaves no input of the index open. */
+    @Test
+    public void testPatternWithoutAcceptedTermClosesInputs() throws Exception
+    {
+        Iterator<String> values = List.of("apple", "apricot").iterator();
+        List<InvertedIndexBuilder.TermsEnum> termsEnum = InvertedIndexBuilder.buildStringTermsEnum(version, 2, 1, values::next, () -> nextInt(0, 4));
+
+        try (IndexSearcher searcher = buildIndexAndOpenSearcher(2, termsEnum))
+        {
+            TrackingIndexFileUtils tracking = (TrackingIndexFileUtils) IndexFileUtils.instance();
+            int openInputs = tracking.getOpenInputs().size();
+            try (KeyRangeIterator results = searcher.search(new Expression(indexContext)
+                                                            .add(Operator.LIKE_MATCHES, UTF8Type.instance.decompose("a_%z")), null, new QueryContext(), false))
+            {
+                assertFalse(results.hasNext());
+            }
+            assertEquals(openInputs, tracking.getOpenInputs().size());
         }
     }
 

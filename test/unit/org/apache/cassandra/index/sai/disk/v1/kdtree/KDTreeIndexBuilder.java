@@ -163,7 +163,7 @@ public class KDTreeIndexBuilder
 
         final SegmentMetadata metadata;
 
-        IndexContext indexContext = SAITester.createIndexContext("test", Int32Type.instance);
+        IndexContext indexContext = SAITester.createIndexContext("test", type);
         IndexComponents.ForWrite components = indexDescriptor.newPerIndexComponentsForWrite(indexContext);
         try (NumericIndexWriter writer = new NumericIndexWriter(components,
                                                                 TypeUtil.fixedSizeOf(type),
@@ -175,8 +175,13 @@ public class KDTreeIndexBuilder
             final SegmentMetadata.ComponentMetadataMap indexMetas = writer.writeAll(metadataBuilder.intercept(pointValues));
             metadataBuilder.setComponentsMetadata(indexMetas);
             metadataBuilder.setRowIdRange(minSegmentRowId, maxSegmentRowId);
-            metadataBuilder.setTermRange(UTF8Type.instance.fromString("c"),
-                                         UTF8Type.instance.fromString("d"));
+            // the searcher requires the minimum and maximum term of a decimal segment to be as wide as its terms
+            if (type instanceof DecimalType)
+                metadataBuilder.setTermRange(ByteBuffer.allocate(TypeUtil.fixedSizeOf(type)),
+                                             ByteBuffer.allocate(TypeUtil.fixedSizeOf(type)));
+            else
+                metadataBuilder.setTermRange(UTF8Type.instance.fromString("c"),
+                                             UTF8Type.instance.fromString("d"));
             metadataBuilder.setKeyRange(SAITester.TEST_FACTORY.createTokenOnly(Murmur3Partitioner.instance.decorateKey(UTF8Type.instance.fromString("a")).getToken()),
                                         SAITester.TEST_FACTORY.createTokenOnly(Murmur3Partitioner.instance.decorateKey(UTF8Type.instance.fromString("b")).getToken()));
             metadataBuilder.setNumRows(size);
