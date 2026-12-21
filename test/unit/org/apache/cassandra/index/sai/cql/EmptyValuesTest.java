@@ -21,6 +21,7 @@ import org.assertj.core.api.Assertions;
 import org.junit.Test;
 
 import org.apache.cassandra.cql3.CQL3Type;
+import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
@@ -53,12 +54,22 @@ public class EmptyValuesTest extends SAITester
 
         boolean indexed = TypeUtil.isLiteral(type.getType());
 
-        Assertions.assertThat(execute("SELECT * FROM %s WHERE v = ?", EMPTY_BYTE_BUFFER)).hasSize(indexed ? 1 : 0);
+        assertEmptyValueRows(indexed, 1);
 
         execute("INSERT INTO %s (k, v) VALUES (1, ?)", EMPTY_BYTE_BUFFER);
 
-        Assertions.assertThat(execute("SELECT * FROM %s WHERE v = ?", EMPTY_BYTE_BUFFER)).hasSize(indexed ? 2 : 0);
+        assertEmptyValueRows(indexed, 2);
         flush();
-        Assertions.assertThat(execute("SELECT * FROM %s WHERE v = ?", EMPTY_BYTE_BUFFER)).hasSize(indexed ? 2 : 0);
+        assertEmptyValueRows(indexed, 2);
+    }
+
+    /** An index that doesn't index empty values refuses an equality on an empty value, as it can't find its rows. */
+    private void assertEmptyValueRows(boolean indexed, int rows)
+    {
+        String query = "SELECT * FROM %s WHERE v = ?";
+        if (indexed)
+            Assertions.assertThat(execute(query, EMPTY_BYTE_BUFFER)).hasSize(rows);
+        else
+            Assertions.assertThatThrownBy(() -> execute(query, EMPTY_BYTE_BUFFER)).isInstanceOf(InvalidRequestException.class);
     }
 }
