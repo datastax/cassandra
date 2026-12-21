@@ -27,6 +27,7 @@ import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.ClusteringComparator;
 import org.apache.cassandra.db.marshal.ByteBufferAccessor;
 import org.apache.cassandra.dht.IPartitioner;
+import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.index.sai.disk.PrimaryKeyMap;
 import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
 import org.apache.cassandra.index.sai.disk.format.IndexComponents;
@@ -171,6 +172,13 @@ public class WidePrimaryKeyMap extends SkinnyPrimaryKeyMap
     @Override
     public long exactRowIdOrInvertedCeiling(PrimaryKey key)
     {
+        return exactRowIdOrInvertedCeiling(key, true);
+    }
+
+    // The clustering seek finds the ceiling row of the key. checkExact reads and compares the clustering of that row to
+    // return an exact match as is; ceiling, which returns that row either way, passes false and gets it inverted.
+    private long exactRowIdOrInvertedCeiling(PrimaryKey key, boolean checkExact)
+    {
         if (key instanceof PrimaryKeyWithSource)
         {
             PrimaryKeyWithSource pkws = (PrimaryKeyWithSource) key;
@@ -203,7 +211,7 @@ public class WidePrimaryKeyMap extends SkinnyPrimaryKeyMap
 
         // If clusteringRowId points to the next partition, it means the search key is greater
         // than all keys in the current partition. Return the inverted ceiling.
-        if (clusteringRowId >= nextPartitionStart)
+        if (clusteringRowId >= nextPartitionStart || !checkExact)
             return ~clusteringRowId;
 
         Clustering<?> foundClustering = readClusteringKey(clusteringRowId);
@@ -232,7 +240,7 @@ public class WidePrimaryKeyMap extends SkinnyPrimaryKeyMap
     @Override
     public long ceiling(PrimaryKey key)
     {
-        long rowId = exactRowIdOrInvertedCeiling(key);
+        long rowId = exactRowIdOrInvertedCeiling(key, false);
         if (rowId >= 0)
             return rowId;
         else if (rowId == Long.MIN_VALUE)
@@ -261,7 +269,7 @@ public class WidePrimaryKeyMap extends SkinnyPrimaryKeyMap
                 return pkws.getSourceRowId();
         }
 
-        long rowId = exactRowIdOrInvertedCeiling(key);
+        long rowId = exactRowIdOrInvertedCeiling(key, true);
 
         // Exact match
         if (rowId >= 0)
@@ -292,9 +300,9 @@ public class WidePrimaryKeyMap extends SkinnyPrimaryKeyMap
     }
 
     @Override
-    protected PrimaryKey supplier(long sstableRowId)
+    protected PrimaryKey supplier(Token token, long sstableRowId)
     {
-        return primaryKeyFactory.create(readPartitionKey(sstableRowId), readClusteringKey(sstableRowId));
+        return primaryKeyFactory.create(readPartitionKey(token, sstableRowId), readClusteringKey(sstableRowId));
     }
 
     private Clustering<?> readClusteringKey(long sstableRowId)
