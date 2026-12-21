@@ -20,7 +20,6 @@ package org.apache.cassandra.index.sai.disk.v9;
 
 import java.nio.ByteBuffer;
 import java.util.Arrays;
-import java.util.function.BiFunction;
 import java.util.function.LongUnaryOperator;
 
 import javax.annotation.concurrent.NotThreadSafe;
@@ -30,6 +29,7 @@ import org.apache.cassandra.db.BufferDecoratedKey;
 import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.dht.IPartitioner;
+import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.index.sai.disk.PrimaryKeyMap;
 import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
 import org.apache.cassandra.index.sai.disk.format.IndexComponents;
@@ -87,6 +87,7 @@ public class SkinnyPrimaryKeyMap implements PrimaryKeyMap
         protected final KeyLookup partitionKeyReader;
         protected final IPartitioner partitioner;
         protected final V9RowAwarePrimaryKeyFactory primaryKeyFactory;
+        private final long count;
 
         private final FileHandle rowToTokenFile;
         private final FileHandle rowToPartitionFile;
@@ -106,6 +107,7 @@ public class SkinnyPrimaryKeyMap implements PrimaryKeyMap
                 NumericValuesMeta tokensMeta = new NumericValuesMeta(metadataSource.get(perSSTableComponents.get(IndexComponentType.ROW_TO_TOKEN)));
                 rowToTokenFileLocal = perSSTableComponents.get(IndexComponentType.ROW_TO_TOKEN).createFileHandle();
                 this.rowToTokenReaderFactory = new BlockPackedReader(rowToTokenFileLocal, tokensMeta);
+                this.count = tokensMeta.valueCount;
 
                 NumericValuesMeta partitionsMeta = new NumericValuesMeta(metadataSource.get(perSSTableComponents.get(IndexComponentType.ROW_TO_PARTITION)));
                 rowToPartitionFileLocal = perSSTableComponents.get(IndexComponentType.ROW_TO_PARTITION).createFileHandle();
@@ -147,6 +149,12 @@ public class SkinnyPrimaryKeyMap implements PrimaryKeyMap
                                            primaryKeyFactory,
                                            sstableId,
                                            hasStaticColumns);
+        }
+
+        @Override
+        public long count()
+        {
+            return count;
         }
 
         @Override
@@ -196,8 +204,8 @@ public class SkinnyPrimaryKeyMap implements PrimaryKeyMap
     @Override
     public PrimaryKey primaryKeyFromRowId(long sstableRowId)
     {
-        long token = rowIdToTokenArray.get(sstableRowId);
-        return primaryKeyFactory.createDeferred(partitioner.getTokenFactory().fromLongValue(token), () -> supplier(sstableRowId));
+        Token token = partitioner.getTokenFactory().fromLongValue(rowIdToTokenArray.get(sstableRowId));
+        return primaryKeyFactory.createDeferred(token, () -> supplier(token, sstableRowId));
     }
 
     @Override
@@ -220,7 +228,7 @@ public class SkinnyPrimaryKeyMap implements PrimaryKeyMap
      */
     protected long lookupRowId(PrimaryKey key,
                                LongUnaryOperator tokenLookup,
-                               BiFunction<PrimaryKey, Long, Long> collisionDetection)
+                               CollisionDetection collisionDetection)
     {
         if (key instanceof PrimaryKeyWithSource)
         {
@@ -231,7 +239,12 @@ public class SkinnyPrimaryKeyMap implements PrimaryKeyMap
         long rowId = tokenLookup.applyAsLong(key.token().getLongValue());
         if (key.isTokenOnly() || rowId < 0)
             return rowId;
-        return collisionDetection.apply(key, rowId);
+        return collisionDetection.rowId(key, rowId);
+    }
+
+    protected interface CollisionDetection
+    {
+        long rowId(PrimaryKey key, long tokenRowId);
     }
 
     @Override
@@ -310,15 +323,14 @@ public class SkinnyPrimaryKeyMap implements PrimaryKeyMap
         return ByteBufferUtil.compareUnsigned(readPartitionKeyBytes(sstableRowId), key.partitionKey().getKey());
     }
 
-    protected PrimaryKey supplier(long sstableRowId)
+    protected PrimaryKey supplier(Token token, long sstableRowId)
     {
-        return primaryKeyFactory.create(readPartitionKey(sstableRowId), Clustering.EMPTY);
+        return primaryKeyFactory.create(readPartitionKey(token, sstableRowId), Clustering.EMPTY);
     }
 
-    protected DecoratedKey readPartitionKey(long sstableRowId)
+    protected DecoratedKey readPartitionKey(Token token, long sstableRowId)
     {
-        ByteBuffer keyBuffer = readPartitionKeyBytes(sstableRowId);
-        return new BufferDecoratedKey(partitioner.getToken(keyBuffer), keyBuffer);
+        return new BufferDecoratedKey(token, readPartitionKeyBytes(sstableRowId));
     }
 
     private ByteBuffer readPartitionKeyBytes(long sstableRowId)
