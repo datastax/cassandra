@@ -227,6 +227,31 @@ Upgrading
       minimum and maximum values are 24 bytes long can't be told apart and returns wrong results. HCD 1.x can't read the
       DESC decimal indexes written by this release: rebuild them on the HCD 1.x nodes that receive such SSTables by
       streaming, and after rolling back to HCD 1.x.
+    - SAI versions per table:
+      - A table with an SAI index that the configured SAI version (cassandra.sai.latest.version or the version
+        selector) can't write, such as a vector index with version aa or ba, writes in the newest version of the
+        complete per-SSTable SAI components of its SSTables instead, or in ga, the newest version this release writes,
+        if there are none or that version can't write its indexes either. Before, the flushes and compactions of such a
+        table failed, and after a restart its vector index could fail to initialize, as valid vector components were
+        checked against the configured version. An INFO message names each change of a table's version.
+      - A version selector that changes the version at runtime takes effect for a table from its next memtable and its
+        next flush or compaction, each SSTable in one version. The default selector reads
+        cassandra.sai.latest.version at startup, so changing that property needs a restart.
+      - A vector index created while a newer version was configured keeps working after the version is set back to aa.
+        CREATE INDEX of a vector index is accepted with such a version, unless the SSTables of the table have SAI
+        components in a version without vector support (before ca): then upgrade the table as below, and create the
+        index, or rebuild it if it is already defined.
+      - While the table's version, or a memtable or SSTable index of an index that a query uses (also outside the range
+        it reads), is the partition-aware version aa, a replica refuses BM25 and ANN ordering on a table with
+        clustering columns, and the client gets a read failure with the reason FEATURE_NEEDS_INDEX_REBUILD.
+      - A replica refuses BM25 ordering the same way, with any hybrid sort order, while a live memtable index of the
+        ordering index, or one of its SSTable indexes in the range the query reads, is older than ec. When the table's
+        version on the coordinator is older than ec, the coordinator refuses BM25 ordering with an
+        InvalidRequestException that names the upgrade steps instead of a rebuild.
+      - After the selected version changed to aa, an ORDER BY on a regular column could return the first row of a
+        partition instead of the row an index identified; the query now reads the row the index identified.
+      - To upgrade the SAI files of a table, on every replica: select the version (ca or later for vector indexes, ec
+        or later for BM25, ba or later to upgrade from aa), run nodetool flush for the table, then nodetool upgradesstables -a.
 
 5.0.7
 ======

@@ -59,7 +59,6 @@ import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.internal.CollatedViewIndexBuilder;
-import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.transactions.IndexTransaction;
 import org.apache.cassandra.io.sstable.Component;
 import org.apache.cassandra.io.sstable.Descriptor;
@@ -1089,7 +1088,7 @@ public interface Index
          * Returns the set of sstable-attached components that this group will create for a newly flushed sstable.
          * </p>
          * Note that the result of this method is only valid for newly flushed/written sstables as the components
-         * returned will assume a version of {@link Version#current(String)} and a generation of 0. SSTables for which
+         * returned will assume the version of new sstables of the table and a generation of 0. SSTables for which
          * some index have been rebuild may have index components that do not match what this method return in
          * particular.
          */

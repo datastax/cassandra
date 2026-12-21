@@ -223,7 +223,8 @@ public class MemtableIndexWriter implements PerIndexWriter
 
     private boolean writeFrequencies()
     {
-        return indexContext().isAnalyzed() && indexContext().version().onOrAfter(Version.BM25_EARLIEST);
+        // The components have the version of the memtable index, which the table's version can have changed from.
+        return indexContext().isAnalyzed() && perIndexComponents.version().onOrAfter(Version.BM25_EARLIEST);
     }
 
     private void flushVectorIndex(DecoratedKey minKey, DecoratedKey maxKey, long startTime, Stopwatch stopwatch) throws IOException
