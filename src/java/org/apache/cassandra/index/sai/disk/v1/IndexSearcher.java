@@ -29,7 +29,9 @@ import org.apache.cassandra.db.RegularAndStaticColumns;
 import org.apache.cassandra.db.Slice;
 import org.apache.cassandra.db.Slices;
 import org.apache.cassandra.db.filter.ColumnFilter;
+import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.db.rows.Unfiltered;
 import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.QueryContext;
@@ -128,26 +130,35 @@ public abstract class IndexSearcher implements Closeable, SegmentOrdering
             {
                 // Each key costs an SSTable read, so check the query timeout before each one.
                 context.checkpoint();
-                var slices = Slices.with(indexContext.comparator(), Slice.make(key.clustering()));
-                // TODO if we end up needing to read the row still, is it better to store offset and use reader.unfilteredAt?
-                try (var iter = reader.rowIterator(key.partitionKey(), slices, columnFilter, false, SSTableReadsListener.NOOP_LISTENER))
-                {
-                    if (iter.hasNext())
-                    {
-                        var row = (Row) iter.next();
-                        assert !iter.hasNext();
-                        var cell = row.getCell(indexContext.getDefinition());
-                        if (cell == null)
-                            return null;
-                        // We encode the bytes to make sure they compare correctly.
-                        var byteComparable = encode(cell.buffer());
-                        return new PrimaryKeyWithByteComparable(indexContext, reader.descriptor.id, key, byteComparable);
-                    }
-                }
-                return null;
+                var cell = readColumn(reader, key);
+                if (cell == null)
+                    return null;
+                // We encode the bytes to make sure they compare correctly.
+                var byteComparable = encode(cell.buffer());
+                return new PrimaryKeyWithByteComparable(indexContext, reader.descriptor.id, key, byteComparable);
             },
             Runnables.doNothing()
         );
+    }
+
+    /**
+     * Reads the indexed column of the row with the given key from the given SSTable, or null if it has none.
+     */
+    protected Cell<?> readColumn(SSTableReader sstable, PrimaryKey primaryKey)
+    {
+        var slices = Slices.with(indexContext.comparator(), Slice.make(primaryKey.clustering()));
+        // TODO if we end up needing to read the row still, is it better to store offset and use reader.unfilteredAt?
+        try (var rowIterator = sstable.rowIterator(primaryKey.partitionKey(), slices, columnFilter, false, SSTableReadsListener.NOOP_LISTENER))
+        {
+            while (rowIterator.hasNext())
+            {
+                Unfiltered unfiltered = rowIterator.next();
+                // A range tombstone covering the row adds its markers to the slice, so skip non-row unfiltereds.
+                if (unfiltered.isRow())
+                    return ((Row) unfiltered).getCell(indexContext.getDefinition());
+            }
+            return null;
+        }
     }
 
     private ByteComparable encode(ByteBuffer input)

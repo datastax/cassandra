@@ -290,9 +290,12 @@ public class IndexContext
 
         long start = nanoTime();
 
+        // Use nowInSecs = 0, as update() does for the old row: a cell can arrive expired (a hint, a replayed write, a
+        // TTL of one second), and update() later hands it back as the old value. Skipping it would make a TTL refresh
+        // look like a no-op and leave the row unindexed. Post-filtering discards expired matches.
         if (isNonFrozenCollection())
         {
-            Iterator<ByteBuffer> bufferIterator = getValuesOf(row, FBUtilities.nowInSeconds());
+            Iterator<ByteBuffer> bufferIterator = getValuesOf(row, 0);
             if (bufferIterator != null)
             {
                 while (bufferIterator.hasNext())
@@ -304,7 +307,7 @@ public class IndexContext
         }
         else
         {
-            ByteBuffer value = getValueOf(key, row, FBUtilities.nowInSeconds());
+            ByteBuffer value = getValueOf(key, row, 0);
             target.index(key, row.clustering(), value, mt, opGroup);
         }
         indexMetrics.flatMap(metrics -> metrics.memtableIndexWriteLatency).ifPresent(timer ->
@@ -430,17 +433,17 @@ public class IndexContext
         // Use 0 for nowInSecs to get the value(s) from the oldRow regardless of its liveness status. To get to this point,
         // C* has already determined this is the current represntation of the oldRow in the memtable, and that means
         // we need to add the newValue to the index and remove the oldValue from it, even if it has already expired via
-        // TTL.
+        // TTL. Read the new row with nowInSecs = 0 as well. It may be the old row on the next update.
         if (isNonFrozenCollection())
         {
             Iterator<ByteBuffer> oldValues = getValuesOf(oldRow, 0);
-            Iterator<ByteBuffer> newValues = getValuesOf(newRow, FBUtilities.nowInSeconds());
+            Iterator<ByteBuffer> newValues = getValuesOf(newRow, 0);
             target.update(key, oldRow.clustering(), oldValues, newValues, memtable, opGroup);
         }
         else
         {
             ByteBuffer oldValue = getValueOf(key, oldRow, 0);
-            ByteBuffer newValue = getValueOf(key, newRow, FBUtilities.nowInSeconds());
+            ByteBuffer newValue = getValueOf(key, newRow, 0);
             target.update(key, oldRow.clustering(), oldValue, newValue, memtable, opGroup);
         }
     }

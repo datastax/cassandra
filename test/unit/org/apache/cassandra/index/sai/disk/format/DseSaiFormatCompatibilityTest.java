@@ -176,11 +176,12 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
 
     /**
      * The facts that follow from the postings, compared through them instead: the root, offset and length of the
-     * terms and postings in their files, and, for {@code aa}, the row count and the row id bounds, and so the max key:
-     * this tree's last posting is the one kept at the static row of partition 3, the last partition in token order
-     * ({@link #assertAaPostings}).
+     * terms and postings in their files; for {@code ca}, the row count, which counts the posting of (2, ck1) that
+     * DSE keeps ({@link #assertCaPostings}); and, for {@code aa}, the row count and the row id bounds, and so the max
+     * key: this tree's last posting is the one kept at the static row of partition 3, the last partition in token
+     * order ({@link #assertAaPostings}).
      */
-    private static final Set<String> CA_RELAXED = Set.of(".componentLayout");
+    private static final Set<String> CA_RELAXED = Set.of(".componentLayout", ".numRows");
     private static final Set<String> AA_RELAXED = Set.of(".componentLayout", ".numRows", ".minSSTableRowId",
                                                          ".maxSSTableRowId", ".maxKey");
     /**
@@ -778,7 +779,8 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
     /**
      * The postings of our {@code ca} files are a subset of DSE's: DSE keeps a posting for the value of a cell deleted
      * after it was indexed, (2, ck1) with {@code 'val3'}, while this tree removes it from the memtable index when the
-     * cell is deleted. Queries are not affected: the row read through that posting holds no such value.
+     * cell is deleted. Queries are not affected: the row read through that posting holds no such value. Each file
+     * counts the rows of its own postings.
      */
     private static void assertCaPostings(IndexFiles ours, IndexFiles dse, Map<List<Object>, String> live)
     {
@@ -801,6 +803,8 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
             }
         }
         assertThat(missing).isEqualTo(Map.of("val3", List.of("97=2:ck1")));
+        assertThat(ours.numRows()).as("our row count").isEqualTo(ours.postingCount());
+        assertThat(dse.numRows()).as("DSE's row count").isEqualTo(dse.postingCount());
     }
 
     /** The row id bounds of each segment are those of its postings, and the max key that of the last one. */
