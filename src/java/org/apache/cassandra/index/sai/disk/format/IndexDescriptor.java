@@ -196,6 +196,9 @@ public class IndexDescriptor
      * <p>
      * Please note that the final sstable may not contain all of these components, as some may be empty or not written
      * due to the specific of the flush, but this should be a superset of the components written.
+     * <p>
+     * A version selector can also change the version written before the writer starts, so the writer replaces these
+     * with the components it wrote.
      */
     public static Set<Component> componentsForNewlyFlushedSSTable(Collection<StorageAttachedIndex> indices, Version version, boolean hasClustering)
     {
@@ -209,21 +212,10 @@ public class IndexDescriptor
         return components;
     }
 
-    /**
-     * The set of per-index components _expected_ to be written for a newly flushed sstable for the provided index.
-     * <p>
-     * This is a subset of {@link #componentsForNewlyFlushedSSTable(Collection, Version, boolean)} and has the same caveats.
-     */
-    public static Set<Component> perIndexComponentsForNewlyFlushedSSTable(IndexContext context)
-    {
-        return addPerIndexComponentsForNewlyFlushedSSTable(new HashSet<>(), ComponentsBuildId.forNewSSTable(context.version()), context);
-    }
-
-    private static Set<Component> addPerIndexComponentsForNewlyFlushedSSTable(Set<Component> addTo, ComponentsBuildId buildId, IndexContext context)
+    private static void addPerIndexComponentsForNewlyFlushedSSTable(Set<Component> addTo, ComponentsBuildId buildId, IndexContext context)
     {
         for (IndexComponentType component : buildId.version().onDiskFormat().perIndexComponentTypes(context))
             addTo.add(customComponentFor(buildId, component, context));
-        return addTo;
     }
 
     private static Component customComponentFor(ComponentsBuildId buildId, IndexComponentType componentType, @Nullable IndexContext context)
