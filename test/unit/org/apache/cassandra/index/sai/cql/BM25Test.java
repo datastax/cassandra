@@ -1082,8 +1082,8 @@ public class BM25Test extends SAITester
     public void testOrderByPartitionKey()
     {
         createTable("CREATE TABLE %s (k text PRIMARY KEY)");
-        assertInvalidMessage("Cannot create secondary index on the only partition key column k",
-                             "CREATE CUSTOM INDEX ON %s(k) USING 'StorageAttachedIndex'");
+        assertInvalidMessage("SAI indexes with an analyzer or on vectors cannot be created on the only partition key column k",
+                             "CREATE CUSTOM INDEX ON %s(k) USING 'StorageAttachedIndex' WITH OPTIONS = { 'index_analyzer': 'standard' }");
     }
 
     @Test

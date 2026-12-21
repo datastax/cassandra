@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.lang.invoke.MethodHandles;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -543,6 +544,10 @@ public class V2VectorIndexSearcher extends IndexSearcher
             // (if most of the keys belong to this sstable, bsearch will actually be slower)
             var comparisonsSavedByBsearch = new QuickSlidingWindowReservoir(10);
             boolean preferSeqScanToBsearch = false;
+            // The key of a static row compares equal to the row keys of its partition. A static vector is in the static
+            // row, which the row keys map to; other vectors are in the rows, so the static row's key goes before them.
+            boolean isStaticVector = indexContext.getDefinition().isStatic();
+            Comparator<PrimaryKey> keyOrder = isStaticVector ? Comparator.naturalOrder() : PrimaryKey.STATIC_BEFORE_ROWS;
 
             for (int i = 0; i < keysInRange.size();)
             {
@@ -568,13 +573,13 @@ public class V2VectorIndexSearcher extends IndexSearcher
                     // we find one at least as large as the ceiling key
                     if (preferSeqScanToBsearch)
                     {
-                        int keysToSkip = 1; // We already know that the PK at index i is not equal to the ceiling PK.
+                        int keysToSkip = 1; // The PK at index i isn't in this sstable, so it isn't the ceiling row.
                         int cmp = 1; // Need to initialize. The value is irrelevant.
                         for ( ; i + keysToSkip < keysInRange.size(); keysToSkip++)
                         {
                             context.checkpointPeriodically(keysToSkip);
                             var nextPrimaryKey = keysInRange.get(i + keysToSkip);
-                            cmp = nextPrimaryKey.compareTo(ceilingPrimaryKey);
+                            cmp = keyOrder.compare(nextPrimaryKey, ceilingPrimaryKey);
                             if (cmp >= 0)
                                 break;
                         }
@@ -585,16 +590,18 @@ public class V2VectorIndexSearcher extends IndexSearcher
                     else
                     {
                         // Use a sublist to only search the remaining primary keys in range.
-                        List<PrimaryKey> keysRemaining = keysInRange.subList(i, keysInRange.size());
-                        int nextIndexForCeiling = Collections.binarySearch(keysRemaining, ceilingPrimaryKey);
+                        // The PK at index i isn't in this sstable, so start after it, unless it maps to the static row.
+                        int from = isStaticVector ? i : i + 1;
+                        List<PrimaryKey> keysRemaining = keysInRange.subList(from, keysInRange.size());
+                        int nextIndexForCeiling = Collections.binarySearch(keysRemaining, ceilingPrimaryKey, keyOrder);
                         if (nextIndexForCeiling < 0)
                             // We got the inversion of the insertion point. Invert it to get the insertion point.
                             nextIndexForCeiling = ~nextIndexForCeiling;
                         else
                             ceilingPrimaryKeyMatchesKeyInRange = true;
 
-                        comparisonsSavedByBsearch.update(nextIndexForCeiling - (int) ceil(logBase2(keysRemaining.size())));
-                        i += nextIndexForCeiling;
+                        comparisonsSavedByBsearch.update(from - i + nextIndexForCeiling - (int) ceil(logBase2(keysInRange.size() - i)));
+                        i = from + nextIndexForCeiling;
                     }
 
                     // update our estimate
@@ -603,7 +610,7 @@ public class V2VectorIndexSearcher extends IndexSearcher
                     if (ceilingPrimaryKeyMatchesKeyInRange)
                         sstableRowId = ceilingRowId;
                     else
-                        continue; // without incrementing i further. ceilingPrimaryKey is less than the PK at index i.
+                        continue; // without incrementing i further. ceilingPrimaryKey isn't the row of the PK at index i
                 }
                 // Increment here to simplify the sstableRowId < 0 logic.
                 i++;

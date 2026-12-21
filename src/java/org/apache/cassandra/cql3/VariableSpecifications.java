@@ -20,6 +20,7 @@ package org.apache.cassandra.cql3;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.Supplier;
 
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
@@ -29,6 +30,7 @@ public class VariableSpecifications
     private final List<ColumnIdentifier> variableNames;
     private final List<ColumnSpecification> specs;
     private final ColumnMetadata[] targetColumns;
+    private boolean ignorePartitionKeyTargets;
 
     public VariableSpecifications(List<ColumnIdentifier> variableNames)
     {
@@ -85,9 +87,27 @@ public class VariableSpecifications
         return partitionKeyPositions;
     }
 
+    /**
+     * Prepares a restriction whose bind markers don't hold the partition key of the statement, such as one nested
+     * under OR, so that they aren't reported as the partition key bind indexes.
+     */
+    public <T> T withoutPartitionKeyTargets(Supplier<T> prepare)
+    {
+        boolean previous = ignorePartitionKeyTargets;
+        ignorePartitionKeyTargets = true;
+        try
+        {
+            return prepare.get();
+        }
+        finally
+        {
+            ignorePartitionKeyTargets = previous;
+        }
+    }
+
     public void add(int bindIndex, ColumnSpecification spec)
     {
-        if (spec instanceof ColumnMetadata)
+        if (spec instanceof ColumnMetadata && !(ignorePartitionKeyTargets && ((ColumnMetadata) spec).isPartitionKey()))
             targetColumns[bindIndex] = (ColumnMetadata) spec;
 
         ColumnIdentifier bindMarkerName = variableNames.get(bindIndex);
