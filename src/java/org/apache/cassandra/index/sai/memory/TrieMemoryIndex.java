@@ -941,8 +941,8 @@ public class TrieMemoryIndex extends MemoryIndex
         AbstractType<?> termType = indexContext.getValidator();
         ByteComparable minTermComparable = version.onDiskFormat().encodeForTrie(minTerm, termType);
         ByteComparable maxTermComparable = version.onDiskFormat().encodeForTrie(maxTerm, termType);
-        // The min/max terms are tracked with the comparator of the column type, which for a reversed (DESC
-        // clustering) column is the reverse of the byte order of the trie and of the query bounds: order them.
+        // The min/max terms are tracked with TypeUtil#compare, which for most types of a reversed (DESC clustering)
+        // column is the reverse of the byte order of the trie and of the query bounds: order them.
         BigDecimal minTermValue = toBigDecimal(minTermComparable);
         BigDecimal maxTermValue = toBigDecimal(maxTermComparable);
         BigDecimal indexLowerBound = minTermValue.min(maxTermValue);
