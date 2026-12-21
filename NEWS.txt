@@ -103,13 +103,14 @@ Behaviour that differs from HCD 1.2:
 New features
 ------------
     - Storage-attached indexes (SAI) on string columns support LIKE restrictions with the '%' and '_' wildcards
-      and optional escaping with ESCAPE, e.g. LIKE 'a!_%' ESCAPE '!'. Indexes with an analyzer ('case_sensitive':
-      false, 'normalize', 'ascii', 'index_analyzer', 'query_analyzer') don't serve these restrictions. No index
+      and optional escaping with ESCAPE, e.g. LIKE 'a!_%' ESCAPE '!'. Indexes with an analyzer ('index_analyzer',
+      'case_sensitive': false, 'normalize': true or 'ascii': true) don't serve these restrictions. No index
       rebuild, new index version or messaging change is needed.
     - SAI indexes serve range restrictions (<, <=, >, >=) and the inequalities (!=, NOT IN) on text, ascii, boolean
       and uuid columns. Strings are ordered by their bytes (code points, no collation). Indexes with an analyzer
-      ('case_sensitive': false, 'normalize', 'ascii', 'index_analyzer', 'query_analyzer') don't serve these
-      restrictions. No index rebuild, new index version or messaging change is needed.
+      ('index_analyzer', 'case_sensitive': false, 'normalize': true or 'ascii': true) don't serve these restrictions.
+      No index rebuild, new index version or messaging change is needed, except for the zero-byte values of DESC
+      clustering columns (see Upgrading).
 
 Upgrading
 ---------
@@ -119,6 +120,9 @@ Upgrading
       match more rows; use ESCAPE to match them literally.
     - Use LIKE on SAI-indexed columns only once all nodes are upgraded: older replicas don't serve it from the index
       and filter it with the old semantics.
+    - SAI indexes on boolean columns match the stored true values other than 0x01, as filtering does: = true,
+      IN (true), CONTAINS true, CONTAINS KEY true and the ranges find them. A true query value other than 0x01, such as
+      blobAsBoolean(0x05), matches all the true values too.
     - Use range and inequality restrictions on SAI-indexed text, ascii, boolean and uuid columns only once all nodes
       are upgraded: older replicas don't serve them from the index.
     - SAI queries that restrict a column with an index on a non-literal type, such as int, uuid or inet, by an empty
