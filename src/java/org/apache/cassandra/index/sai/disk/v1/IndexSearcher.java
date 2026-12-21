@@ -159,16 +159,27 @@ public abstract class IndexSearcher implements Closeable, SegmentOrdering
     protected KeyRangeIterator toPrimaryKeyIterator(PostingList postingList, QueryContext queryContext) throws IOException
     {
         if (postingList == null || postingList.size() == 0)
+        {
+            FileUtils.closeQuietly(postingList);
             return KeyRangeIterator.empty();
+        }
 
-        IndexSearcherContext searcherContext = new IndexSearcherContext(metadata.minKey,
-                                                                        metadata.maxKey,
-                                                                        metadata.minSSTableRowId,
-                                                                        metadata.maxSSTableRowId,
-                                                                        metadata.segmentRowIdOffset,
-                                                                        queryContext,
-                                                                        postingList);
-        return new PostingListKeyRangeIterator(indexContext, primaryKeyMapFactory.newPerSSTablePrimaryKeyMap(), searcherContext);
+        try
+        {
+            IndexSearcherContext searcherContext = new IndexSearcherContext(metadata.minKey,
+                                                                            metadata.maxKey,
+                                                                            metadata.minSSTableRowId,
+                                                                            metadata.maxSSTableRowId,
+                                                                            metadata.segmentRowIdOffset,
+                                                                            queryContext,
+                                                                            postingList);
+            return new PostingListKeyRangeIterator(indexContext, primaryKeyMapFactory.newPerSSTablePrimaryKeyMap(), searcherContext);
+        }
+        catch (Throwable t)
+        {
+            FileUtils.closeQuietly(postingList);
+            throw t;
+        }
     }
 
     protected CloseableIterator<PrimaryKeyWithSortKey> toMetaSortedIterator(CloseableIterator<? extends RowIdWithMeta> rowIdIterator, QueryContext queryContext) throws IOException
