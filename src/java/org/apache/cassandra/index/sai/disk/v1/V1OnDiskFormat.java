@@ -196,8 +196,15 @@ public class V1OnDiskFormat implements OnDiskFormat
     {
         IndexContext context = index.getIndexContext();
         IndexComponents.ForWrite perIndexComponents = indexDescriptor.newPerIndexComponentsForWrite(context);
-        // If we're not flushing or we haven't yet started the initialization build, flush from SSTable contents.
-        if (tracker.opType() != OperationType.FLUSH || !index.canFlushFromMemtableIndex())
+        // Build the index from the SSTable's rows instead of writing the memtable index if this isn't a flush, the
+        // initial build hasn't started yet, or the components are written in another version than the memtable
+        // index's. The index context, and so its memtable index, keeps the version it was loaded with, while the
+        // SSTable's components take the version selected for the keyspace when the flush starts, which a version
+        // selector can change at runtime. A memtable index written into components of another version can miss rows,
+        // such as an analyzed index across version ec.
+        if (tracker.opType() != OperationType.FLUSH
+            || !index.canFlushFromMemtableIndex()
+            || !perIndexComponents.version().equals(context.version()))
         {
             NamedMemoryLimiter limiter = SEGMENT_BUILD_MEMORY_LIMITER;
             logger.debug(index.getIndexContext().logMessage("Starting a compaction index build. Global segment memory usage: {}"),

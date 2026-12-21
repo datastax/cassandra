@@ -28,8 +28,10 @@ import org.junit.runners.Parameterized;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.index.sai.SAIUtil;
+import org.apache.cassandra.index.sai.SSTableIndex;
 import org.apache.cassandra.index.sai.StorageAttachedIndexGroup;
 import org.apache.cassandra.index.sai.disk.format.Version;
+import org.apache.cassandra.index.sai.disk.v1.Segment;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -109,7 +111,7 @@ public class CreateIndexWithNewVersionTest extends SAITester
         flush();
 
         // Create an index with the initial version.
-        createIndex("CREATE CUSTOM INDEX ON %s(a) USING 'StorageAttachedIndex'");
+        String indexA = createIndex("CREATE CUSTOM INDEX ON %s(a) USING 'StorageAttachedIndex'");
         verifySAIVersionInUse(initialVersion);
         StorageAttachedIndexGroup group = StorageAttachedIndexGroup.getIndexGroup(getCurrentColumnFamilyStore());
         assertThat(group).isNotNull();
@@ -120,9 +122,10 @@ public class CreateIndexWithNewVersionTest extends SAITester
         // The new per-index components will be created in the new version only if it's the same as the initial version.
         // Otherwise, they will use the old version, so all the index components of a sstable are in the same version.
         SAIUtil.setCurrentVersion(upgradeVersion);
-        createIndex("CREATE CUSTOM INDEX ON %s(b) USING 'StorageAttachedIndex'");
+        String indexB = createIndex("CREATE CUSTOM INDEX ON %s(b) USING 'StorageAttachedIndex'");
         verifySAIVersionInUse(initialVersion);
         assertThat(group.getMinVersion()).isEqualTo(initialVersion);
+        assertTermsDistributionVersion(indexB, initialVersion);
 
         // Add some more data, and flush it to a new sstable.
         execute("INSERT INTO %s (k, c, a, b) VALUES (?, ?, ?, ?)", 2, 0, 0, 0);
@@ -147,6 +150,8 @@ public class CreateIndexWithNewVersionTest extends SAITester
         upgradeSSTables();
         verifySAIVersionInUse(upgradeVersion);
         assertThat(group.getMinVersion()).isEqualTo(upgradeVersion);
+        assertTermsDistributionVersion(indexA, upgradeVersion);
+        assertTermsDistributionVersion(indexB, upgradeVersion);
         verifyQueries();
 
         // Add another sstable with the initial version again
@@ -214,5 +219,21 @@ public class CreateIndexWithNewVersionTest extends SAITester
                                 row(0, 3, 1, 1),
                                 row(1, 3, 1, 1),
                                 row(2, 3, 1, 1));
+    }
+
+    // The terms distribution, recorded since EB, embeds the version of the components of its segment.
+    private void assertTermsDistributionVersion(String indexName, Version version)
+    {
+        if (!version.onOrAfter(Version.EB))
+            return;
+        for (SSTableIndex index : getIndexContext(indexName).getView().getIndexes())
+        {
+            assertThat(index.getSegments()).isNotEmpty();
+            for (Segment segment : index.getSegments())
+            {
+                assertThat(segment.metadata).isNotNull();
+                assertThat(segment.metadata.termsDistribution.indexVersion).isEqualTo(version);
+            }
+        }
     }
 }
