@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 import org.apache.commons.lang.reflect.FieldUtils;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Ignore;
 import org.junit.runner.RunWith;
@@ -37,6 +38,8 @@ import io.github.jbellis.jvector.vector.ArrayVectorFloat;
 import io.github.jbellis.jvector.vector.VectorSimilarityFunction;
 import io.github.jbellis.jvector.vector.VectorizationProvider;
 import io.github.jbellis.jvector.vector.types.VectorTypeSupport;
+import org.apache.cassandra.config.CassandraRelevantProperties;
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.index.sai.IndexContext;
@@ -64,6 +67,24 @@ public class VectorTester extends SAITester
         setMaxBruteForceRows(n);
         // override the global holes allowed so that the one-to-many path gets exercised
         V5VectorPostingsWriter.GLOBAL_HOLES_ALLOWED = 1.0;
+    }
+
+    @After
+    public void resetParallelEncodingWriting()
+    {
+        // Some tests enable parallel graph writing together with FusedPQ. Restore the default (disabled) so the
+        // static flag does not leak into other test classes running in the same JVM.
+        SAIUtil.setParallelEncodingWriting(false);
+    }
+
+    @After
+    public void resetVectorSearchSettings()
+    {
+        // Restore what setup() overrides, so it does not leak into other test classes running in the same JVM.
+        setMaxBruteForceRows(Integer.MAX_VALUE);
+        V2VectorIndexSearcher.BRUTE_FORCE_EXPENSE_FACTOR = DatabaseDescriptor.getAnnBruteForceExpenseFactor();
+        V5VectorPostingsWriter.GLOBAL_HOLES_ALLOWED =
+            CassandraRelevantProperties.SAI_VECTOR_ORDINAL_HOLE_DENSITY_LIMIT.getDouble();
     }
 
     public static void setMaxBruteForceRows(int n)
