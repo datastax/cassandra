@@ -100,10 +100,10 @@ public class PostingListKeyRangeIterator extends KeyRangeIterator
         if (indexContext.getDefinition().isStatic())
             nextKey = nextKey.forStaticRow();
 
-        // If skipToKey is equal to nextKey, we take the nextKey because in practice, it is greater than or equal
-        // to the skipToKey. This is because token only PKs are considered equal to all PKs with the same token,
-        // and for a range query, we first skip on the token-only PK.
-        if (skipToKey != null && skipToKey.compareTo(nextKey) > 0)
+        // A target equal to skipToKey replaces it only if it is more specific: a token only key is equal to all the
+        // keys of its token, and for a range query we first skip on the token only key, but a static key is also equal
+        // to the rows of its partition, and replacing a row with it would return the rows before that row.
+        if (skipToKey != null && !isPastSkipTarget(nextKey, skipToKey))
             return;
 
         skipToKey = nextKey;

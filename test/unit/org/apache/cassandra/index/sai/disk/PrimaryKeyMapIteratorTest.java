@@ -16,13 +16,21 @@
 
 package org.apache.cassandra.index.sai.disk;
 
+import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Iterators;
 import org.junit.Test;
 
+import org.apache.cassandra.Util;
+import org.apache.cassandra.db.Clustering;
+import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.PartitionPosition;
 import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.index.sai.IndexContext;
@@ -30,11 +38,12 @@ import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.index.sai.SSTableContext;
 import org.apache.cassandra.index.sai.disk.format.IndexDescriptor;
 import org.apache.cassandra.index.sai.iterators.KeyRangeIterator;
+import org.apache.cassandra.index.sai.utils.PrimaryKey;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-public class PrimaryKeyMapIteratorTest extends SAITester.Versioned.RowAware
+public class PrimaryKeyMapIteratorTest extends SAITester.Versioned
 {
     @Test
     public void testSkipToRangeStartBeforeFirstKey() throws Throwable
@@ -70,5 +79,122 @@ public class PrimaryKeyMapIteratorTest extends SAITester.Versioned.RowAware
                 assertThat(Iterators.size(keys)).isEqualTo(rows);
             }
         }
+    }
+
+    /**
+     * Once a skip went past the last row, a skip to a smaller key must not restart the iterator.
+     */
+    @Test
+    public void testSkipToSmallerKeyAfterTheEnd() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int, c int, v int, PRIMARY KEY (k, c))");
+        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
+        for (int k = 0; k < 10; k++)
+            execute("INSERT INTO %s (k, c, v) VALUES (?, 0, 0)", k);
+        flush();
+
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        try (SSTableContext context = sstableContext(cfs);
+             KeyRangeIterator iterator = PrimaryKeyMapIterator.create(context, allData(cfs)))
+        {
+            PrimaryKey.Factory factory = context.primaryKeyFactory();
+            iterator.skipTo(factory.createTokenOnly(cfs.getPartitioner().getMaximumToken()));
+            iterator.skipTo(factory.createTokenOnly(cfs.getPartitioner().getMinimumToken()));
+            assertThat(iterator.hasNext()).isFalse();
+        }
+    }
+
+    /**
+     * Two skips with no key read in between, to rows before the first row of a partition, return all its rows.
+     */
+    @Test
+    public void testIncreasingSkipsWithoutRead() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int, c int, v int, PRIMARY KEY (k, c))");
+        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
+        execute("INSERT INTO %s (k, c, v) VALUES (0, 3, 0)");
+        execute("INSERT INTO %s (k, c, v) VALUES (0, 4, 0)");
+        flush();
+
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        DecoratedKey key = cfs.decorateKey(Int32Type.instance.decompose(0));
+        try (SSTableContext context = sstableContext(cfs);
+             KeyRangeIterator iterator = PrimaryKeyMapIterator.create(context, allData(cfs)))
+        {
+            PrimaryKey.Factory factory = context.primaryKeyFactory();
+            iterator.skipTo(factory.create(key, Clustering.make(Int32Type.instance.decompose(1))));
+            iterator.skipTo(factory.create(key, Clustering.make(Int32Type.instance.decompose(2))));
+            assertThat(Iterators.size(iterator)).isEqualTo(2);
+        }
+    }
+
+    /**
+     * A skip below the start of the range of the iterator returns the first key of the range.
+     */
+    @Test
+    public void testSkipBelowTheStartOfTheRange() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int, c int, v int, PRIMARY KEY (k, c))");
+        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
+        for (int k = 0; k < 10; k++)
+            execute("INSERT INTO %s (k, c, v) VALUES (?, 0, 0)", k);
+        flush();
+
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        List<DecoratedKey> keys = sortedKeys(cfs);
+        PartitionPosition min = cfs.getPartitioner().getMinimumToken().minKeyBound();
+        AbstractBounds<PartitionPosition> fromFifth = new Range<>(keys.get(5).getToken().minKeyBound(), min);
+        try (SSTableContext context = sstableContext(cfs);
+             KeyRangeIterator iterator = PrimaryKeyMapIterator.create(context, fromFifth))
+        {
+            iterator.skipTo(context.primaryKeyFactory().createTokenOnly(keys.get(2).getToken()));
+            assertThat(iterator.next().partitionKey()).isEqualTo(keys.get(5));
+        }
+    }
+
+    /**
+     * A skip to the partition after the current one, with the same token, returns that partition.
+     */
+    @Test
+    public void testSkipToNextPartitionWithSameToken() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k blob PRIMARY KEY, v int)");
+        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        List<DecoratedKey> keys = Util.generateMurmurCollisions(cfs.getPartitioner(), "k", 2);
+        for (DecoratedKey key : keys)
+            execute("INSERT INTO %s (k, v) VALUES (?, 0)", key.getKey());
+        flush();
+
+        try (SSTableContext context = sstableContext(cfs);
+             KeyRangeIterator iterator = PrimaryKeyMapIterator.create(context, allData(cfs)))
+        {
+            DecoratedKey first = iterator.next().partitionKey();
+            DecoratedKey second = keys.get(0).equals(first) ? keys.get(1) : keys.get(0);
+            iterator.skipTo(context.primaryKeyFactory().createPartitionKeyOnly(second));
+            assertThat(iterator.next().partitionKey()).isEqualTo(second);
+        }
+    }
+
+    /**
+     * @return the partition keys of the table, in token order
+     */
+    private List<DecoratedKey> sortedKeys(ColumnFamilyStore cfs)
+    {
+        return execute("SELECT DISTINCT k FROM %s").stream()
+                                                    .map(row -> cfs.decorateKey(Int32Type.instance.decompose(row.getInt("k"))))
+                                                    .collect(Collectors.toList());
+    }
+
+    private SSTableContext sstableContext(ColumnFamilyStore cfs)
+    {
+        SSTableReader sstable = Iterables.getOnlyElement(cfs.getLiveSSTables());
+        return SSTableContext.create(sstable, loadDescriptor(sstable, cfs).perSSTableComponents());
+    }
+
+    private static AbstractBounds<PartitionPosition> allData(ColumnFamilyStore cfs)
+    {
+        PartitionPosition min = cfs.getPartitioner().getMinimumToken().minKeyBound();
+        return new Range<>(min, min);
     }
 }
