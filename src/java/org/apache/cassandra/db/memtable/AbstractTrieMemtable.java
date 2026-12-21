@@ -576,13 +576,11 @@ public abstract class AbstractTrieMemtable extends AbstractShardedMemtable
 
     /**
      * What a Stage2 or Stage3 memtable stores at a row's path in its shard's trie (the row's data), or null. The path
-     * is the partition key, then the clustering's comparable bytes, or the static row's path.
+     * is the partition key, then the clustering's comparable bytes.
      */
-    Object storedRowData(DecoratedKey partitionKey, Clustering<?> clustering, ByteComparable staticPath)
+    Object storedRowData(DecoratedKey partitionKey, Clustering<?> clustering)
     {
-        ByteComparable rowKey = clustering == Clustering.STATIC_CLUSTERING
-                                ? staticPath
-                                : metadata().comparator.asByteComparable(clustering);
+        ByteComparable rowKey = metadata().comparator.asByteComparable(clustering);
         return getShards()[boundaries.getShardForKey(partitionKey)].data.get(
             v -> ByteSource.concat(partitionKey.asComparableBytes(v), rowKey.asComparableBytes(v)));
     }

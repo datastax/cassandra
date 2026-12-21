@@ -199,7 +199,7 @@ public class TrieMemtableStage2 extends AbstractTrieMemtable
     @Override
     public ByteBuffer getStoredCellValue(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
     {
-        Object row = storedRowData(partitionKey, clustering, TrieBackedPartitionStage2.STATIC_CLUSTERING_PATH);
+        Object row = storedRowData(partitionKey, clustering);
         return row instanceof TrieBackedPartitionStage2.RowData
                ? ((TrieBackedPartitionStage2.RowData) row).storedValue(column)
                : null;
