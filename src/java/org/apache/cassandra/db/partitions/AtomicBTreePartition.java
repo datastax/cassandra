@@ -215,7 +215,11 @@ public final class AtomicBTreePartition extends AbstractBTreePartition
         return allocator.ensureOnHeap().applyToRow(super.getRow(clustering));
     }
 
-    /** The stored cell of {@code column} in the row at {@code clustering}, not copied to the heap; null if absent. */
+    /**
+     * The stored cell of {@code column} in the row at {@code clustering}, or null if absent. Unlike {@link #getRow},
+     * the cell is not filtered for deletions or copied to the heap: it may be in the memtable's allocator memory, so
+     * it must not be read after the memtable is discarded.
+     */
     public Cell<?> getStoredCell(Clustering<?> clustering, ColumnMetadata column)
     {
         return holder().storedCell(metadata().comparator, clustering, column);
