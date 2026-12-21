@@ -61,8 +61,9 @@ public class Expression
 {
     private static final Logger logger = LoggerFactory.getLogger(Expression.class);
 
-    /** The largest boolean value byte, which is true like any non-zero byte. */
-    private static final ByteBuffer LARGEST_BOOLEAN = ByteBuffer.wrap(new byte[]{ (byte) 0xFF });
+    /** The smallest and the largest true boolean value bytes: a boolean is true for any non-zero byte. */
+    private static final ByteBuffer SMALLEST_TRUE = ByteBuffer.wrap(new byte[]{ 1 });
+    private static final ByteBuffer LARGEST_TRUE = ByteBuffer.wrap(new byte[]{ (byte) 0xFF });
 
     public enum Op
     {
@@ -268,13 +269,14 @@ public class Expression
 
     public Expression add(Operator op, ByteBuffer value)
     {
-        // A boolean is true for any non-zero byte, which the index stores as it is: an inclusive upper bound true
-        // covers all the non-zero bytes, and = true is the range of the non-zero bytes.
-        if (TypeUtil.isBoolean(validator) && (op == Operator.EQ || op == Operator.LTE) && isTrue(value))
+        // A boolean is true for any non-zero byte, which the index stores as it is: whatever non-zero byte the query
+        // value is, = true and CONTAINS true are the range of the non-zero bytes, an inclusive upper bound or an
+        // exclusive lower bound true is the largest true byte, and the other bounds true the smallest one.
+        if (TypeUtil.isBoolean(validator) && isTrue(value))
         {
-            if (op == Operator.EQ)
+            if (op == Operator.EQ || op == Operator.CONTAINS || op == Operator.CONTAINS_KEY)
                 return add(Operator.GTE, value).add(Operator.LTE, value);
-            value = LARGEST_BOOLEAN.duplicate();
+            value = (op == Operator.LTE || op == Operator.GT ? LARGEST_TRUE : SMALLEST_TRUE).duplicate();
         }
 
         boolean lowerInclusive, upperInclusive;
