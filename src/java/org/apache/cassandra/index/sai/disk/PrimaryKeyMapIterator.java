@@ -92,10 +92,8 @@ public final class PrimaryKeyMapIterator extends KeyRangeIterator
         PrimaryKey minKeyBound = pkFactory.createTokenOnly(minToken);
         PrimaryKey sstableMinKey = keys.primaryKeyFromRowId(0);
         PrimaryKey sstableMaxKey = keys.primaryKeyFromRowId(count - 1);
-        PrimaryKey minKey = (minKeyBound.compareTo(sstableMinKey) > 0)
-                            ? minKeyBound
-                            : sstableMinKey;
-        long startRowId = minToken.isMinimum() ? 0 : keys.ceiling(minKey);
+        // A lookup of a key after the start of the range would move the map past a skip to that start
+        long startRowId = minKeyBound.compareTo(sstableMinKey) > 0 ? keys.ceiling(minKeyBound) : 0;
         return new PrimaryKeyMapIterator(keys, sstableMinKey, sstableMaxKey, startRowId, filter);
     }
 
