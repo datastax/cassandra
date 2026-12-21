@@ -19,7 +19,10 @@
 package org.apache.cassandra.db.filter;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import javax.annotation.Nullable;
 
 import org.apache.cassandra.cql3.Operator;
@@ -31,7 +34,7 @@ import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.schema.TableMetadata;
 
 /// Simplifies a [FilterElement] by comparing its expressions with the expressions of its direct child elements of the
-/// opposite type (an AND with its OR children, or an OR with its AND children).
+/// opposite type (an AND with its OR children, or an OR with its AND children), and the branches of an OR between them.
 ///
 /// All the simplifications here return exactly the same rows as the original element, including the rows where the
 /// compared columns are null. Note that [Expression#isSatisfiedBy] returns `false` for null values, for all the
@@ -46,6 +49,9 @@ import org.apache.cassandra.schema.TableMetadata;
 /// * Tautology: in `x OR (e AND y)`, `e` is removed if every non-null value satisfies `x OR e`. For example,
 ///   `a = 0 OR (a != 0 AND b = 1)` is replaced by `a = 0 OR b = 1`. This is only valid for columns that are never null,
 ///   because a null value satisfies neither `x` nor `e`. Only clustering columns are considered.
+/// * Implied branch: in an OR, a branch is removed if another branch matches all its rows, because it has a subset of
+///   its expressions. For example, `(x AND y) OR (x AND y AND z)` is replaced by `x AND y`, and `x OR x` by `x`.
+///   A query that relaxes its criteria in each branch, such as `(x AND y AND z) OR (x AND y) OR x`, is reduced to `x`.
 ///
 /// The simplifications only look at the expressions of the element and at the expressions of its direct children.
 final class RowFilterSimplifier
@@ -62,6 +68,19 @@ final class RowFilterSimplifier
     /// @return the specified element if there is nothing to simplify, [FilterElement#REJECT_ALL] if the element is
     /// found to be unsatisfiable, or a simplified copy of the element otherwise
     static FilterElement simplify(FilterElement element, TableMetadata table, IndexHints hints)
+    {
+        FilterElement simplified = simplifyChildren(element, table, hints);
+
+        // a removed branch could have the only expression that an included index can serve
+        if (!simplified.isDisjunction() || !hints.included.isEmpty())
+            return simplified;
+
+        return removeImpliedBranches(simplified);
+    }
+
+    /// Simplifies the specified element against its direct children of the opposite type (absorption, contradiction
+    /// and tautology).
+    private static FilterElement simplifyChildren(FilterElement element, TableMetadata table, IndexHints hints)
     {
         List<Expression> parentExpressions = element.expressions();
         if (parentExpressions.isEmpty() || element.children().isEmpty())
@@ -143,6 +162,109 @@ final class RowFilterSimplifier
                 return true;
         }
         return false;
+    }
+
+    /// Removes the branches of the specified disjunction that are implied by another of its branches: if a branch has all
+    /// the expressions of a branch made only of expressions, all its rows match that branch too, so it adds no rows.
+    /// Of two equivalent branches, the first one is kept. Branches are compared in pairs, which is fine for the size
+    /// of the disjunctions of a query.
+    ///
+    /// @return the specified disjunction if no branch is removed, the only branch left if it's a child element,
+    /// or a disjunction with the remaining branches otherwise
+    private static FilterElement removeImpliedBranches(FilterElement disjunction)
+    {
+        List<Expression> expressions = disjunction.expressions();
+        List<FilterElement> children = disjunction.children();
+        int size = expressions.size() + children.size();
+        if (size < 2)
+            return disjunction;
+
+        List<Branch> branches = new ArrayList<>(size);
+        for (Expression expression : expressions)
+            branches.add(Branch.of(expression));
+        for (FilterElement child : children)
+            branches.add(Branch.of(child));
+
+        List<Expression> keptExpressions = new ArrayList<>(expressions.size());
+        List<FilterElement> keptChildren = new ArrayList<>(children.size());
+        for (int i = 0; i < size; i++)
+        {
+            if (isImplied(i, branches))
+                continue;
+
+            if (i < expressions.size())
+                keptExpressions.add(expressions.get(i));
+            else
+                keptChildren.add(children.get(i - expressions.size()));
+        }
+
+        if (keptExpressions.size() + keptChildren.size() == size)
+            return disjunction;
+
+        // a disjunction with a single child is that child, as in RowFilter.Builder#flattenOrBuild
+        if (keptExpressions.isEmpty() && keptChildren.size() == 1)
+            return keptChildren.get(0);
+
+        return new FilterElement(true, keptExpressions, keptChildren);
+    }
+
+    /// Returns whether another branch matches all the rows of the branch at the specified position.
+    private static boolean isImplied(int index, List<Branch> branches)
+    {
+        Branch branch = branches.get(index);
+        for (int i = 0; i < branches.size(); i++)
+        {
+            Branch other = branches.get(i);
+            if (i != index && other.implies(branch) && (i < index || !branch.implies(other)))
+                return true;
+        }
+        return false;
+    }
+
+    /// The expressions that all the rows matching a branch of a disjunction satisfy.
+    private static final class Branch
+    {
+        /// The comparable expressions that all the rows of the branch satisfy.
+        private final Set<Expression> required;
+        /// Whether the branch has no other condition than the [#required] expressions.
+        private final boolean isExact;
+
+        private Branch(Set<Expression> required, boolean isExact)
+        {
+            this.required = required;
+            this.isExact = isExact;
+        }
+
+        static Branch of(Expression expression)
+        {
+            return isComparable(expression)
+                   ? new Branch(Set.of(expression), true)
+                   : new Branch(Collections.emptySet(), false);
+        }
+
+        static Branch of(FilterElement element)
+        {
+            if (element.isDisjunction())
+                return new Branch(Collections.emptySet(), false);
+
+            Set<Expression> required = new HashSet<>();
+            boolean isExact = element.children().isEmpty();
+            for (Expression expression : element.expressions())
+            {
+                if (isComparable(expression))
+                    required.add(expression);
+                else
+                    isExact = false;
+            }
+            return new Branch(required, isExact);
+        }
+
+        /// Returns whether all the rows matching the other branch match this branch too. An empty conjunction matches
+        /// all the rows, but it's not used to remove branches, as it also keeps the partitions with only a static row.
+        boolean implies(Branch other)
+        {
+            return isExact && !required.isEmpty() && other.required.containsAll(required);
+        }
     }
 
     /// Returns whether the specified expression can be compared to other expressions.

@@ -366,8 +366,8 @@ public class RowFilterSimplifierTest
         assertSimplified(disjunction(exprs(x), children(conjunction(exprs(notX, y, z), children()))),
                          disjunction(exprs(x), children(conjunction(exprs(y, z), children()))));
 
-        // the other children are kept
-        FilterElement other = conjunction(exprs(y, z), children());
+        // the other children are kept (if not implied by the moved expression, see testImpliedBranches)
+        FilterElement other = conjunction(exprs(expr(b, Operator.EQ, 2), z), children());
         assertSimplified(disjunction(exprs(x), children(conjunction(exprs(notX, y), children()), other)),
                          disjunction(exprs(x, y), children(other)));
 
@@ -401,6 +401,70 @@ public class RowFilterSimplifierTest
 
         assertSimplified(disjunction(exprs(x), children(conjunction(exprs(expr(ck, Operator.NEQ, 1)), children(nested)))),
                          disjunction(exprs(x), children(conjunction(exprs(), children(nested)))));
+    }
+
+    /// A branch of a disjunction that has all the expressions of a branch made only of expressions is removed.
+    @Test
+    public void testImpliedBranches()
+    {
+        Expression x = expr(a, Operator.EQ, 0);
+        Expression y = expr(b, Operator.EQ, 1);
+        Expression z = expr(c, Operator.EQ, 1);
+
+        // (x AND y AND z) OR (x AND y) -> x AND y, in any order
+        assertSimplified(disjunction(exprs(), children(and(x, y, z), and(x, y))), and(x, y));
+        assertSimplified(disjunction(exprs(), children(and(x, y), and(z, y, x))), and(x, y));
+
+        // (x AND y AND z) OR (x AND y) OR x -> x, together with absorption
+        assertSimplified(disjunction(exprs(x), children(and(x, y, z), and(x, y))), disjunction(exprs(x), children()));
+
+        // of two equivalent branches the first one is kept
+        assertSimplified(disjunction(exprs(), children(and(x, y), and(y, x))), and(x, y));
+        assertSimplified(disjunction(exprs(x, x), children()), disjunction(exprs(x), children()));
+
+        // the other branches are kept
+        assertSimplified(disjunction(exprs(), children(and(x, y), and(x, y, z), and(y, z))),
+                         disjunction(exprs(), children(and(x, y), and(y, z))));
+
+        // after the tautology: ck = 1 OR (ck != 1 AND y) OR (y AND z) -> ck = 1 OR y OR (y AND z) -> ck = 1 OR y
+        Expression ck1 = expr(ck, Operator.EQ, 1);
+        assertSimplified(disjunction(exprs(ck1), children(and(expr(ck, Operator.NEQ, 1), y), and(y, z))),
+                         disjunction(exprs(ck1, y), children()));
+
+        // a branch with a nested element can be removed, but it doesn't remove other branches
+        FilterElement nested = conjunction(exprs(x), children(disjunction(exprs(y, z), children())));
+        assertSimplified(disjunction(exprs(), children(nested, and(x))), and(x));
+        assertUnchanged(disjunction(exprs(), children(nested, and(x, y))));
+    }
+
+    /// Branches with different expressions, or with expressions that are not compared, are kept.
+    @Test
+    public void testBranchesThatAreNotImplied()
+    {
+        Expression x = expr(a, Operator.EQ, 0);
+        Expression y = expr(b, Operator.EQ, 1);
+        Expression z = expr(c, Operator.EQ, 1);
+
+        assertUnchanged(disjunction(exprs(), children(and(x, y), and(expr(a, Operator.EQ, 1), y))));
+        assertUnchanged(disjunction(exprs(), children(and(x, y), and(y, z), and(x, z))));
+        assertUnchanged(disjunction(exprs(), children(and(x, y), and(expr(a, Operator.NEQ, 0), y, z))));
+        assertUnchanged(disjunction(exprs(x, expr(a, Operator.EQ, 1)), children()));
+
+        // an empty conjunction matches all the rows, but it's kept, and it doesn't remove other branches
+        assertUnchanged(disjunction(exprs(), children(and(), and(x, y))));
+
+        // expressions that are not compared, such as the ordering ones
+        Expression ann = expr(a, Operator.ANN, 1);
+        assertUnchanged(disjunction(exprs(), children(and(ann, y), and(ann, y, z))));
+        assertUnchanged(disjunction(exprs(ann, ann), children()));
+
+        // a conjunction is never simplified this way
+        assertUnchanged(conjunction(exprs(x), children(disjunction(exprs(y), children()), disjunction(exprs(y, z), children()))));
+    }
+
+    private static FilterElement and(Expression... expressions)
+    {
+        return conjunction(exprs(expressions), children());
     }
 
     private static void assertTautology(Expression left, Expression right)
