@@ -128,6 +128,18 @@ public final class OnDiskNodeWriterImmediate<T> extends OnDiskNodeWriter<T>
     }
 
     @Override
+    boolean hasChildren(Node<T> node)
+    {
+        return ((PathNode<T>) node).childCount > 0;
+    }
+
+    @Override
+    boolean hasBranch(Node<T> node)
+    {
+        return ((PathNode<T>) node).alternateBranch > 0;
+    }
+
+    @Override
     void complete(Node<T> pathNode, byte[] path, int chainStart, int chainEnd) throws IOException
     {
         PathNode<T> node = (PathNode<T>) pathNode;

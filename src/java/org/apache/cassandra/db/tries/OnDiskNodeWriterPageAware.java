@@ -279,6 +279,18 @@ public final class OnDiskNodeWriterPageAware<T> extends OnDiskNodeWriter<T>
     /// applied here and the child then written away from the node, a relay would be all there is to the node, and
     /// thus what a relay in front of the node's parent would lead to.
     @Override
+    boolean hasChildren(Node<T> node)
+    {
+        return ((PathNode<T>) node).childCount > 0;
+    }
+
+    @Override
+    boolean hasBranch(Node<T> node)
+    {
+        return ((PathNode<T>) node).alternateBranch != null;
+    }
+
+    @Override
     void complete(Node<T> pathNode, byte[] path, int chainStart, int chainEnd) throws IOException
     {
         PathNode<T> source = (PathNode<T>) pathNode;

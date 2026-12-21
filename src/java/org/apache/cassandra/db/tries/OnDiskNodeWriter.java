@@ -138,6 +138,12 @@ public abstract class OnDiskNodeWriter<T>
     /// reuses it for the whole serialization.
     abstract Node<T> newNode();
 
+    /// Whether a child has been attached to the given node of the trie writer's path since it was last empty.
+    abstract boolean hasChildren(Node<T> node);
+
+    /// Whether the given node of the trie writer's path has been given an alternate branch since it was last empty.
+    abstract boolean hasBranch(Node<T> node);
+
     /// The walk has left `node`, which thus has all the content, children and alternate branch it is going to have;
     /// at least one of the three is present. The node is reached from its parent by the transition that
     /// [#attachCompleted] gives, followed by the single-child transitions `path[chainStart, chainEnd)`; for the root,

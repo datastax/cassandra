@@ -44,6 +44,7 @@ import org.apache.cassandra.db.rows.BufferCell;
 import org.apache.cassandra.db.rows.CellPath;
 import org.apache.cassandra.db.rows.DeserializationHelper;
 import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.db.rows.TrieBackedRow;
 import org.apache.cassandra.db.rows.TrieTombstoneMarker;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.db.rows.UnfilteredRowIteratorSerializer;
@@ -233,6 +234,8 @@ public class PartitionUpdateTrieViewTest
             List<Step> actual = filterOutUnproductive(BasicCursorWalks.walk(PartitionUpdateTrieView.of(update).basicCursor()), false);
             assertEquals(String.format("Mismatch for %s:\nexpected\n%s\nactual\n%s", update, toString(expected), toString(actual)),
                          expected, actual);
+            // The on-disk writers leave the same out when they are told what makes no sense without children.
+            compareWrittenWithoutUnproductive(update, expected);
         }
     }
 
@@ -264,6 +267,46 @@ public class PartitionUpdateTrieViewTest
     {
         compareWritten(update, TrieUtil.IMMEDIATE_FORWARD);
         compareWritten(update, TrieUtil.pageAwareForward(64));
+        // Here the view has nothing but markers to tell it from the conversion, which the writers can leave out.
+        compareWrittenWithoutUnproductive(update, BasicCursorWalks.walk(TriePartitionUpdate.asMergableTrie(update).basicCursor()));
+    }
+
+    /// The view written in the on-disk trie format by a writer that is told which content makes no sense without
+    /// children must read back as the given walk, with nothing left of what the in-memory tries drop.
+    private void compareWrittenWithoutUnproductive(PartitionUpdate update, List<Step> expected)
+    {
+        for (TrieUtil.OnDiskWriterKind kind : new TrieUtil.OnDiskWriterKind[]{ TrieUtil.IMMEDIATE_FORWARD, TrieUtil.pageAwareForward(64) })
+        {
+            // Content is written as its index in this list.
+            List<Object> written = new ArrayList<>();
+            try (DataOutputBuffer out = kind.newOutput())
+            {
+                long root = OnDiskDeletionAwareTrieWriter.<Object, TrieTombstoneMarker>write(PartitionUpdateTrieView.of(update),
+                                                                                             (o, content) -> writeIndexed(o, content, written),
+                                                                                             (o, marker) -> writeIndexed(o, marker, written),
+                                                                                             out,
+                                                                                             kind.nodeWriterType,
+                                                                                             TrieBackedRow::shouldPreserveContentWithoutChildren,
+                                                                                             (TrieTombstoneMarker marker) -> TrieBackedRow.shouldPreserveContentWithoutChildren(marker));
+                OnDiskDeletionAwareTrie<Object, TrieTombstoneMarker> read =
+                    OnDiskDeletionAwareTrie.open(out.asNewBuffer(),
+                                                 (in, length) -> written.get(in.readInt()),
+                                                 (in, length) -> (TrieTombstoneMarker) written.get(in.readInt()),
+                                                 TrieBackedPartition.BYTE_COMPARABLE_VERSION,
+                                                 kind.childOrder(),
+                                                 root);
+                List<Step> actual = BasicCursorWalks.walk(read.basicCursor());
+                assertEquals(String.format("%s: mismatch for %s:\nexpected\n%s\nactual\n%s", kind, update, toString(expected), toString(actual)),
+                             expected, actual);
+                // What is serialized is what is read: nothing is written to be left unreferenced.
+                long contentRead = actual.stream().mapToInt(s -> (s.content != null ? 1 : 0) + (s.deletion != null ? 1 : 0)).sum();
+                assertEquals(kind + ": content serialized for " + update, contentRead, written.size());
+            }
+            catch (IOException e)
+            {
+                throw new AssertionError(e);
+            }
+        }
     }
 
     private void compareWritten(PartitionUpdate update, TrieUtil.OnDiskWriterKind kind)

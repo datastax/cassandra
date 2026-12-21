@@ -18,6 +18,7 @@ package org.apache.cassandra.db.tries;
 
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.function.Predicate;
 
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.utils.vint.VIntCoding;
@@ -55,10 +56,25 @@ abstract class OnDiskBaseTrieWriter<T> extends TriePathReconstructor
     /// trie it is attached to, possibly some time after its walk completes.
     long rootPosition = 0;
 
-    OnDiskBaseTrieWriter(OnDiskNodeWriter<T> nodeWriter, OnDiskCursor.ContentStyle contentStyle)
+    /// If not null, tells which content is still to be written when its node turns out to have no children. Content
+    /// that it rejects is dropped from such a node, and a node that is left with nothing, i.e. has no other content
+    /// and no alternate branch either, is not written, nor is the path that leads only to it. A node's alternate
+    /// branch does not count as a child, and each of the two content slots of a node is decided on its own.
+    ///
+    /// This is the on-disk counterpart of what the in-memory tries do when they are mutated (see
+    /// [ContentManager#shouldPreserveWithoutChildren]), for sources that present markers which only have a meaning
+    /// if something follows below them, without knowing in advance whether anything will.
+    private final Predicate<? super T> shouldPreserveWithoutChildren;
+
+    /// @param shouldPreserveWithoutChildren tells which content is to be kept when its node has no children (see
+    ///                                      [#shouldPreserveWithoutChildren]); null to keep all content
+    OnDiskBaseTrieWriter(OnDiskNodeWriter<T> nodeWriter,
+                         OnDiskCursor.ContentStyle contentStyle,
+                         Predicate<? super T> shouldPreserveWithoutChildren)
     {
         this.nodeWriter = nodeWriter;
         this.contentStyle = contentStyle;
+        this.shouldPreserveWithoutChildren = shouldPreserveWithoutChildren;
     }
 
     // On the way down we only collect the path, in TriePathReconstructor. A node is created when content or an
@@ -227,6 +243,16 @@ abstract class OnDiskBaseTrieWriter<T> extends TriePathReconstructor
             // The path to reach this node includes the key bytes until there's a node on path or we reach ascent
             // depth - 1: the transition out of that parent, followed by a chain of single-child transitions.
             int stopDepth = (next != null ? Math.max(next.depth, newLength) : newLength);
+            if (dropContentWithoutChildren(node))
+            {
+                // Nothing is left of the node, and thus of the path between it and the next node up, which gets no
+                // child from this. If there is no node at the stop depth, none is made.
+                keyPos = stopDepth;
+                if (next == null || next.depth < keyPos)
+                    return;
+                node = next;
+                continue;
+            }
             nodeWriter.complete(node, keyBytes, stopDepth + 1, keyPos);
             keyPos = stopDepth;
 
@@ -247,6 +273,21 @@ abstract class OnDiskBaseTrieWriter<T> extends TriePathReconstructor
 
             node = next;
         }
+    }
+
+    /// If the given node, which the walk has left, has no children, drops the content that is not to be kept without
+    /// them (see [#shouldPreserveWithoutChildren]). Returns true if this leaves nothing of the node, which must then
+    /// not be given to the node writer.
+    private boolean dropContentWithoutChildren(OnDiskNodeWriter.Node<T> node)
+    {
+        if (shouldPreserveWithoutChildren == null || nodeWriter.hasChildren(node))
+            return false;
+
+        if (node.descentContent != null && !shouldPreserveWithoutChildren.test(node.descentContent))
+            node.descentContent = null;
+        if (node.ascentContent != null && !shouldPreserveWithoutChildren.test(node.ascentContent))
+            node.ascentContent = null;
+        return node.descentContent == null && node.ascentContent == null && !nodeWriter.hasBranch(node);
     }
 
     /// Advance the cursor from `prevPosition` with this as the receiver of the transitions it takes, complete the

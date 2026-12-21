@@ -23,6 +23,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import org.junit.BeforeClass;
@@ -34,6 +35,7 @@ import org.junit.runners.Parameterized;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.tries.BasicCursorWalks.Step;
 import org.apache.cassandra.io.util.DataOutputBuffer;
+import org.apache.cassandra.utils.Hex;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 
 import static org.apache.cassandra.db.tries.DataPoint.fromList;
@@ -332,6 +334,175 @@ public class EntryStreamTrieTest extends DeletionAwareTestBase
                     }
                 }
             });
+    }
+
+    /// The on-disk writers can be told which content makes no sense without children, to leave it out where it turns
+    /// out to have none, together with the nodes and paths that are left with nothing. What they then write must read
+    /// back as what they write, without being told, for the source that has none of that content. (The bytes can
+    /// differ: where a path that led to nothing forked off, a node with a single child can remain, see
+    /// [OnDiskDeletionAwareTrieWriter.FromBasicCursor].)
+    ///
+    /// The content that is not to be kept without children here is live content with a negative timestamp, which is
+    /// added at random places to the walks of deletion-aware tries: above, at and below their content, their
+    /// deletions and the roots of their deletion branches, and on paths of its own.
+    @Test
+    public void testWriteWithoutChildlessContent()
+    {
+        qt().forAll(dataPointListGen(), integers().all())
+            .checkAssert((points, seed) -> {
+                Random rand = new Random(seed);
+                List<Entry> walked = BasicCursorWalks.walk(fromList(points).basicCursor()).stream().map(Entry::of).collect(Collectors.toList());
+                List<Entry> entries = withChildlessContentCandidates(walked, rand);
+                List<Entry> expected = withoutChildlessContent(entries);
+                for (TrieUtil.OnDiskWriterKind kind : TrieUtil.FORWARD_ON_DISK_WRITER_KINDS)
+                {
+                    try (DataOutputBuffer out = kind.newOutput();
+                         DataOutputBuffer expectedOut = kind.newOutput())
+                    {
+                        long streamSeed = rand.nextLong();
+                        // Each kind of content has a predicate of its own, which cannot take the other kind.
+                        Predicate<LivePoint> shouldPreserveLive = EntryStreamTrieTest::shouldPreserveWithoutChildren;
+                        Predicate<DeletionMarker> shouldPreserveDeletion = marker -> marker.leftSide >= -1;
+                        long root = OnDiskDeletionAwareTrieWriter.write(trie(entries, new Random(streamSeed)), LIVE, MARKER, out, kind.nodeWriterType,
+                                                                        shouldPreserveLive, shouldPreserveDeletion);
+                        // One predicate can also be given for both.
+                        try (DataOutputBuffer both = kind.newOutput())
+                        {
+                            assertEquals(root, OnDiskDeletionAwareTrieWriter.write(trie(entries, new Random(streamSeed)), LIVE, MARKER, both, kind.nodeWriterType,
+                                                                                   EntryStreamTrieTest::shouldPreserveWithoutChildren));
+                            assertEquals(out.asNewBuffer(), both.asNewBuffer());
+                        }
+                        long expectedRoot = OnDiskDeletionAwareTrieWriter.write(trie(expected, new Random(streamSeed)), LIVE, MARKER, expectedOut, kind.nodeWriterType);
+                        String description = kind + " for " + entries + ", expecting " + expected;
+                        List<Step> read = BasicCursorWalks.walk(OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, kind.childOrder(), root).basicCursor());
+                        assertEquals(description,
+                                     BasicCursorWalks.walk(OnDiskDeletionAwareTrie.open(expectedOut.asNewBuffer(), LIVE, MARKER, VERSION, kind.childOrder(), expectedRoot).basicCursor()),
+                                     read);
+                        // If nothing is left, nothing is written.
+                        if (expected.stream().allMatch(e -> e.content == null && e.deletion == null))
+                        {
+                            assertEquals(description, 0, root);
+                            assertEquals(description, 0, out.position());
+                        }
+
+                        // And it reads back as that source, less the roots of the deletion branches that have nothing.
+                        List<Step> expectedSteps = expected.stream()
+                                                           .map(e -> new Entry(e.key, e.onReturnPath, e.deletionBranchRoot && hasDeletion(expected, e.key), e.content, e.deletion))
+                                                           .filter(e -> (e.features() & ~EntryStreamTrie.IS_ON_RETURN_PATH) != 0)
+                                                           .map(e -> new Step(e.key, e.onReturnPath, e.deletionBranchRoot, e.content, e.deletion))
+                                                           .collect(Collectors.toList());
+                        assertEquals(description, withoutPositions(expectedSteps), withoutPositions(read));
+                    }
+                    catch (IOException e)
+                    {
+                        throw new AssertionError(kind.toString(), e);
+                    }
+                }
+            });
+    }
+
+    /// Whether the writers are to keep the given content, live or deletion, when its node has no children.
+    private static boolean shouldPreserveWithoutChildren(Object content)
+    {
+        return !(content instanceof LivePoint) || ((LivePoint) content).timestamp >= 0;
+    }
+
+    private static boolean isPrefix(byte[] prefix, byte[] key)
+    {
+        return prefix.length <= key.length && commonPrefixLength(prefix, key) == prefix.length;
+    }
+
+    /// Whether there is a deletion at or below the given key.
+    private static boolean hasDeletion(List<Entry> entries, byte[] key)
+    {
+        return entries.stream().anyMatch(e -> e.deletion != null && isPrefix(key, e.key));
+    }
+
+    /// The given entries of a walk with live content that is not to be kept without children added at random keys: at
+    /// the keys of the entries, prefixes of them, and extensions of both.
+    private static List<Entry> withChildlessContentCandidates(List<Entry> walked, Random rand)
+    {
+        List<Entry> entries = new ArrayList<>(walked);
+        int count = rand.nextInt(2 * walked.size() + 4);
+        for (int i = 0; i < count; ++i)
+        {
+            byte[] key = walked.isEmpty() ? new byte[0] : walked.get(rand.nextInt(walked.size())).key;
+            key = Arrays.copyOf(key, rand.nextInt(key.length + 1));
+            if (rand.nextBoolean())
+            {
+                int extension = 1 + rand.nextInt(2);
+                key = Arrays.copyOf(key, key.length + extension);
+                for (int j = key.length - extension; j < key.length; ++j)
+                    key[j] = (byte) (rand.nextBoolean() ? rand.nextInt(256) : 0x41);
+            }
+            LivePoint content = new LivePoint(ByteComparable.preencoded(VERSION, key), -1 - i);
+
+            int existing = -1;
+            for (int j = 0; j < entries.size() && existing < 0; ++j)
+                if (!entries.get(j).onReturnPath && Arrays.equals(entries.get(j).key, key))
+                    existing = j;
+            if (existing < 0)
+                entries.add(new Entry(key, false, false, content, null));
+            else if (entries.get(existing).content == null)
+                entries.set(existing, new Entry(key, false, entries.get(existing).deletionBranchRoot, content, entries.get(existing).deletion));
+        }
+        entries.sort(EntryStreamTrieTest::compareInWalkOrder);
+        return entries;
+    }
+
+    /// The given entries of a walk without the live content that the writers are to leave out: content that is not to
+    /// be kept without children, at a node that has no children in the live trie. A node has a child if something
+    /// below it remains: content that is kept, or the root of a deletion branch that has deletions. The deletions
+    /// themselves are in another trie, and are not children of the nodes of the live one.
+    private static List<Entry> withoutChildlessContent(List<Entry> entries)
+    {
+        // The roots that get a deletion branch: the outermost ones, if a deletion follows before the walk leaves them.
+        List<byte[]> branchRoots = new ArrayList<>();
+        byte[] root = null;
+        boolean rootHasDeletion = false;
+        for (Entry entry : entries)
+        {
+            if (root != null && !isPrefix(root, entry.key))
+                root = null;
+            if (root == null && entry.deletionBranchRoot && !entry.onReturnPath)
+            {
+                root = entry.key;
+                rootHasDeletion = false;
+            }
+            if (root != null && entry.deletion != null && !rootHasDeletion)
+            {
+                rootHasDeletion = true;
+                branchRoots.add(root);
+            }
+        }
+
+        List<Entry> result = new ArrayList<>();
+        for (Entry entry : entries)
+        {
+            LivePoint content = entry.content;
+            if (content != null && !shouldPreserveWithoutChildren(content))
+            {
+                byte[] key = entry.key;
+                boolean hasChildren = entries.stream().anyMatch(e -> e.key.length > key.length && isPrefix(key, e.key)
+                                                                     && e.content != null && shouldPreserveWithoutChildren(e.content))
+                                      || branchRoots.stream().anyMatch(r -> r.length > key.length && isPrefix(key, r));
+                if (!hasChildren)
+                    content = null;
+            }
+            result.add(new Entry(entry.key, entry.onReturnPath, entry.deletionBranchRoot, content, entry.deletion));
+        }
+        return result;
+    }
+
+    /// The steps with the positions that their content records dropped, as the content that is added to walks here
+    /// is not at the position it gives.
+    private static List<String> withoutPositions(List<Step> steps)
+    {
+        return steps.stream()
+                    .map(s -> Hex.bytesToHex(s.path) + (s.onReturnPath ? "^" : "") + (s.isDeletionBranchRoot ? " BRANCH" : "")
+                              + (s.content != null ? " live " + ((LivePoint) s.content).timestamp : "")
+                              + (s.deletion != null ? " deletion " + ((DeletionMarker) s.deletion).leftSide + "/" + ((DeletionMarker) s.deletion).rightSide : ""))
+                    .collect(Collectors.toList());
     }
 
     /// Processing a basic trie must close the cursor it walks, which closes the stream.

@@ -19,6 +19,7 @@
 package org.apache.cassandra.db.tries;
 
 import java.io.IOException;
+import java.util.function.Predicate;
 
 import org.apache.cassandra.io.util.DataOutputPlus;
 import org.apache.cassandra.io.util.File;
@@ -62,7 +63,19 @@ public class OnDiskTrieWriter<T> extends OnDiskBaseTrieWriter<T>
     /// Create a writer of tries of the given content style that gives their nodes to the given node writer.
     public OnDiskTrieWriter(OnDiskNodeWriter<T> nodeWriter, OnDiskCursor.ContentStyle contentStyle)
     {
-        super(nodeWriter, checkStyle(contentStyle));
+        this(nodeWriter, contentStyle, null);
+    }
+
+    /// Create a writer of tries of the given content style that gives their nodes to the given node writer, and
+    /// leaves out the content that makes no sense without children when it turns out to have none: what
+    /// `shouldPreserveWithoutChildren` rejects of the content of a node without children is not written, and neither
+    /// is a node that is left with nothing, nor the path that leads only to it. The predicate can be null to write
+    /// all content.
+    public OnDiskTrieWriter(OnDiskNodeWriter<T> nodeWriter,
+                            OnDiskCursor.ContentStyle contentStyle,
+                            Predicate<? super T> shouldPreserveWithoutChildren)
+    {
+        super(nodeWriter, checkStyle(contentStyle), shouldPreserveWithoutChildren);
     }
 
     private static OnDiskCursor.ContentStyle checkStyle(OnDiskCursor.ContentStyle contentStyle)
