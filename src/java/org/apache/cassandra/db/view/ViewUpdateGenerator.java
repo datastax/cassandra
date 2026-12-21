@@ -19,7 +19,6 @@ package org.apache.cassandra.db.view;
 
 import java.nio.ByteBuffer;
 import java.util.*;
-import java.util.stream.Collectors;
 
 import com.google.common.collect.Iterators;
 import com.google.common.collect.PeekingIterator;
@@ -69,6 +68,11 @@ public class ViewUpdateGenerator
     private final List<RowFilter.Expression> viewFilterExpressions;
 
     private final Map<DecoratedKey, PartitionUpdate.Builder> updates = new HashMap<>();
+    // the updates that go to every replica of the view, as DSE sends those of views in its format
+    private final Map<DecoratedKey, PartitionUpdate.Builder> allReplicaUpdates;
+    // where the deletions of old entries and the other updates go
+    private final Map<DecoratedKey, PartitionUpdate.Builder> oldEntryDeletions;
+    private final Map<DecoratedKey, PartitionUpdate.Builder> entryUpdates;
 
     // Reused internally to build a new entry
     private final ByteBuffer[] currentViewEntryPartitionKey;
@@ -96,8 +100,12 @@ public class ViewUpdateGenerator
      * we'll handle updates for.
      * @param nowInSec the current time in seconds. Used to decide if data are live or not
      * and as base reference for new deletions.
+     * @param allReplicaDelivery whether the updates of a view in DSE's format that go to every replica of the view are
+     * apart, in {@link #generateAllReplicaUpdates()}: the deletions of old entries, and the other updates too without
+     * {@code pairedViewReplication}.
+     * @param pairedViewReplication whether the base write sends the view's other updates to the paired view replica.
      */
-    public ViewUpdateGenerator(View view, DecoratedKey basePartitionKey, long nowInSec)
+    public ViewUpdateGenerator(View view, DecoratedKey basePartitionKey, long nowInSec, boolean allReplicaDelivery, boolean pairedViewReplication)
     {
         this.view = view;
         this.nowInSec = nowInSec;
@@ -112,6 +120,10 @@ public class ViewUpdateGenerator
         this.viewFilter = view.getSelectStatement().rowFilterForInternalCalls();
         this.viewFilterExpressions = dseFormat ? viewFilter.expressions() : Collections.emptyList();
         this.outsideDseModes = dseFormat && !DseCompat.enabled();
+        boolean toAllReplicas = dseFormat && allReplicaDelivery;
+        this.allReplicaUpdates = toAllReplicas ? new HashMap<>() : Collections.emptyMap();
+        this.oldEntryDeletions = toAllReplicas ? allReplicaUpdates : updates;
+        this.entryUpdates = toAllReplicas && !pairedViewReplication ? allReplicaUpdates : updates;
 
         this.currentViewEntryPartitionKey = new ByteBuffer[viewMetadata.partitionKeyColumns().size()];
         // the hidden columns sort before the others, unlike the base columns they come from
@@ -163,7 +175,28 @@ public class ViewUpdateGenerator
      */
     public Collection<PartitionUpdate> generateViewUpdates()
     {
-        return updates.values().stream().map(PartitionUpdate.Builder::build).collect(Collectors.toList());
+        return build(updates);
+    }
+
+    /**
+     * Returns the updates that go to every replica of the view, which aren't in {@link #generateViewUpdates()}.
+     */
+    public Collection<PartitionUpdate> generateAllReplicaUpdates()
+    {
+        return build(allReplicaUpdates);
+    }
+
+    public boolean hasAllReplicaUpdates()
+    {
+        return !allReplicaUpdates.isEmpty();
+    }
+
+    private static Collection<PartitionUpdate> build(Map<DecoratedKey, PartitionUpdate.Builder> updates)
+    {
+        List<PartitionUpdate> built = new ArrayList<>(updates.size());
+        for (PartitionUpdate.Builder builder : updates.values())
+            built.add(builder.build());
+        return built;
     }
 
     /**
@@ -172,6 +205,7 @@ public class ViewUpdateGenerator
     public void clear()
     {
         updates.clear();
+        allReplicaUpdates.clear();
     }
 
     /**
@@ -579,7 +613,7 @@ public class ViewUpdateGenerator
         currentViewEntryBuilder.addRowDeletion(mergedBaseRow.deletion());
 
         addDifferentCells(existingBaseRow, mergedBaseRow);
-        submitUpdate();
+        submitUpdate(oldEntryDeletions);
     }
 
     /**
@@ -723,6 +757,11 @@ public class ViewUpdateGenerator
      * updates.
      */
     private void submitUpdate()
+    {
+        submitUpdate(entryUpdates);
+    }
+
+    private void submitUpdate(Map<DecoratedKey, PartitionUpdate.Builder> updates)
     {
         Row row = currentViewEntryBuilder.build();
         // I'm not sure we can reach there is there is nothing is updated, but adding an empty row breaks things

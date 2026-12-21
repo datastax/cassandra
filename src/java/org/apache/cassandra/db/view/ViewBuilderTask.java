@@ -116,7 +116,7 @@ public class ViewBuilderTask extends AbstractTableOperation implements Callable<
                                                        .generateViewUpdates(Collections.singleton(view), data, empty, nowInSec, true);
 
             AtomicLong noBase = new AtomicLong(Long.MAX_VALUE);
-            mutations.forEachRemaining(m -> StorageProxy.mutateMV(key.getKey(), m, WriteOptions.FOR_VIEW_BUILD, noBase, Dispatcher.RequestTime.forImmediateExecution()));
+            mutations.forEachRemaining(m -> StorageProxy.mutateMV(key.getKey(), m, Collections.emptyList(), WriteOptions.FOR_VIEW_BUILD, noBase, Dispatcher.RequestTime.forImmediateExecution()));
         }
     }
 

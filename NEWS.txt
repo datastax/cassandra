@@ -226,6 +226,9 @@ Upgrading
       cells.
     - From UPGRADING on, a key column of a view of DSE 6.7's format set again to an equal value written differently
       (decimal 1.0, then 1.00) keeps the view row, in the new value's partition for a partition key column.
+    - A base replica sends the deletions of old entries of views of DSE 6.7's format, and their updates from base
+      writes without paired view replication, such as read repair, to every replica of the view, as DSE does. Legacy
+      views get paired delivery in every mode.
     - The offline tools that write sstables (sstableupgrade, sstablescrub, sstablesplit) and clients such as
       CQLSSTableWriter write what a node in their configured storage compatibility mode writes: the
       storage_compatibility_mode of the cassandra.yaml they read or, for a client, the system property
