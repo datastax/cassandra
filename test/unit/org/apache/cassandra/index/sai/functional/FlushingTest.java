@@ -22,11 +22,11 @@ package org.apache.cassandra.index.sai.functional;
 
 import java.io.IOException;
 
-import com.google.common.base.Throwables;
 import org.junit.After;
 import org.junit.Test;
 
 import com.datastax.driver.core.ResultSet;
+import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.commitlog.CommitLog;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.index.sai.IndexContext;
@@ -39,10 +39,11 @@ import org.apache.cassandra.inject.Expression;
 import org.apache.cassandra.inject.Injection;
 import org.apache.cassandra.inject.Injections;
 import org.apache.cassandra.inject.InvokePointBuilder;
+import org.apache.cassandra.io.sstable.format.SSTableReader;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 public class FlushingTest extends SAITester
 {
@@ -161,28 +162,30 @@ public class FlushingTest extends SAITester
     }
 
     @Test
-    public void testVectorFlushRefusedByComponentsVersion()
+    public void testVectorFlushAfterSelectingVersionWithoutVectors()
     {
         SAIUtil.setCurrentVersion(Version.EC);
         String nullVectorsOnly = createTable("CREATE TABLE %s (k int PRIMARY KEY, n int, v vector<float, 2>)");
-        createIndex("CREATE INDEX ON %s(v) USING 'StorageAttachedIndex'");
+        String nullVectorsIndex = createIndex("CREATE INDEX ON %s(v) USING 'StorageAttachedIndex'");
         execute("INSERT INTO %s (k, n) VALUES (0, 0)");
         String withVector = createTable("CREATE TABLE %s (k int PRIMARY KEY, n int, v vector<float, 2>)");
         createIndex("CREATE INDEX ON %s(v) USING 'StorageAttachedIndex'");
         execute("INSERT INTO %s (k, v) VALUES (0, [1, 0])");
 
         // The selector changes to a version without vector support while the indexes keep the version they were
-        // loaded with.
+        // loaded with. The tables have no complete SAI components, so they write the latest version.
         SAIUtil.setVersionSelector(keyspace -> Version.BA);
         for (String table : new String[]{ nullVectorsOnly, withVector })
         {
-            Throwable flushFailure = assertThrows(RuntimeException.class, () -> flush(KEYSPACE, table));
-            assertThat(Throwables.getRootCause(flushFailure))
-                .isInstanceOf(UnsupportedOperationException.class)
-                .hasMessageContaining("The SAI components written for the sstable use the on-disk format version ba, " +
-                                      "which does not support vector indexes. The minimum version that supports vectors is ca.");
-            assertEquals(0, getColumnFamilyStore(KEYSPACE, table).getLiveSSTables().size());
+            flush(KEYSPACE, table);
+            assertEquals(1, getColumnFamilyStore(KEYSPACE, table).getLiveSSTables().size());
+            verifySAIVersionInUse(KEYSPACE, table, Version.LATEST);
         }
+        ColumnFamilyStore cfs = getColumnFamilyStore(KEYSPACE, nullVectorsOnly);
+        IndexContext context = getIndexContext(KEYSPACE, nullVectorsOnly, nullVectorsIndex);
+        for (SSTableReader sstable : cfs.getLiveSSTables())
+            assertTrue(loadDescriptor(sstable, cfs).perIndexComponents(context).isComplete());
+        assertEmpty(execute("SELECT k FROM " + KEYSPACE + '.' + nullVectorsOnly + " ORDER BY v ANN OF [1, 0] LIMIT 1"));
         assertRows(execute("SELECT k FROM %s ORDER BY v ANN OF [1, 0] LIMIT 1"), row(0));
     }
 

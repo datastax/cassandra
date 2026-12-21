@@ -32,11 +32,13 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
+import com.google.common.base.Suppliers;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -95,6 +97,8 @@ public class IndexDescriptor
     public final Descriptor descriptor;
     public final boolean hasClustering;
     private final ComponentsBuildId emptyGroupMarker;
+    // The version of new per-sstable components, when the sstable has no complete ones
+    private final Supplier<Version> versionForNewBuild;
     private final ClusteringComparator comparator;
 
     // The per-sstable components for this descriptor. This is never `null` in practice, but 1) it's a bit easier to
@@ -102,10 +106,11 @@ public class IndexDescriptor
     private IndexComponentsImpl perSSTable;
     private final Map<IndexContext, IndexComponentsImpl> perIndexes = new ConcurrentHashMap<>();
 
-    private IndexDescriptor(Descriptor descriptor, ClusteringComparator comparator)
+    private IndexDescriptor(Descriptor descriptor, ClusteringComparator comparator, Version emptyGroupVersion, Supplier<Version> versionForNewBuild)
     {
         this.descriptor = descriptor;
-        this.emptyGroupMarker = ComponentsBuildId.of(Version.current(descriptor.ksname), -1);
+        this.emptyGroupMarker = ComponentsBuildId.of(emptyGroupVersion, -1);
+        this.versionForNewBuild = versionForNewBuild;
         this.comparator = comparator;
         this.hasClustering = comparator.size() > 0;
     }
@@ -116,9 +121,15 @@ public class IndexDescriptor
         return empty(descriptor, new ClusteringComparator());
     }
 
+    @VisibleForTesting
     public static IndexDescriptor empty(Descriptor descriptor, ClusteringComparator comparator)
     {
-        IndexDescriptor created = new IndexDescriptor(descriptor, comparator);
+        return empty(descriptor, comparator, Version.current(descriptor.ksname));
+    }
+
+    public static IndexDescriptor empty(Descriptor descriptor, ClusteringComparator comparator, Version version)
+    {
+        IndexDescriptor created = new IndexDescriptor(descriptor, comparator, version, () -> version);
         // Some code assumes that you can always at least call `perSSTableComponents()` and not get `null`, so we
         // set it to an empty group here.
         created.perSSTable = created.createEmptyGroup(null);
@@ -127,9 +138,24 @@ public class IndexDescriptor
 
     public static IndexDescriptor load(SSTableReader sstable, Set<IndexContext> indices)
     {
+        return load(sstable, indices, () -> Version.current(sstable.getKeyspaceName()));
+    }
+
+    /**
+     * @param versionForFirstBuild the version of a first build of the per-sstable components, if the sstable has none
+     */
+    public static IndexDescriptor load(SSTableReader sstable, Set<IndexContext> indices, Supplier<Version> versionForFirstBuild)
+    {
         SSTableIndexComponentsState discovered = IndexComponentDiscovery.instance().discoverComponents(sstable);
-        IndexDescriptor descriptor = new IndexDescriptor(sstable.descriptor,
-                                                         sstable.metadata().comparator);
+        // An sstable with per-sstable components keeps their version, even when they are incomplete or invalidated for a
+        // rebuild. Otherwise, the version of the empty groups only marks them.
+        ComponentsBuildId perSSTableBuild = discovered.perSSTableBuild();
+        IndexDescriptor descriptor = perSSTableBuild != null
+                                     ? new IndexDescriptor(sstable.descriptor, sstable.metadata().comparator, perSSTableBuild.version(), perSSTableBuild::version)
+                                     : new IndexDescriptor(sstable.descriptor,
+                                                           sstable.metadata().comparator,
+                                                           Version.current(sstable.getKeyspaceName()),
+                                                           Suppliers.memoize(versionForFirstBuild::get));
         descriptor.initialize(indices, discovered);
         return descriptor;
     }
@@ -274,12 +300,13 @@ public class IndexDescriptor
 
     /**
      * Returns the version that should be used for new components for the sstable of this descriptor.
-     * It is the version of the per-sstable components, which is either the version of the existing per-sstable
-     * components if any, or the current version if there is no existing components.
+     * It is the version of the complete per-sstable components if any, otherwise that of the per-sstable components
+     * found when this descriptor was loaded, or the version decided for the table, once per descriptor.
      */
     public Version versionForNewComponents()
     {
-        return perSSTableComponents().version();
+        IndexComponents.ForRead perSSTableComponents = perSSTableComponents();
+        return perSSTableComponents.isComplete() ? perSSTableComponents.version() : versionForNewBuild.get();
     }
 
     public IndexComponents.ForRead perSSTableComponents()

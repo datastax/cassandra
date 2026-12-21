@@ -242,14 +242,14 @@ public class StorageAttachedIndexWriter implements SSTableFlushObserver
                 for (PerIndexWriter perIndexWriter : perIndexWriters)
                     perIndexWriter.complete(stopwatch);
 
-                // The handling of components when we flush/compact is a tad backward: instead of registering the
+                // The handling of components of new sstables is a tad backward: instead of registering the
                 // components as we write them, all the components are collected beforehand in `SSTableWriter#create`,
                 // at the version current then. Some of them may not be written (an index with nothing indexed for
                 // this sstable only keeps its completion marker), and the version written can differ if a version
                 // selector changed it in between, so the SAI components are made those written.
                 // Note: for index build/rebuild on existing sstable, `SSTableWriter#create` is not used, and instead
                 // we do only register components written (see `StorageAttachedIndexBuilder#completeSSTable`).
-                if (opType == OperationType.FLUSH || opType == OperationType.COMPACTION)
+                if (opType != OperationType.INDEX_BUILD)
                     registerWrittenComponents(sstable);
 
                 elapsed = stopwatch.elapsed(TimeUnit.MILLISECONDS);

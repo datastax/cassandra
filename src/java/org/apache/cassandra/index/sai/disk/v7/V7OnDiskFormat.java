@@ -88,9 +88,9 @@ public class V7OnDiskFormat extends V6OnDiskFormat
                 // include the header/footer bytes, and for multi-segment builds, it didn't include the bytes from
                 // all previous segments, which is the design for all index components to date.)
                 if (!checksum || component.componentType() == IndexComponentType.TERMS_DATA)
-                    SAICodecUtils.validate(input, getExpectedEarliestVersion(context, component.componentType()));
+                    SAICodecUtils.validate(input, getExpectedEarliestVersion(component));
                 else
-                    SAICodecUtils.validateChecksum(input, getExpectedEarliestVersion(context, component.componentType()));
+                    SAICodecUtils.validateChecksum(input, getExpectedEarliestVersion(component));
             }
             catch (Throwable e)
             {

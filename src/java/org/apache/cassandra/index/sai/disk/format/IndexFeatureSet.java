@@ -47,9 +47,8 @@ public interface IndexFeatureSet
      * multiple sources. This will include all the SSTables included in a query and all the indexes
      * attached to those SSTables, added using {@link Accumulator#accumulate}.
      * <p>
-     * The feature set of the current version denoted by {@link Version#current(String)}
-     * is implicitly added, so the result feature set will include only the features supported by the
-     * current version for the keyspace.
+     * The feature set of the version given to the constructor, if any, is implicitly added, so the result feature set
+     * will include only the features supported by that version.
      * <p>
      * The {@code Accumulator} creates an {@code IndexFeatureSet} this contains the features from
      * all the associated feature sets where {@code false} is the highest priority. This means if any
@@ -61,6 +60,10 @@ public interface IndexFeatureSet
         boolean isRowAware = true;
         boolean hasTermsHistogram = true;
         boolean complete = false;
+
+        public Accumulator()
+        {
+        }
 
         public Accumulator(Version version)
         {

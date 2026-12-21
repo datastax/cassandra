@@ -21,7 +21,6 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.function.Consumer;
-import java.util.function.Function;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -31,7 +30,6 @@ import org.junit.runners.Parameterized;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.index.sai.SAIUtil;
-import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.plan.QueryController;
 import org.assertj.core.api.Assertions;
@@ -225,15 +223,11 @@ public class VersionSelectorTest extends SAITester
             execute(keyspace, "INSERT INTO %s (k, v) VALUES (3, [4.0, 5.0])");
         }).withIndex(keyspace -> createIndex(keyspace, "CREATE CUSTOM INDEX IF NOT EXISTS ON %s(v) USING 'StorageAttachedIndex' " +
                                                        "WITH OPTIONS = {'similarity_function' : 'euclidean'}"),
-                     Version.JVECTOR_EARLIEST,
-                     StorageAttachedIndex::vectorUnsupportedByCurrentVersionError,
-                     "does not support vector indexes. The minimum version that supports vectors is ca. " +
-                     "Select version ca or later for the keyspace in the configured SAI version selector, " +
-                     "or with the -Dcassandra.sai.latest.version system property under the default selector.")
+                     Version.JVECTOR_EARLIEST)
           .withQueries(keyspace -> {
               assertRowCount(keyspace, "SELECT k FROM %s ORDER BY v ANN OF [2.5, 3.5] LIMIT 3", 3);
               assertRowCount(keyspace, "SELECT k FROM %s WHERE GEO_DISTANCE(v, [2.5, 3.5]) < 157000", 2);
-          }, Version.JVECTOR_EARLIEST, "INDEX_NOT_AVAILABLE");
+          });
     }
 
     @Test
@@ -251,17 +245,13 @@ public class VersionSelectorTest extends SAITester
             execute(keyspace, "INSERT INTO %s (k, c, v) VALUES (1, 3, [4.0, 5.0])");
         }).withIndex(keyspace -> createIndex(keyspace, "CREATE CUSTOM INDEX IF NOT EXISTS ON %s(v) USING 'StorageAttachedIndex' " +
                                                        "WITH OPTIONS = {'similarity_function' : 'euclidean'}"),
-                     Version.JVECTOR_EARLIEST,
-                     StorageAttachedIndex::vectorUnsupportedByCurrentVersionError,
-                     "does not support vector indexes. The minimum version that supports vectors is ca. " +
-                     "Select version ca or later for the keyspace in the configured SAI version selector, " +
-                     "or with the -Dcassandra.sai.latest.version system property under the default selector.")
+                     Version.JVECTOR_EARLIEST)
           .withQueries(keyspace -> {
               assertRowCount(keyspace, "SELECT k FROM %s ORDER BY v ANN OF [2.5, 3.5] LIMIT 3", 3);
               assertRowCount(keyspace, "SELECT k FROM %s WHERE GEO_DISTANCE(v, [2.5, 3.5]) < 157000", 4);
               assertRowCount(keyspace, "SELECT k FROM %s WHERE k=0 ORDER BY v ANN OF [2.5, 3.5] LIMIT 3", 3);
               assertRowCount(keyspace, "SELECT k FROM %s WHERE k=0 AND GEO_DISTANCE(v, [2.5, 3.5]) < 157000", 2);
-          }, Version.JVECTOR_EARLIEST, "INDEX_NOT_AVAILABLE");
+          });
     }
 
     @Test
@@ -347,8 +337,6 @@ public class VersionSelectorTest extends SAITester
         protected final Map<String, Version> versionsPerKeyspace;
         protected Consumer<String> indexCreator;
         protected Version minVersionForIndexing;
-        protected Function<Version, String> createIndexErrorIfUnsupported;
-        protected String rebuildIndexErrorIfUnsupported;
 
         /**
          * @param tableCreator the initial schema and data
@@ -372,25 +360,27 @@ public class VersionSelectorTest extends SAITester
 
         TestCase withIndex(Consumer<String> indexCreator)
         {
-            return withIndex(indexCreator, Version.AA, null, null);
+            return withIndex(indexCreator, Version.AA);
         }
 
         /**
          * @param indexCreator the index creation statement
-         * @param minVersionForIndexing the minimum index version required to create or rebuild the index
-         * @param createIndexErrorIfUnsupported the error message expected if the index version does not support the tested index
-         * @param rebuildIndexErrorIfUnsupported the error message expected if the index version does not support index rebuild
+         * @param minVersionForIndexing the minimum index version that can write the index, tables using an older version
+         *                              write {@link Version#LATEST} instead
          */
-        TestCase withIndex(Consumer<String> indexCreator,
-                           Version minVersionForIndexing,
-                           Function<Version, String> createIndexErrorIfUnsupported,
-                           String rebuildIndexErrorIfUnsupported)
+        TestCase withIndex(Consumer<String> indexCreator, Version minVersionForIndexing)
         {
             this.indexCreator = indexCreator;
             this.minVersionForIndexing = minVersionForIndexing;
-            this.createIndexErrorIfUnsupported = createIndexErrorIfUnsupported;
-            this.rebuildIndexErrorIfUnsupported = rebuildIndexErrorIfUnsupported;
             return this;
+        }
+
+        /**
+         * @return the version a table without index files writes when the given version is selected for its keyspace
+         */
+        protected Version tableVersion(Version selected)
+        {
+            return selected.onOrAfter(minVersionForIndexing) ? selected : Version.LATEST;
         }
 
         /**
@@ -442,26 +432,17 @@ public class VersionSelectorTest extends SAITester
             // set the per-keyspace current versions
             SAIUtil.setCurrentVersion(globalCurrentVersion, versionsPerKeyspace);
 
-            // verify whether we can create the index in each keyspace,
-            // depending on whether the tested version supports it,
-            // and whether we can run the tested queries in case the index creation succeeds
+            // create the index in each keyspace, and verify whether we can run the tested queries,
+            // depending on whether the version of the table supports them
             versionsPerKeyspace.forEach((keyspace, version) -> {
-                if (version.onOrAfter(minVersionForIndexing))
-                {
-                    indexCreator.accept(keyspace);
-                    verifySAIVersionInUse(keyspace, TABLE, version);
-                    verifyQueries(queryResultsVerifier,
-                                  keyspace,
-                                  version,
-                                  minVersionForQuerying,
-                                  queryingErrorIfUnsupported);
-                }
-                else
-                {
-                    Assertions.assertThatThrownBy(() -> indexCreator.accept(keyspace))
-                              .hasMessageContaining(createIndexErrorIfUnsupported.apply(version));
-                    verifyNoIndexFiles(keyspace, TABLE);
-                }
+                Version tableVersion = tableVersion(version);
+                indexCreator.accept(keyspace);
+                verifySAIVersionInUse(keyspace, TABLE, tableVersion);
+                verifyQueries(queryResultsVerifier,
+                              keyspace,
+                              tableVersion,
+                              minVersionForQuerying,
+                              queryingErrorIfUnsupported);
             });
         }
     }
@@ -481,25 +462,17 @@ public class VersionSelectorTest extends SAITester
                          Version minVersionForQuerying,
                          String queryingErrorIfUnsupported)
         {
-            // if the starting version does not support the tested queries then we cannot even create the index
-            if (!globalCurrentVersion.onOrAfter(minVersionForIndexing))
-            {
-                Assertions.assertThatThrownBy(() -> indexCreator.accept(KEYSPACE))
-                          .hasMessageContaining(createIndexErrorIfUnsupported.apply(globalCurrentVersion));
-                verifyNoIndexFiles(KEYSPACE, TABLE);
-                return;
-            }
-
             // set the default current version, without any per-keyspace overrides
             SAIUtil.setCurrentVersion(globalCurrentVersion);
+            Version initialVersion = tableVersion(globalCurrentVersion);
 
             // create the index for each keyspace, which should use the default current version
             versionsPerKeyspace.keySet().forEach(keyspace -> {
                 indexCreator.accept(keyspace);
-                verifySAIVersionInUse(keyspace, TABLE, globalCurrentVersion);
+                verifySAIVersionInUse(keyspace, TABLE, initialVersion);
                 verifyQueries(queryResultsVerifier,
                               keyspace,
-                              globalCurrentVersion,
+                              initialVersion,
                               minVersionForQuerying,
                               queryingErrorIfUnsupported);
             });
@@ -513,35 +486,28 @@ public class VersionSelectorTest extends SAITester
             // which should leave them in their new version if it's supported,
             // and verify the queries and the version of the index
             versionsPerKeyspace.forEach((keyspace, version) -> {
+                // a version that can't write the index leaves the table in the version of its index files
+                Version tableVersion = version.onOrAfter(minVersionForIndexing) ? version : initialVersion;
 
-                verifySAIVersionInUse(keyspace, TABLE, globalCurrentVersion);
+                verifySAIVersionInUse(keyspace, TABLE, initialVersion);
 
-                // Verify if we can rebuild the index, depending on whether the new version supports it
-                if (version.onOrAfter(minVersionForIndexing))
+                // If the new version per-sstable components is different from the old version,
+                // we need to upgrade the sstables first. Otherwise, the index rebuild would ignore the new version.
+                if (!tableVersion.equals(initialVersion))
                 {
-                    // If the new version per-sstable components is different from the old version,
-                    // we need to upgrade the sstables first. Otherwise, the index rebuild would ignore the new version.
-                    if (!version.equals(globalCurrentVersion))
-                    {
-                        rebuildTableIndexes(keyspace, TABLE);
-                        verifySAIVersionInUse(keyspace, TABLE, globalCurrentVersion);
-                        upgradeSSTables(keyspace, TABLE);
-                    }
-
                     rebuildTableIndexes(keyspace, TABLE);
-                    reloadSSTableIndexInPlace(keyspace, TABLE);
-                    verifySAIVersionInUse(keyspace, TABLE, version);
+                    verifySAIVersionInUse(keyspace, TABLE, initialVersion);
+                    upgradeSSTables(keyspace, TABLE);
                 }
-                else
-                {
-                    Assertions.assertThatThrownBy(() -> rebuildTableIndexes(keyspace, TABLE))
-                              .hasMessageContaining(rebuildIndexErrorIfUnsupported);
-                }
+
+                rebuildTableIndexes(keyspace, TABLE);
+                reloadSSTableIndexInPlace(keyspace, TABLE);
+                verifySAIVersionInUse(keyspace, TABLE, tableVersion);
 
                 // Verify if we can query the index, depending on whether the new version supports the queries
                 verifyQueries(queryResultsVerifier,
                               keyspace,
-                              version,
+                              tableVersion,
                               minVersionForQuerying,
                               queryingErrorIfUnsupported);
             });
