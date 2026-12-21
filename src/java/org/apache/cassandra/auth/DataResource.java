@@ -69,7 +69,8 @@ public class DataResource implements IResource
                                                                                             Permission.MODIFY,
                                                                                             Permission.AUTHORIZE,
                                                                                             Permission.UNMASK,
-                                                                                            Permission.SELECT_MASKED);
+                                                                                            Permission.SELECT_MASKED,
+                                                                                            Permission.DESCRIBE);
     private static final String ROOT_NAME = "data";
     private static final DataResource ROOT_RESOURCE = new DataResource(Level.ROOT, null, null);
 

@@ -299,7 +299,7 @@ public class CassandraAuthorizer implements IAuthorizer
     {
         Set<Permission> unknownToDse = readByDse(resource) ? Sets.intersection(permissions, UNKNOWN_TO_DSE)
                                                            : Collections.emptySet();
-        Set<String> storedNames = storedPermissionNames(grantee, resource);
+        Set<String> storedNames = storedPermissionNames(grantee, resource, ConsistencyLevel.LOCAL_ONE);
         Set<Permission> existingPermissions = existingPermissions(grantee, resource, storedNames, permissions);
         Set<Permission> nonExistingPermissions = Sets.difference(permissions, existingPermissions);
 
@@ -323,11 +323,10 @@ public class CassandraAuthorizer implements IAuthorizer
         }
 
         if (!names.isEmpty())
-        {
             modifyRolePermissions(names, resource, grantee, "+");
-            if (maintainsResourceIndex())
-                addLookupEntry(resource, grantee);
-        }
+        // also when the role had them all: restores an entry that a concurrent REVOKE, or one on an older node, deleted
+        if ((!names.isEmpty() || !storedNames.isEmpty()) && maintainsResourceIndex())
+            addLookupEntry(resource, grantee);
 
         return nonExistingPermissions;
     }
@@ -335,12 +334,13 @@ public class CassandraAuthorizer implements IAuthorizer
     /**
      * Revokes the permissions the role has. {@code REVOKE MODIFY} on a data resource also removes DSE's {@code UPDATE}
      * and {@code TRUNCATE}, so that DSE nodes and a rollback do not keep granting them: in a DSE mode always (the
-     * row is read at {@code LOCAL_ONE}), otherwise those read. DSE names held alone are named in a client warning.
+     * read may miss them), otherwise those read. DSE names held alone are named in a client warning.
+     * The row is read at the auth read consistency level, as it decides whether the reverse index entry goes.
      */
     public Set<Permission> revoke(AuthenticatedUser performer, Set<Permission> permissions, IResource resource, RoleResource revokee)
     throws RequestValidationException, RequestExecutionException
     {
-        Set<String> storedNames = storedPermissionNames(revokee, resource);
+        Set<String> storedNames = storedPermissionNames(revokee, resource, authReadConsistencyLevel());
         Set<Permission> existingPermissions = existingPermissions(revokee, resource, storedNames, permissions);
 
         List<String> names = names(existingPermissions);
@@ -363,9 +363,8 @@ public class CassandraAuthorizer implements IAuthorizer
         if (!names.isEmpty())
         {
             modifyRolePermissions(names, resource, revokee, "-");
-            // also when only DSE names held alone were revoked and nothing is left
-            if ((!existingPermissions.isEmpty() || (!unhonouredDseNames.isEmpty() && names.containsAll(storedNames)))
-                && maintainsResourceIndex())
+            // the entry finds the role's other permissions on the resource when the resource is dropped
+            if (!storedNames.isEmpty() && names.containsAll(storedNames) && maintainsResourceIndex())
                 removeLookupEntry(resource, revokee);
         }
 
@@ -495,14 +494,14 @@ public class CassandraAuthorizer implements IAuthorizer
     }
 
     // the stored names, DSE's included; empty without a row or with a null set (a row written with INSERT)
-    private Set<String> storedPermissionNames(RoleResource role, IResource resource)
+    private Set<String> storedPermissionNames(RoleResource role, IResource resource, ConsistencyLevel consistency)
     {
         UntypedResultSet rs = process(String.format("SELECT permissions FROM %s.%s WHERE role = '%s' AND resource = '%s'",
                                                     SchemaConstants.AUTH_KEYSPACE_NAME,
                                                     AuthKeyspace.ROLE_PERMISSIONS,
                                                     escape(role.getRoleName()),
                                                     escape(resource.getName())),
-                                      ConsistencyLevel.LOCAL_ONE);
+                                      consistency);
 
         if (rs.isEmpty())
             return Collections.emptySet();

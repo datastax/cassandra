@@ -19,6 +19,7 @@ package org.apache.cassandra.cql3.statements;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.function.BiFunction;
 import java.util.stream.Collectors;
@@ -136,11 +137,13 @@ public abstract class DescribeStatement<T> extends CQLStatement.Raw implements C
     {
         DistributedSchema schema = Schema.instance.getDistributedSchemaBlocking();
 
-        Keyspaces keyspaces = Keyspaces.builder()
-                                       .add(schema.getKeyspaces())
-                                       .add(Schema.instance.getLocalKeyspaces())
-                                       .add(VirtualKeyspaceRegistry.instance.virtualKeyspacesMetadata())
-                                       .build();
+        Keyspaces allKeyspaces = Keyspaces.builder()
+                                          .add(schema.getKeyspaces())
+                                          .add(Schema.instance.getLocalKeyspaces())
+                                          .add(VirtualKeyspaceRegistry.instance.virtualKeyspacesMetadata())
+                                          .build();
+        Keyspaces keyspaces = SystemKeyspacesFiltering.describable(allKeyspaces, state.getClientState());
+        UUID version = pagingVersion(schema.getVersion(), allKeyspaces, keyspaces);
 
         PagingState pagingState = options.getPagingState();
 
@@ -158,7 +161,7 @@ public abstract class DescribeStatement<T> extends CQLStatement.Raw implements C
         //   (vint bytes) serialized schema hash (currently the result of Keyspaces.hashCode())
         //
 
-        long offset = getOffset(pagingState, schema.getVersion());
+        long offset = getOffset(pagingState, version);
         PageSize pageSize = options.getPageSize();
 
         if (pageSize.isDefined() && pageSize.getUnit() != PageSize.PageUnit.ROWS)
@@ -179,7 +182,7 @@ public abstract class DescribeStatement<T> extends CQLStatement.Raw implements C
 
         if (pageSize.isDefined() && rows.size() == pageSize.getSize())
         {
-            result.metadata.setHasMorePages(getPagingState(offset + pageSize.getSize(), schema.getVersion()));
+            result.metadata.setHasMorePages(getPagingState(offset + pageSize.getSize(), version));
         }
 
         return new ResultMessage.Rows(result);
@@ -189,6 +192,18 @@ public abstract class DescribeStatement<T> extends CQLStatement.Raw implements C
      * Returns the columns of the {@code ResultMetadata}
      */
     protected abstract List<ColumnSpecification> metadata(ClientState state);
+
+    // the schema version, combined with the keyspaces the user may describe when they are filtered (describable is
+    // then not allKeyspaces itself), so that the paging also stops when grants change them
+    private static UUID pagingVersion(UUID schemaVersion, Keyspaces allKeyspaces, Keyspaces describable)
+    {
+        if (describable == allKeyspaces)
+            return schemaVersion;
+        StringBuilder names = new StringBuilder(schemaVersion.toString());
+        for (String name : new TreeSet<>(describable.names()))
+            names.append(',').append(name);
+        return UUID.nameUUIDFromBytes(names.toString().getBytes(StandardCharsets.UTF_8));
+    }
 
     private PagingState getPagingState(long nextPageOffset, UUID schemaVersion)
     {

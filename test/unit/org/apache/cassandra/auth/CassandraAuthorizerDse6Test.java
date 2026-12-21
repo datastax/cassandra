@@ -404,10 +404,10 @@ public class CassandraAuthorizerDse6Test extends CQLTester
             // on a keyspace and on all keyspaces too
             assertThat(executeNet(format("GRANT ALL ON KEYSPACE %s TO %s", KEYSPACE, role)).getExecutionInfo().getWarnings())
             .containsExactly(notGranted(role, "data/" + KEYSPACE));
-            assertThat(permissions(role, "data/" + KEYSPACE)).containsExactlyInAnyOrder("CREATE", "ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE");
+            assertThat(permissions(role, "data/" + KEYSPACE)).containsExactlyInAnyOrder("CREATE", "ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE", "DESCRIBE");
             assertThat(executeNet(format("GRANT ALL ON ALL KEYSPACES TO %s", role)).getExecutionInfo().getWarnings())
             .containsExactly(notGranted(role, "data"));
-            assertThat(permissions(role, "data")).containsExactlyInAnyOrder("CREATE", "ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE");
+            assertThat(permissions(role, "data")).containsExactlyInAnyOrder("CREATE", "ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE", "DESCRIBE");
             executeNet(format("REVOKE ALL ON KEYSPACE %s FROM %s", KEYSPACE, role));
             executeNet(format("REVOKE ALL ON ALL KEYSPACES FROM %s", role));
             assertThat(permissions(role, "data/" + KEYSPACE)).isEmpty();
@@ -420,7 +420,7 @@ public class CassandraAuthorizerDse6Test extends CQLTester
                        .getExecutionInfo().getWarnings())
             .containsExactly(notGranted("cassandra", createdKeyspace));
             assertThat(permissions("cassandra", createdKeyspace))
-            .containsExactlyInAnyOrder("CREATE", "ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE");
+            .containsExactlyInAnyOrder("CREATE", "ALTER", "DROP", "SELECT", "MODIFY", "AUTHORIZE", "DESCRIBE");
             String createdTable = "data/created_ks_in_dse6/created_in_dse6";
             assertThat(executeNet("CREATE TABLE created_ks_in_dse6.created_in_dse6 (k int PRIMARY KEY)")
                        .getExecutionInfo().getWarnings())

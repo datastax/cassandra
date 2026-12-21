@@ -18,7 +18,6 @@
 package org.apache.cassandra.cql3.statements;
 
 import java.util.Set;
-import java.util.stream.Collectors;
 
 import org.apache.cassandra.audit.AuditLogContext;
 import org.apache.cassandra.audit.AuditLogEntryType;
@@ -37,31 +36,22 @@ import org.apache.commons.lang3.builder.ToStringStyle;
 
 public class RevokePermissionsStatement extends PermissionsManagementStatement
 {
-    public RevokePermissionsStatement(Set<Permission> permissions, IResource resource, RoleName grantee)
+    public RevokePermissionsStatement(Set<Permission> permissions, boolean all, IResource resource, RoleName grantee)
     {
-        super(permissions, resource, grantee);
+        super(permissions, all, resource, grantee);
     }
 
     public ResultMessage execute(ClientState state) throws RequestValidationException, RequestExecutionException
     {
         IAuthorizer authorizer = DatabaseDescriptor.getAuthorizer();
-        Set<Permission> revoked = authorizer.revoke(state.getUser(), permissions, resource, grantee);
+        Set<Permission> requested = permissionsToManage(state, "revoked");
+        Set<Permission> revoked = authorizer.revoke(state.getUser(), requested, resource, grantee);
 
-        // We want to warn the client if all the specified permissions have not been revoked and the client did
-        // not specify ALL in the query.
-        if (!revoked.equals(permissions) && !permissions.equals(Permission.ALL))
-        {
-            String permissionsStr = permissions.stream()
-                                               .filter(permission -> !revoked.contains(permission))
-                                               .sorted(Permission::compareTo) // guarantee the order for testing
-                                               .map(Permission::name)
-                                               .collect(Collectors.joining(", "));
-
+        if (!revoked.equals(requested))
             ClientWarn.instance.warn(String.format("Role '%s' was not granted %s on %s",
                                                    grantee.getRoleName(),
-                                                   permissionsStr,
+                                                   missing(requested, revoked),
                                                    resource));
-        }
 
         return null;
     }

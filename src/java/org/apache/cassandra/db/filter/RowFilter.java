@@ -624,6 +624,28 @@ public class RowFilter
         return new RowFilter(root.withoutDisjunctions(), needsReconciliation, indexHints, optimizerOptions);
     }
 
+    /**
+     * Returns this filter with the provided expression added in conjunction with its root.
+     */
+    public RowFilter withUserExpression(UserExpression expression)
+    {
+        if (isUnsatisfiable())
+            return this;
+
+        FilterElement conjunction;
+        if (root.isDisjunction())
+        {
+            conjunction = new FilterElement(false, Collections.singletonList(expression), Collections.singletonList(root));
+        }
+        else
+        {
+            List<Expression> expressions = new ArrayList<>(root.expressions);
+            expressions.add(expression);
+            conjunction = new FilterElement(false, expressions, root.children);
+        }
+        return new RowFilter(conjunction, needsReconciliation, indexHints, optimizerOptions);
+    }
+
     public RowFilter restrict(Predicate<Expression> filter)
     {
         return new RowFilter(root.filter(filter), needsReconciliation, indexHints, optimizerOptions);
@@ -1367,9 +1389,13 @@ public class RowFilter
             {
                 if (expression.isOrderingExpression())
                     continue;
+                // a user expression may have no CQL form
+                String cql = expression.toCQLString(redaction);
+                if (cql.isEmpty())
+                    continue;
                 if (sb.length() > 0)
                     sb.append(isDisjunction ? " OR " : " AND ");
-                sb.append(expression.toCQLString(redaction));
+                sb.append(cql);
             }
             for (FilterElement child : children)
             {

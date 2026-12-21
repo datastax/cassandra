@@ -89,6 +89,7 @@ public class Config
     public ParameterizedClass crypto_provider;
     public ParameterizedClass network_authorizer;
     public ParameterizedClass cidr_authorizer;
+    public boolean system_keyspaces_filtering = false;
 
     @Replaces(oldName = "permissions_validity_in_ms", converter = Converters.MILLIS_DURATION_INT, deprecated = true)
     public volatile DurationSpec.IntMillisecondsBound permissions_validity = new DurationSpec.IntMillisecondsBound("2s");
@@ -238,6 +239,8 @@ public class Config
     public ParameterizedClass internode_authenticator;
 
     public boolean traverse_auth_from_root = false;
+
+    public boolean grant_all_held_permissions = true;
 
     /*
      * RPC address and interface refer to the address/interface used for the native protocol used to communicate with

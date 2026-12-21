@@ -19,7 +19,6 @@ package org.apache.cassandra.cql3.statements;
 
 import java.util.Collections;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 import org.apache.cassandra.audit.AuditLogContext;
 import org.apache.cassandra.audit.AuditLogEntryType;
@@ -39,9 +38,9 @@ import org.apache.cassandra.transport.messages.ResultMessage;
 
 public class GrantPermissionsStatement extends PermissionsManagementStatement
 {
-    public GrantPermissionsStatement(Set<Permission> permissions, IResource resource, RoleName grantee)
+    public GrantPermissionsStatement(Set<Permission> permissions, boolean all, IResource resource, RoleName grantee)
     {
-        super(permissions, resource, grantee);
+        super(permissions, all, resource, grantee);
     }
 
     public void validate(ClientState state) throws RequestValidationException
@@ -64,23 +63,14 @@ public class GrantPermissionsStatement extends PermissionsManagementStatement
     public ResultMessage execute(ClientState state) throws RequestValidationException, RequestExecutionException
     {
         IAuthorizer authorizer = DatabaseDescriptor.getAuthorizer();
-        Set<Permission> granted = authorizer.grant(state.getUser(), permissions, resource, grantee);
+        Set<Permission> requested = permissionsToManage(state, "granted");
+        Set<Permission> granted = authorizer.grant(state.getUser(), requested, resource, grantee);
 
-        // We want to warn the client if all the specified permissions have not been granted and the client did
-        // not specify ALL in the query.
-        if (!granted.equals(permissions) && !permissions.equals(Permission.ALL))
-        {
-            String permissionsStr = permissions.stream()
-                                               .filter(permission -> !granted.contains(permission))
-                                               .sorted(Permission::compareTo) // guarantee the order for testing
-                                               .map(Permission::name)
-                                               .collect(Collectors.joining(", "));
-
+        if (!granted.equals(requested))
             ClientWarn.instance.warn(String.format("Role '%s' was already granted %s on %s",
                                                    grantee.getRoleName(),
-                                                   permissionsStr,
+                                                   missing(requested, granted),
                                                    resource));
-        }
 
         return null;
     }

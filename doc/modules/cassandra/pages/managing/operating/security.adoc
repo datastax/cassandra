@@ -351,6 +351,48 @@ See also: xref:cassandra:developing/cql/security.adoc#grant-permission[`GRANT PE
 xref:cassandra:developing/cql/security.adoc#grant-all[`GRANT ALL`] and
 xref:cassandra:developing/cql/security.adoc#revoke-permission[`REVOKE PERMISSION`].
 
+=== System keyspaces filtering
+
+With `system_keyspaces_filtering: true` in `cassandra.yaml`, as in DataStax Enterprise 6.8 and 6.9, a role that is
+not a superuser reads only the rows of the `system` and `system_schema` keyspaces about the keyspaces it has
+`DESCRIBE` permission on, so drivers show it only those keyspaces; server-side `DESCRIBE` shows it the same
+keyspaces and reports another one as not found. The setting hides schema; it does not isolate tenants. It needs an
+authorizer that requires authorization, such as `CassandraAuthorizer`, and the same value on every node.
+
+[source,cql]
+----
+GRANT DESCRIBE ON KEYSPACE ks TO db_user;
+GRANT DESCRIBE ON ALL KEYSPACES TO admin_user;
+----
+
+`DESCRIBE` on all keyspaces does not reach `system_auth`, `system_distributed`, `system_traces` and DSE's
+`system_backups`: they need a grant of their own. A grant on a table does not show its keyspace. `GRANT ALL` on a
+keyspace by a role that holds `DESCRIBE` there, and the grants to the creator of a keyspace, include `DESCRIBE`;
+grants made before this release do not. After turning the setting on, a superuser grants `DESCRIBE` to the roles
+that must see a keyspace, its creator included, or they do not see it. Clusters upgraded from DSE keep DSE's
+`DESCRIBE` grants.
+
+The role reads `system.local`, `system.peers` and `system.peers_v2` in full, and the `system` tables about keyspaces
+(`size_estimates`, `table_estimates`, `IndexInfo`, `built_views`, `sstable_activity`, `sstable_activity_v2`,
+`available_ranges`, `available_ranges_v2`, `view_builds_in_progress`) without a grant, filtered the same way. DSE
+lists `sstable_activity` among these tables too, but its filter reads the whole composite partition key (keyspace,
+table, generation) as a keyspace name, so it returns rows only to a role with `DESCRIBE` on `ALL KEYSPACES`. In
+`system_schema` the role sees only these `system` tables. Its reads of the other `system` tables return no rows,
+even with a grant, as in DSE. The tables of `system_traces` need a `SELECT` grant, as in DSE, and their rows are not
+filtered.
+
+The setting does not hide the virtual keyspaces (`system_views`, `system_virtual_schema`), some of whose tables
+name keyspaces and tables to the roles granted `SELECT` on them, `USE` of a hidden keyspace, `DESCRIBE CLUSTER`,
+the metadata of a statement prepared on a hidden table, or whether a query fails with "does not exist" or with
+an authorization error.
+
+A role receives the schema change events of a keyspace that is not a system keyspace only while it can see that
+keyspace, as in DSE, decided when the event is sent from the permissions held then, not from the permissions cache:
+the `DROPPED` event of a keyspace reaches only the roles that still see it once its grants are revoked (superusers
+and holders of `DESCRIBE` on `ALL KEYSPACES`), and the creator of a keyspace may miss its `CREATED` event. Drivers
+refresh their metadata after their own schema changes and when they reconnect. The events of the system keyspaces
+go to every role; those of other keyspaces go to no role whose permissions cannot be read.
+
 [[auth-caching]]
 == Caching
 

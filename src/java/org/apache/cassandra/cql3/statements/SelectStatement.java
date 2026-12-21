@@ -65,6 +65,7 @@ import org.apache.cassandra.cql3.QualifiedName;
 import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.cql3.ResultSet;
+import org.apache.cassandra.cql3.SystemKeyspacesFiltering;
 import org.apache.cassandra.cql3.Term;
 import org.apache.cassandra.cql3.VariableSpecifications;
 import org.apache.cassandra.cql3.WhereClause;
@@ -539,6 +540,10 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
      *       storage-level and result-level limits agree. Passing a query over a different table, or one whose
      *       shape disagrees with this statement's aggregation/selection, is undefined.</li>
      *   <li>Top-K queries are not supported through this entry point.</li>
+     *   <li>When {@code system_keyspaces_filtering} restricts the reads of {@link #table} by the request's user,
+     *       {@code query} must be built with the request's {@link ClientState} (see
+     *       {@link #getQuery(QueryOptions, ClientState, ColumnFilter, long, int, int, int, AggregationSpecification)}),
+     *       which adds the restriction; a query without the restriction is refused.</li>
      * </ul>
      * This method holds no state across calls and reads only immutable statement fields, so — like
      * {@link #execute(QueryState, QueryOptions, Dispatcher.RequestTime)} — it is safe to call concurrently on a
@@ -555,6 +560,10 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         Objects.requireNonNull(query, "query");
         // Top-K needs the specific validation/CL-downgrade handling in getQuery, which this entry point bypasses.
         checkFalse(query.isTopK(), "Top-K queries are not supported by executeWithReadQuery");
+        checkFalse(SystemKeyspacesFiltering.filters(table, state.getClientState())
+                   && !SystemKeyspacesFiltering.isRestricted(query.rowFilter()),
+                   "executeWithReadQuery needs a query built with the request's ClientState: " +
+                   "system_keyspaces_filtering restricts the reads of %s by its user", table);
 
         return execute(state, options, query, requestTime);
     }
@@ -1326,13 +1335,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
      */
     public RowFilter getRowFilter(QueryOptions options, ClientState state) throws InvalidRequestException
     {
-        IndexRegistry indexRegistry = IndexRegistry.obtain(table);
-        RowFilter filter = restrictions.getRowFilter(indexRegistry, options, state, selectOptions);
-
-        if (filter.needsReconciliation() && filter.isMutableIntersection() && restrictions.needFiltering(table))
-            Guardrails.intersectFilteringQueryEnabled.ensureEnabled(state);
-
-        return filter;
+        return getRowFilter(options, state, IndexRegistry.obtain(table));
     }
 
     public RowFilter getRowFilter(QueryOptions options, ClientState state, IndexRegistry indexRegistry) throws InvalidRequestException
@@ -1342,7 +1345,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         if (filter.needsReconciliation() && filter.isMutableIntersection() && restrictions.needFiltering(table))
             Guardrails.intersectFilteringQueryEnabled.ensureEnabled(state);
 
-        return filter;
+        return SystemKeyspacesFiltering.filter(filter, table, state);
     }
 
     private ResultSet process(PartitionIterator partitions,
