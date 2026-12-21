@@ -42,7 +42,7 @@ import org.apache.cassandra.utils.bytecomparable.ByteComparable;
  */
 public class RowMapping
 {
-    public static final RowMapping DUMMY = new RowMapping()
+    public static final RowMapping DUMMY = new RowMapping(null)
     {
         @Override
         public Iterator<Pair<ByteComparable.Preencoded, List<RowIdWithFrequency>>> merge(MemtableIndex index) { return Collections.emptyIterator(); }
@@ -66,6 +66,7 @@ public class RowMapping
         }
     };
 
+    private final PrimaryKey.Factory keyFactory;
     private final InMemoryTrie<Integer> rowMapping = InMemoryTrie.shortLived(TypeUtil.BYTE_COMPARABLE_VERSION);
 
     private volatile boolean complete = false;
@@ -77,16 +78,20 @@ public class RowMapping
 
     public int count;
 
-    private RowMapping()
-    {}
+    private RowMapping(PrimaryKey.Factory keyFactory)
+    {
+        this.keyFactory = keyFactory;
+    }
 
     /**
      * Create row mapping for FLUSH operation only.
+     *
+     * @param keyFactory the factory of the keys added to the mapping
      */
-    public static RowMapping create(OperationType opType)
+    public static RowMapping create(OperationType opType, PrimaryKey.Factory keyFactory)
     {
         if (opType == OperationType.FLUSH)
-            return new RowMapping();
+            return new RowMapping(keyFactory);
         return DUMMY;
     }
 
@@ -127,8 +132,7 @@ public class RowMapping
 
                     for (var pkWithFreq : primaryKeysWithFreq)
                     {
-                        ByteComparable byteComparable = pkWithFreq.pk::asComparableBytes;
-                        Integer segmentRowId = rowMapping.get(byteComparable);
+                        Integer segmentRowId = rowMapping.get(withOwnEncoding(pkWithFreq.pk)::asComparableBytes);
 
                         if (segmentRowId != null)
                         {
@@ -181,8 +185,17 @@ public class RowMapping
 
     public int get(PrimaryKey key)
     {
-        Integer sstableRowId = rowMapping.get(v -> key.asComparableBytes(v));
+        Integer sstableRowId = rowMapping.get(withOwnEncoding(key)::asComparableBytes);
         return sstableRowId == null ? -1 : sstableRowId;
+    }
+
+    // The keys of an index whose version differs from the version of the flush (the version changed after the index
+    // was created) can be encoded differently: re-create them with the factory of the flush.
+    private PrimaryKey withOwnEncoding(PrimaryKey key)
+    {
+        if (minKey == null || key.getClass() == minKey.getClass())
+            return key;
+        return keyFactory.create(key.partitionKey(), key.clustering());
     }
 
     public int size()
