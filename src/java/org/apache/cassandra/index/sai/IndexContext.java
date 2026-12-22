@@ -22,6 +22,7 @@ import java.nio.ByteBuffer;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -43,6 +44,7 @@ import io.github.jbellis.jvector.vector.VectorSimilarityFunction;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
+import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.ClusteringComparator;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
@@ -472,6 +474,17 @@ public class IndexContext
             ByteBuffer newValue = getValueOf(key, newRow, FBUtilities.nowInSeconds());
             target.update(key, oldRow.clustering(), oldValue, newValue, memtable, opGroup);
         }
+    }
+
+    /**
+     * Called once a write to {@code memtable} completes, with the rows of partition {@code key} it wrote, so a vector
+     * index can read the vectors the memtable stored.
+     */
+    void attachStoredCells(DecoratedKey key, List<Clustering<?>> clusterings, Memtable memtable)
+    {
+        MemtableIndex target = liveMemtables.get(memtable);
+        if (target instanceof VectorMemtableIndex)
+            ((VectorMemtableIndex) target).attachStoredCells(key, clusterings);
     }
 
     public void renewMemtable(Memtable renewed)

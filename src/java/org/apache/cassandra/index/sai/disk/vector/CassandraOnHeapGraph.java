@@ -27,7 +27,6 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.EnumMap;
-import java.util.List;
 import java.util.Map;
 import java.util.SplittableRandom;
 import java.util.concurrent.ConcurrentMap;
@@ -210,8 +209,6 @@ public class CassandraOnHeapGraph<T> implements Accountable
         boolean streaming = forSearching && memtable != null && memtable.keepsCellValuesInPlace()
                                  && usesStreamingIndex(context.version());
         memtableVectors = streaming ? new MemtableVectorValues(dimension) : null;
-        if (memtableVectors != null)
-            readsStoredCells = true;
         vectorValues = memtableVectors != null ? memtableVectors : new ConcurrentVectorValues(dimension);
         sourceModel = indexConfig.getSourceModel();
         // We need to be able to inexpensively distinguish different vectors, with a slower path
@@ -490,14 +487,9 @@ public class CassandraOnHeapGraph<T> implements Accountable
                 postings.setOrdinal(ordinal);
                 bytesUsed += RamEstimation.concurrentHashMapRamUsed(1); // the new posting Map entry
                 if (memtableVectors != null)
-                {
                     bytesUsed += memtableVectors.add(ordinal, (MemtableVector) stored);
-                    awaitStoredCell((MemtableVector) stored, key);
-                }
                 else
-                {
                     bytesUsed += ((ConcurrentVectorValues) vectorValues).add(ordinal, vector);
-                }
                 bytesUsed += postings.ramBytesUsed();
                 var success = postingsByOrdinal.compareAndPut(ordinal, null, postings);
                 assert success : "postingsByOrdinal already contains an entry for ordinal " + ordinal;
@@ -623,57 +615,28 @@ public class CassandraOnHeapGraph<T> implements Accountable
         return candidate != null && map.comparator().compare(candidate, key) == 0 ? candidate : null;
     }
 
-    // Vectors that this thread's current write added to memtable indexes that read the memtable's vectors, attached to
-    // the memtable's stored cells once the write completes (see attachStoredCells)
-    private static final ThreadLocal<List<Runnable>> pendingStoredCells = ThreadLocal.withInitial(ArrayList::new);
-    // Whether a memtable index has read the memtable's vectors since startup; until one does, writes skip the
-    // stored-cell work below, so full-precision memtable indexes (the fp setting) add none
-    private static volatile boolean readsStoredCells;
-
-    private void awaitStoredCell(MemtableVector vector, T key)
+    /** Whether this index reads the memtable's vectors, so {@link #attachStoredCell} must follow each write. */
+    boolean readsStoredCells()
     {
-        if (!(key instanceof PrimaryKey))
-            return;
-        PrimaryKey primaryKey = (PrimaryKey) key;
-        pendingStoredCells.get().add(() -> {
-            ColumnMetadata column = context.getDefinition();
-            Clustering<?> clustering = column.isStatic() ? Clustering.STATIC_CLUSTERING : primaryKey.clustering();
-            long released = memtableVectors.attach(vector, memtable.getStoredCellValue(primaryKey.partitionKey(), clustering, column));
-            // the incoming copy was charged to the memtable when added; return it now that the stored copy is read
-            if (released > 0)
-                memtable.markExtraOnHeapUsed(-released, null);
-        });
+        return memtableVectors != null;
     }
 
     /**
-     * Points the vectors that this thread's write added to memtable indexes at the memtable's stored cells. Called once
-     * the write completes, after the memtable has stored its cells (also when the write failed, in which case a cell
-     * that was not stored is not found and its vector keeps its own copy).
+     * Points the vector of {@code key} at the memtable's stored cell and releases the index's own copy, if it still
+     * holds one. Called once the write of {@code key} completes, after the memtable has stored its cells (also when the
+     * write failed, in which case a cell that was not stored is not found and the vector keeps its own copy).
      */
-    public static void attachStoredCells()
+    void attachStoredCell(PrimaryKey key)
     {
-        if (!readsStoredCells)
+        MemtableVector vector = (MemtableVector) vectorsByKey.get(key);
+        if (vector == null || !vector.holdsCopy())
             return;
-        List<Runnable> pending = pendingStoredCells.get();
-        if (pending.isEmpty())
-            return;
-        try
-        {
-            for (Runnable attach : pending)
-                attach.run();
-        }
-        finally
-        {
-            pending.clear();
-        }
-    }
-
-    /** Drops attachments left by an earlier write on this thread, before a write starts; see {@link #attachStoredCells}. */
-    public static void discardPendingStoredCells()
-    {
-        if (!readsStoredCells)
-            return;
-        pendingStoredCells.get().clear();
+        ColumnMetadata column = context.getDefinition();
+        Clustering<?> clustering = column.isStatic() ? Clustering.STATIC_CLUSTERING : key.clustering();
+        long released = memtableVectors.attach(vector, memtable.getStoredCellValue(key.partitionKey(), clustering, column));
+        // the incoming copy was charged to the memtable when added; return it now that the stored copy is read
+        if (released > 0)
+            memtable.markExtraOnHeapUsed(-released, null);
     }
 
     /**

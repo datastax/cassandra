@@ -49,6 +49,7 @@ import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.UntypedResultSet;
+import org.apache.cassandra.db.RowUpdateBuilder;
 import org.apache.cassandra.db.memtable.AbstractAllocatorMemtable;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.index.sai.IndexContext;
@@ -62,6 +63,7 @@ import org.apache.cassandra.index.sai.metrics.ColumnQueryMetrics;
 import org.apache.cassandra.inject.Injections;
 import org.apache.cassandra.inject.InvokePointBuilder;
 import org.apache.cassandra.utils.CassandraVersion;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.ObjectSizes;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
@@ -271,9 +273,17 @@ public class VectorStreamingIndexTest extends VectorTester
 
     private VectorMemtableIndex memtableIndex()
     {
+        return memtableIndexes().get(0);
+    }
+
+    /** The current memtable's index for each of the table's vector indexes. */
+    private List<VectorMemtableIndex> memtableIndexes()
+    {
         var cfs = getCurrentColumnFamilyStore();
-        var index = (StorageAttachedIndex) cfs.indexManager.listIndexes().iterator().next();
-        return (VectorMemtableIndex) index.getIndexContext().getLiveMemtables().get(cfs.getCurrentMemtable());
+        List<VectorMemtableIndex> indexes = new ArrayList<>();
+        for (var index : cfs.indexManager.listIndexes())
+            indexes.add((VectorMemtableIndex) ((StorageAttachedIndex) index).getIndexContext().getLiveMemtables().get(cfs.getCurrentMemtable()));
+        return indexes;
     }
 
     /**
@@ -357,6 +367,57 @@ public class VectorStreamingIndexTest extends VectorTester
         for (int pk = 0; pk < 50; pk++)
             execute("INSERT INTO %s (pk, v) VALUES (?, ?)", pk, vector(randomVector()));
         assertCopies();
+    }
+
+    /** One write to a table with two vector indexes leaves each reading its own column's stored vectors. */
+    @Test
+    public void testTwoVectorIndexes()
+    {
+        Assume.assumeTrue(compressed());
+        createTable("CREATE TABLE %s (pk int, ck int, v vector<float, " + DIMENSION + ">, " +
+                    "w vector<float, " + DIMENSION + ">, PRIMARY KEY(pk, ck)) WITH memtable = '" + memtable + "'");
+        createVectorIndex("%s", "v", Map.of("similarity_function", "cosine"), false);
+        createVectorIndex("%s", "w", Map.of("similarity_function", "cosine"), false);
+        for (int pk = 0; pk < 50; pk++)
+            execute("INSERT INTO %s (pk, ck, v, w) VALUES (?, 0, ?, ?)", pk, vector(randomVector()), vector(randomVector()));
+        // the second index only
+        execute("INSERT INTO %s (pk, ck, w) VALUES (0, 0, ?)", vector(randomVector()));
+
+        var indexes = memtableIndexes();
+        assertEquals(2, indexes.size());
+        for (var index : indexes)
+            assertEquals(streamingIndex, 0, index.vectorsHoldingCopies());
+    }
+
+    /**
+     * A write that fails after it is indexed, so that the memtable never stores its cells, leaves its vector's copy in
+     * place, and later writes read their stored vectors as usual.
+     */
+    @Test
+    public void testWriteNotStored()
+    {
+        Assume.assumeTrue(compressed());
+        createVectorTable("cosine");
+        write(0, 0, randomVector());
+
+        var cfs = getCurrentColumnFamilyStore();
+        float[] v = randomVector();
+        var update = new RowUpdateBuilder(cfs.metadata(), 0, 1).clustering(0).add("v", vector(v)).buildUpdate();
+        try (var ctx = cfs.keyspace.getWriteHandler().createContextForIndexing())
+        {
+            var indexer = cfs.indexManager.newUpdateTransaction(update, ctx, FBUtilities.nowInSeconds(), cfs.getCurrentMemtable());
+            indexer.start();
+            indexer.onInserted(update.rows().iterator().next());
+            indexer.commit();
+        }
+        assertEquals(streamingIndex, 1, memtableIndex().vectorsHoldingCopies());
+
+        write(2, 0, randomVector());
+        assertEquals(streamingIndex, 1, memtableIndex().vectorsHoldingCopies());
+
+        write(1, 0, v);
+        assertCopies();
+        assertExact("cosine", 5);
     }
 
     /**

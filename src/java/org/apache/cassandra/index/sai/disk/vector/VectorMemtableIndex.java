@@ -142,6 +142,18 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
         graph.closeStreamingIndex();
     }
 
+    /**
+     * Points the vectors written to {@code clusterings} of partition {@code key} at the memtable's stored cells, once
+     * the write that added them completes; does nothing for an index that keeps its own copies.
+     */
+    public void attachStoredCells(DecoratedKey key, List<Clustering<?>> clusterings)
+    {
+        if (!graph.readsStoredCells())
+            return;
+        for (Clustering<?> clustering : clusterings)
+            graph.attachStoredCell(indexContext.keyFactory().create(key, clustering));
+    }
+
     @Override
     public Memtable getMemtable()
     {
