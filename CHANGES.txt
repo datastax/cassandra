@@ -1,4 +1,5 @@
 Future version (tbd)
+ * Upgrade jackson-dataformat-msgpack (msgpack-core) to 0.9.13 for CVE-2026-90472 and CVE-2026-90473 (CNDB-20635)
  * Merge a partition's static row before a deletion that opens at its start during cursor compaction (CNDB-20814)
  * Upgrade zstd-jni to 1.6.0-2 (CVE-2026-150714, CVE-2026-150713, CVE-2026-87795 and related) and enable native access on JDK 22+ (CNDB-20644, CNDB-19592)
  * Bump netty-tcnative-boringssl-static to 2.0.84.Final (CVE-2026-116539) and netty to 4.1.139.Final (CNDB-19960)
