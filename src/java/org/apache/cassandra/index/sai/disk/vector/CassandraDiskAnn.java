@@ -41,6 +41,7 @@ import io.github.jbellis.jvector.quantization.ProductQuantization;
 import io.github.jbellis.jvector.util.Bits;
 import io.github.jbellis.jvector.util.ExplicitThreadLocal;
 import io.github.jbellis.jvector.vector.VectorSimilarityFunction;
+import io.github.jbellis.jvector.vector.VectorUtil;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.QueryContext;
@@ -83,7 +84,7 @@ public class CassandraDiskAnn
     @Nullable
     private final ProductQuantization pq;
     private final VectorCompression compression;
-    final boolean pqUnitVectors;
+    private final boolean pqUnitVectors;
 
     private final ExplicitThreadLocal<GraphSearcherAccessManager> searchers;
 
@@ -101,7 +102,8 @@ public class CassandraDiskAnn
         this.indexFiles = indexFiles;
         this.columnQueryMetrics = (ColumnQueryMetrics.VectorIndexMetrics) context.getColumnQueryMetrics();
 
-        similarityFunction = context.getIndexWriterConfig().getSimilarityFunction();
+        var indexConfig = context.getIndexWriterConfig();
+        similarityFunction = indexConfig.getSimilarityFunction();
 
         SegmentMetadata.ComponentMetadata termsMetadata = this.componentMetadatas.get(IndexComponentType.TERMS_DATA);
         graphHandle = indexFiles.termsData();
@@ -119,16 +121,16 @@ public class CassandraDiskAnn
              var reader = pqFile.createReader())
         {
             reader.seek(pqSegmentOffset);
-            var version = PQVersion.V0;
             if (reader.readInt() == PQ_MAGIC)
             {
-                version = PQVersion.values()[reader.readInt()];
+                var version = PQVersion.values()[reader.readInt()];
                 assert PQVersion.V1.compareTo(version) >= 0 : String.format("Old PQ version %s written with PQ_MAGIC!?", version);
                 pqUnitVectors = reader.readBoolean();
             }
             else
             {
-                pqUnitVectors = true;
+                // segments written before the header record no unit-length flag
+                pqUnitVectors = indexConfig.getSourceModel().hasKnownUnitLengthVectors();
                 reader.seek(pqSegmentOffset);
             }
 
@@ -252,11 +254,12 @@ public class CassandraDiskAnn
         try
         {
             ssp = scoreProviderFor((ImmutableGraphIndex.ScoringView) searcher.getView(), queryVector, isRerankless);
+            boolean switchedToCosine = switchesToCosine(queryVector);
             long start = nanoTime();
-            var result = searcher.search(ssp, limit, rerankK, threshold, context.getAnnRerankFloor(), ordinalsMap.ignoringDeleted(acceptBits));
+            var result = searcher.search(ssp, limit, rerankK, threshold, context.getAnnRerankFloor(switchedToCosine), ordinalsMap.ignoringDeleted(acceptBits));
             long elapsed = nanoTime() - start;
             if (V3OnDiskFormat.ENABLE_RERANK_FLOOR)
-                context.updateAnnRerankFloor(result.getWorstApproximateScoreInTopK());
+                context.updateAnnRerankFloor(result.getWorstApproximateScoreInTopK(), switchedToCosine);
             Tracing.trace("DiskANN search for {}/{} rerankless={}, usePruning={} visited {} nodes, reranked {} to return {} results from {}",
                           limit, rerankK, isRerankless, usePruning, result.getVisitedCount(), result.getRerankedCount(), result.getNodes().length, source);
             columnQueryMetrics.onSearchResult(result, elapsed, false);
@@ -273,7 +276,7 @@ public class CassandraDiskAnn
             else
             {
                 var nodeScores = new AutoResumingNodeScoreIterator(searcher, graphAccessManager, result, context, columnQueryMetrics, nodesVisitedConsumer, limit, rerankK, false, source.toString());
-                return new NodeScoreToRowIdWithScoreIterator(nodeScores, ordinalsMap.getRowIdsView(), isScoreApproximate);
+                return new NodeScoreToRowIdWithScoreIterator(nodeScores, ordinalsMap.getRowIdsView(), isScoreApproximate, scoreScale(isRerankless, switchedToCosine, queryVector));
             }
         }
         catch (Throwable t)
@@ -307,16 +310,42 @@ public class CassandraDiskAnn
         }
         else
         {
-            // unit vectors defined with dot product should switch to cosine similarity for compressed
-            // comparisons, since the compression does not maintain unit length
-            var sf = pqUnitVectors && similarityFunction == VectorSimilarityFunction.DOT_PRODUCT
-                     ? VectorSimilarityFunction.COSINE
-                     : similarityFunction;
+            var sf = approximateSimilarityFunction(queryVector);
             var rr = isRerankless ? null : view.rerankerFor(queryVector, similarityFunction);
             var asf = compressedVectors.precomputedScoreFunctionFor(queryVector, sf);
             ssp = new DefaultSearchScoreProvider(asf, rr);
         }
         return ssp;
+    }
+
+    private VectorSimilarityFunction approximateSimilarityFunction(VectorFloat<?> queryVector)
+    {
+        // unit vectors defined with dot product should switch to cosine similarity for compressed
+        // comparisons, since the compression does not maintain unit length. Cosine is undefined for a
+        // zero query vector, which dot product accepts.
+        return pqUnitVectors
+               && similarityFunction == VectorSimilarityFunction.DOT_PRODUCT
+               && !VectorValidation.isEffectivelyZero(queryVector)
+               ? VectorSimilarityFunction.COSINE
+               : similarityFunction;
+    }
+
+    /** @return whether the approximate scores of a search of {@code queryVector} are cosine ones, for dot product */
+    private boolean switchesToCosine(VectorFloat<?> queryVector)
+    {
+        return !features.contains(FeatureId.FUSED_PQ)
+               && compressedVectors != null
+               && approximateSimilarityFunction(queryVector) != similarityFunction;
+    }
+
+    /**
+     * @return the query vector's length if the scores are those of a rerankless search that switched to cosine for
+     * dot product, which puts them on the dot product scale of the other segments' scores (exactly for unit vectors),
+     * otherwise 1
+     */
+    private static float scoreScale(boolean isRerankless, boolean switchedToCosine, VectorFloat<?> queryVector)
+    {
+        return isRerankless && switchedToCosine ? (float) Math.sqrt(VectorUtil.dotProduct(queryVector, queryVector)) : 1;
     }
 
     public VectorCompression getCompression()
@@ -348,11 +377,6 @@ public class CassandraDiskAnn
     public boolean usesNVQ()
     {
         return usesNVQ;
-    }
-
-    public boolean containsUnitVectors()
-    {
-        return pqUnitVectors;
     }
 
     /** The mean the segment's NVQ vectors are centered on. */

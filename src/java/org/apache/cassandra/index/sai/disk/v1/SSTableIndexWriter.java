@@ -392,7 +392,7 @@ public class SSTableIndexWriter implements PerIndexWriter
             if (pqi != null && V3OnDiskFormat.ENABLE_LTM_CONSTRUCTION)
             {
                 var allRowsHaveVectors = allRowsHaveVectorsInWrittenSegments(indexContext);
-                builder = new SegmentBuilder.VectorOffHeapSegmentBuilder(perIndexComponents, rowIdOffset, keyCount, pqi.pq, pqi.unitVectors, allRowsHaveVectors, limiter);
+                builder = new SegmentBuilder.VectorOffHeapSegmentBuilder(perIndexComponents, rowIdOffset, keyCount, pqi.pq, allRowsHaveVectors, limiter);
             }
             else
             {
@@ -449,22 +449,20 @@ public class SSTableIndexWriter implements PerIndexWriter
             // close parallel to code in CassandraDiskANN constructor, but different enough
             // (we only want the PQ codebook) that it's difficult to extract into a common method
             reader.seek(offset);
-            boolean unitVectors;
             if (reader.readInt() == CassandraDiskAnn.PQ_MAGIC)
             {
                 reader.readInt(); // skip over version
-                unitVectors = reader.readBoolean();
+                reader.readBoolean(); // skip over unit vectors
             }
             else
             {
-                unitVectors = true;
                 reader.seek(offset);
             }
             var compressionType = CompressionType.values()[reader.readByte()];
             if (compressionType == CompressionType.PRODUCT_QUANTIZATION)
             {
                 var pq = ProductQuantization.load(reader);
-                return new CassandraOnHeapGraph.PqInfo(pq, unitVectors, sm.numRows);
+                return new CassandraOnHeapGraph.PqInfo(pq, sm.numRows);
             }
         }
         return null;

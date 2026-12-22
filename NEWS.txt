@@ -164,6 +164,13 @@ Upgrading
       nb ones as they are; with bti selected (HCD_1 only) it rewrites both at bti cc. A tool whose cassandra.yaml has
       no storage_compatibility_mode writes as a node with that file runs, in HCD_1; a client without the property
       still writes as in NONE.
+    - ANN results on existing SAI dot_product vector indexes can change. Compressed segments written by SAI versions ca
+      through eb select candidates with dot product unless the index's source_model declares unit-length vectors.
+      Compaction checks whether the vectors it writes are unit length; compact again or rebuild the index to replace
+      wrong values written by earlier compactions. Zero and near-zero query vectors keep dot-product scoring, so such
+      queries can return rows they missed. With reranking disabled (rerank_k 0), results from different segments are
+      compared on the dot-product scale. With reranking enabled, segments scored by cosine and segments scored by dot
+      product no longer share a candidate cutoff, so results can change even without compaction or a rebuild.
 
 5.0.7
 ======

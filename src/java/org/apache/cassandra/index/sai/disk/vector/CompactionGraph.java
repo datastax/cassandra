@@ -128,7 +128,7 @@ public class CompactionGraph implements Closeable, Accountable
     // the version of the sstable being written, which decides every format choice; not the index's creation version
     private final Version version;
     private final IndexContext context;
-    private final boolean unitVectors;
+    private final VectorSourceModel sourceModel;
     private final int postingsEntriesAllocated;
     private final File postingsFile;
     private final File vectorsByOrdinalTmpFile;
@@ -154,14 +154,15 @@ public class CompactionGraph implements Closeable, Accountable
     private GraphIndexBuilder builder;
 
     private final VectorFloat<?> globalMean;
+    private boolean allVectorsAreUnitLength = true;
 
-    public CompactionGraph(IndexComponents.ForWrite perIndexComponents, VectorCompressor<?> compressor, boolean unitVectors, long keyCount, boolean allRowsHaveVectors) throws IOException
+    public CompactionGraph(IndexComponents.ForWrite perIndexComponents, VectorCompressor<?> compressor, long keyCount, boolean allRowsHaveVectors) throws IOException
     {
         this.perIndexComponents = perIndexComponents;
         this.version = perIndexComponents.version();
         this.context = perIndexComponents.context();
-        this.unitVectors = unitVectors;
         var indexConfig = context.getIndexWriterConfig();
+        sourceModel = indexConfig.getSourceModel();
         var termComparator = context.getValidator();
         dimension = ((VectorType<?>) termComparator).dimension;
 
@@ -405,6 +406,8 @@ public class CompactionGraph implements Closeable, Accountable
                     pqFinetuned = true;
                 }
 
+                allVectorsAreUnitLength = allVectorsAreUnitLength && CassandraOnHeapGraph.isUnitLength(sourceModel, vector);
+
                 // Update the global mean, if we're tracking it (which is currently only done when we will write using NVQ)
                 if (globalMean != null)
                     VectorUtil.addInPlace(globalMean, vector);
@@ -521,7 +524,7 @@ public class CompactionGraph implements Closeable, Accountable
             // PQ must be written after postings (non-fused path) so we have the ordinal mapping needed to densify the codes.
             long pqOffset = pqOutput.getFilePointer();
             boolean writeFusedPQ = JVectorVersionUtil.shouldWriteFused(version);
-            CassandraOnHeapGraph.writePqHeader(pqOutput.asSequentialWriter(), unitVectors, VectorCompression.CompressionType.PRODUCT_QUANTIZATION, version);
+            CassandraOnHeapGraph.writePqHeader(pqOutput.asSequentialWriter(), allVectorsAreUnitLength, VectorCompression.CompressionType.PRODUCT_QUANTIZATION, version);
             if (writeFusedPQ)
             {
                 // With FusedPQ the per-vector codes are embedded in TERMS_DATA; only the codebook
