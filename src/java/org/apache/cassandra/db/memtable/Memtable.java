@@ -444,12 +444,6 @@ public interface Memtable extends Comparable<Memtable>, UnfilteredSource, CellSo
         return NOT_IN_PLACE;
     }
 
-    /** Whether {@link #getStoredCellValue} reads stored cells in place, rather than always returning {@link #NOT_IN_PLACE}. */
-    default boolean keepsCellValuesInPlace()
-    {
-        return false;
-    }
-
     /**
      * Whether this memtable has started discarding, after which its memory, including the cells
      * {@link #getStoredCellValue} returned, may be freed at any time.

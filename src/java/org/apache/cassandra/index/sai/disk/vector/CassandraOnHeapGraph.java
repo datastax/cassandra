@@ -203,11 +203,10 @@ public class CassandraOnHeapGraph<T> implements Accountable
         this.context = context;
         this.memtable = memtable;
         // With the aint8 setting, a memtable index builds its graph with Affine INT8 codes and reranks with the
-        // full-precision vectors the memtable stores, read in place. Memtables that keep no cells in place (none of
-        // Cassandra's own), indexes built for writing (compaction, index builds), versions without V5 postings and the
-        // fp setting (the default) keep the full-precision graph.
-        boolean streaming = forSearching && memtable != null && memtable.keepsCellValuesInPlace()
-                                 && usesStreamingIndex(context.version());
+        // full-precision vectors the memtable stores, read in place; a vector the memtable does not hold in place keeps
+        // its own copy. Indexes built for writing (compaction, index builds), versions without V5 postings and the fp
+        // setting (the default) keep the full-precision graph.
+        boolean streaming = forSearching && memtable != null && usesStreamingIndex(context.version());
         memtableVectors = streaming ? new MemtableVectorValues(dimension) : null;
         vectorValues = memtableVectors != null ? memtableVectors : new ConcurrentVectorValues(dimension);
         sourceModel = indexConfig.getSourceModel();
@@ -216,8 +215,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
         // based Map (which only needs to look at vector elements until a difference is found)
         // is thus a better option than hash-based (which has to look at all elements to compute the hash).
         //
-        // An index that reads the memtable's vectors keys its maps with one MemtableVector per distinct vector, ordered
-        // by hash first so that most comparisons read no floats.
+        // An index that reads the memtable's vectors keys its maps with one MemtableVector per distinct vector, compared
+        // the same way: float by float until a difference is found.
         postingsMap = memtableVectors != null
                       ? new ConcurrentSkipListMap<>((a, b) -> MemtableVector.compare((MemtableVector) a, (MemtableVector) b))
                       : new ConcurrentSkipListMap<>((a, b) -> Arrays.compare(((FloatArray) a).array(), ((FloatArray) b).array()));

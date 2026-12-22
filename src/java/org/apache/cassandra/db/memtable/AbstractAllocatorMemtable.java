@@ -225,18 +225,12 @@ public abstract class AbstractAllocatorMemtable extends AbstractMemtableWithComm
     }
 
     /**
-     * Every allocator memtable keeps its cells in place ({@link #keepsCellValuesInPlace}), so each must read them; see
-     * {@link Memtable#getStoredCellValue}.
+     * Abstract so that no allocator memtable inherits the default, which always returns {@link #NOT_IN_PLACE}: their
+     * allocators never reuse memory before discard, so each can return its stored cells in place. An implementation
+     * may still return {@link #NOT_IN_PLACE} for cells that can move, such as small values inside a trie.
      */
     @Override
     public abstract ByteBuffer getStoredCellValue(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column);
-
-    /** Allocator memtables never reuse memory before they are discarded, so every cell they store stays in place. */
-    @Override
-    public boolean keepsCellValuesInPlace()
-    {
-        return true;
-    }
 
     public void switchOut(OpOrder.Barrier writeBarrier, AtomicReference<CommitLogPosition> commitLogUpperBound)
     {
