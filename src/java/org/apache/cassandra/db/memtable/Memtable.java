@@ -433,8 +433,9 @@ public interface Memtable extends Comparable<Memtable>, UnfilteredSource, CellSo
      * The value of a cell as this memtable stores it, read in place rather than copied, for an index that refers to
      * stored values instead of keeping its own copies. If this returns a buffer other than {@link #NOT_IN_PLACE}, the
      * memtable guarantees that the value stays in the same on-heap buffer or direct memory address, unchanged, for the
-     * memtable's whole lifetime, including if the cell is overwritten or deleted. The buffer must not be modified.
-     * Readers must finish before the memtable is discarded (see {@link #isDiscarded}).
+     * memtable's whole lifetime, including if the cell is overwritten or deleted. The caller must not modify the
+     * returned buffer in any way. Readers must finish before the memtable is discarded (see {@link #isDiscarded}),
+     * which is normally ensured by the read OpOrder group barrier that memtable reclaim waits for.
      *
      * @return null if the cell is not found, {@link #NOT_IN_PLACE} if it is not held at a fixed location
      */
