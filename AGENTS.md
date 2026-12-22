@@ -28,13 +28,9 @@ Run commands from the root of the checkout or worktree you work in; each has its
   body explains what and why.
 - End with this trailer, after a blank line:
   ```
-  patch by <Authors,>; reviewed by <Reviewers,> for <PROJECT>-<number>
-
   Assisted-by: AGENT_NAME
   ```
-  `AGENT_NAME` is the agent's name without the model version. Ask the user for the authors and reviewers, don't guess. If the branch
-  has a pull request, propose its author as author and its approvers as reviewers
-  (`gh pr list --head <branch> --state all --json author,reviews`).
+  `AGENT_NAME` is the agent's name without the model version.
 
 ## Build and check
 
