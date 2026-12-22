@@ -183,6 +183,35 @@ public class StorageAttachedIndexWriter implements SSTableFlushObserver
         }
     }
 
+    /**
+     * Gives a row id to an empty static row without indexing it. Index builds of earlier versions did so, and this is to
+     * match the row ids of the per-SSTable components they wrote.
+     */
+    public void emptyStaticRow(Row staticRow)
+    {
+        if (aborted) return;
+
+        try
+        {
+            perSSTableWriter.nextRow(primaryKeyFactory.create(currentKey, staticRow.clustering()));
+            sstableRowId++;
+        }
+        catch (Throwable t)
+        {
+            logger.error(indexDescriptor.logMessage("Failed to record an empty static row during an index build"), t);
+            abort(t, true);
+            throw Throwables.unchecked(t);
+        }
+    }
+
+    /**
+     * @return the number of rows given a row id so far
+     */
+    public long rowCount()
+    {
+        return sstableRowId;
+    }
+
     @Override
     public void onSSTableWriterSwitched()
     {

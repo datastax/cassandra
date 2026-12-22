@@ -122,6 +122,21 @@ Upgrading
       columns: at a consistency level that needs reconciliation, a = 1 OR b = 2 ALLOW FILTERING used to warn, or fail
       with intersect_filtering_query_enabled: false, and now runs. A conjunction inside a branch, or around the OR,
       still counts.
+    - Indexes on a component of the partition key now find partitions that only have a static row after a compaction
+      or an index build. The on-disk format doesn't change: sstables written earlier by those operations don't have
+      these entries until they are compacted again, or the index is rebuilt.
+    - Creating a SAI index on a table with static columns and existing sstables, while another SAI index exists, could
+      fail or build an index that misses rows if some partition had no static row. This no longer happens. An index
+      built that way must be rebuilt with nodetool rebuild_index. Index builds now number the rows as flushes and
+      compactions do, except on sstables whose shared SAI components were written by an index build of an earlier
+      version: there, they number the rows as those components do, and keep them until the sstable is compacted or all
+      the SAI indexes of the table are rebuilt together.
+    - SAI index builds, including nodetool rebuild_index of some of the SAI indexes of a table, keep the shared SAI
+      components of an sstable, which the other indexes use: only a rebuild of all the SAI indexes of the table
+      rewrites them. If the build's row count differs from the count of the shared components, as it can after a
+      column was dropped, the build fails and asks to rebuild all the SAI indexes of the table. A build that can't
+      read these components fails with the read error; rebuilding all the SAI indexes of the table together rewrites
+      them.
     - Breaking change in CQL LIKE patterns: every '%' is now a wildcard wherever it appears (previously only the
       leading and trailing ones), '_' is now a single-character wildcard (previously a literal character), and a
       pattern without wildcards matches only equal values. Queries whose pattern contains '_' or an inner '%' may

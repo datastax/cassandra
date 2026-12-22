@@ -21,6 +21,7 @@
 
 package org.apache.cassandra.index.sai;
 
+import java.io.IOException;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Map;
@@ -28,6 +29,7 @@ import java.util.Set;
 import java.util.SortedMap;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 
 import com.google.common.collect.Maps;
 
@@ -44,10 +46,13 @@ import org.apache.cassandra.db.compaction.OperationType;
 import org.apache.cassandra.db.lifecycle.LifecycleTransaction;
 import org.apache.cassandra.db.lifecycle.Tracker;
 import org.apache.cassandra.index.SecondaryIndexBuilder;
+import org.apache.cassandra.index.sai.disk.PrimaryKeyMap;
 import org.apache.cassandra.index.sai.disk.StorageAttachedIndexWriter;
 import org.apache.cassandra.index.sai.disk.format.ComponentsBuildId;
 import org.apache.cassandra.index.sai.disk.format.IndexComponents;
 import org.apache.cassandra.index.sai.disk.format.IndexDescriptor;
+import org.apache.cassandra.index.sai.disk.format.OnDiskFormat;
+import org.apache.cassandra.index.sai.utils.PrimaryKey;
 import org.apache.cassandra.io.sstable.Component;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.SSTableIdentityIterator;
@@ -155,7 +160,12 @@ public class StorageAttachedIndexBuilder extends SecondaryIndexBuilder
         try (RandomAccessReader dataFile = sstable.openDataReaderForScan();
              LifecycleTransaction txn = LifecycleTransaction.offline(OperationType.INDEX_BUILD, sstable))
         {
-            perSSTableFileLock = shouldWritePerSSTableFiles(sstable, indexDescriptor, replacedComponents);
+            // The other indexes of the SSTable use its complete per-SSTable components, so only a rebuild of all the
+            // indexes rewrites them; any other build reuses them, and must number the rows as they do.
+            IndexComponents.ForRead perSSTableComponents = indexDescriptor.perSSTableComponents();
+            boolean complete = perSSTableComponents.isComplete();
+            boolean rebuildsAllIndexes = isFullRebuild && indexes.containsAll(group.getIndexes());
+            perSSTableFileLock = shouldWritePerSSTableFiles(sstable, indexDescriptor, rebuildsAllIndexes, replacedComponents);
             // If we were unable to get the per-SSTable file lock it means that the
             // per-SSTable components are already being built so we only want to
             // build the per-index components
@@ -163,51 +173,25 @@ public class StorageAttachedIndexBuilder extends SecondaryIndexBuilder
             for (StorageAttachedIndex index : indexes)
                 prepareForRebuild(indexDescriptor.perIndexComponents(index.getIndexContext()), replacedComponents);
 
-            long keyCount = SSTableReader.getApproximateKeyCount(Set.of(sstable));
-            indexWriter = new StorageAttachedIndexWriter(indexDescriptor, metadata, indexes, txn, keyCount, perIndexComponentsOnly, group.table().metric);
-
-            indexWriter.begin();
-
-            long previousBytesRead = 0;
-
-            // The key reader already knows the data position of each partition. Looking it up with
-            // sstable#getPosition would read the key of partitions without a row index entry (BTI) from the
-            // data file through the chunk cache, which a scan must not populate.
-            try (KeyReader keys = sstable.keyReader())
+            boolean reuses = perIndexComponentsOnly && complete;
+            try (PrimaryKeyMap.Factory reusedKeysFactory = reuses ? primaryKeyMapFactory(sstable, perSSTableComponents) : null;
+                 PrimaryKeyMap reusedKeys = reuses ? reusedKeysFactory.newPerSSTablePrimaryKeyMap() : null)
             {
-                while (!keys.isExhausted())
-                {
-                    if (isStopRequested())
-                    {
-                        logger.debug(indexDescriptor.logMessage("Index build has been stopped. Reason: {}"), trigger());
-                        throw new CompactionInterruptedException(getProgress(), trigger());
-                    }
+                long keyCount = SSTableReader.getApproximateKeyCount(Set.of(sstable));
+                indexWriter = new StorageAttachedIndexWriter(indexDescriptor, metadata, indexes, txn, keyCount, perIndexComponentsOnly, group.table().metric);
+                indexWriter.begin();
 
-                    DecoratedKey key = sstable.decorateKey(keys.key());
-                    long position = keys.dataPosition();
+                indexPartitions(sstable, dataFile, indexWriter, indexDescriptor, false, reusedKeys);
 
-                    indexWriter.startPartition(key, position, position);
-
-                    dataFile.seek(position);
-                    ByteBufferUtil.readWithShortLength(dataFile); // key
-
-                    try (SSTableIdentityIterator partition = SSTableIdentityIterator.create(sstable, dataFile, key))
-                    {
-                        // if the row has statics attached, it has to be indexed separately
-                        if (metadata.hasStaticColumns())
-                            indexWriter.nextUnfilteredCluster(partition.staticRow());
-
-                        while (partition.hasNext())
-                            indexWriter.nextUnfilteredCluster(partition.next());
-                    }
-                    bytesProcessed += position - previousBytesRead;
-                    previousBytesRead = position;
-
-                    keys.advance();
-                }
-
-                completeSSTable(txn, indexWriter, indexDescriptor, sstable, indexes, perSSTableFileLock, replacedComponents);
+                if (reuses && reusedKeys.count() != indexWriter.rowCount())
+                    throw new IllegalStateException(String.format("The per-SSTable components of %s have %d rows, but the index " +
+                                                                  "build numbered %d rows. Rebuild all the indexes of the table " +
+                                                                  "with nodetool rebuild_index.",
+                                                                  sstable.descriptor, reusedKeys.count(), indexWriter.rowCount()));
             }
+
+            completeSSTable(txn, indexWriter, indexDescriptor, sstable, indexes, perSSTableFileLock, replacedComponents);
+
             long timeTaken = Clock.Global.nanoTime() - startTimeNanos;
             group.table().metric.updateStorageAttachedIndexBuildTime(timeTaken);
             logger.trace("Completed indexing sstable {} in {} seconds", sstable.descriptor, TimeUnit.NANOSECONDS.toSeconds(timeTaken));
@@ -263,6 +247,113 @@ public class StorageAttachedIndexBuilder extends SecondaryIndexBuilder
         }
     }
 
+    /**
+     * Gives the rows of the SSTable to the index writer.
+     *
+     * @param numberEmptyStaticRows whether to give a row id to the empty static rows, as index builds of earlier versions
+     * did, to match the per-SSTable components they wrote
+     * @param reusedKeys the primary key map of the per-SSTable components that the build reuses, if any: whether they
+     * number the empty static rows is found at the first one, where both numberings still agree
+     */
+    private void indexPartitions(SSTableReader sstable,
+                                 RandomAccessReader dataFile,
+                                 StorageAttachedIndexWriter indexWriter,
+                                 IndexDescriptor indexDescriptor,
+                                 boolean numberEmptyStaticRows,
+                                 @Nullable PrimaryKeyMap reusedKeys) throws IOException
+    {
+        // null until found
+        Boolean numbersEmptyStaticRows = numberEmptyStaticRows || reusedKeys == null ? numberEmptyStaticRows : null;
+        boolean rowAware = reusedKeys != null
+                           && indexDescriptor.perSSTableComponents().onDiskFormat().indexFeatureSet().isRowAware();
+        long previousBytesRead = 0;
+
+        // The key reader already knows the data position of each partition. Looking it up with
+        // sstable#getPosition would read the key of partitions without a row index entry (BTI) from the
+        // data file through the chunk cache, which a scan must not populate.
+        try (KeyReader keys = sstable.keyReader())
+        {
+            while (!keys.isExhausted())
+            {
+                if (isStopRequested())
+                {
+                    logger.debug(indexDescriptor.logMessage("Index build has been stopped. Reason: {}"), trigger());
+                    throw new CompactionInterruptedException(getProgress(), trigger());
+                }
+
+                DecoratedKey key = sstable.decorateKey(keys.key());
+                long position = keys.dataPosition();
+
+                indexWriter.startPartition(key, position, position);
+
+                dataFile.seek(position);
+                ByteBufferUtil.readWithShortLength(dataFile); // key
+
+                try (SSTableIdentityIterator partition = SSTableIdentityIterator.create(sstable, dataFile, key))
+                {
+                    long firstRowId = indexWriter.rowCount();
+                    boolean emptyStaticRow = metadata.hasStaticColumns() && partition.staticRow().isEmpty();
+
+                    // if the row has statics attached, it has to be indexed separately
+                    // an empty static row isn't a row: it must not take a row id, as it doesn't take one in a flush
+                    // or a compaction, which may have written the row ids this build has to match
+                    if (metadata.hasStaticColumns() && !emptyStaticRow)
+                        indexWriter.staticRow(partition.staticRow());
+
+                    // on row-aware versions, the reused components have the key of the static row at its row id
+                    if (emptyStaticRow && numbersEmptyStaticRows == null && rowAware)
+                    {
+                        boolean staticKey = firstRowId < reusedKeys.count()
+                                            && isStaticKeyOf(reusedKeys.primaryKeyFromRowId(firstRowId), key);
+                        numbersEmptyStaticRows = foundNumbering(sstable, staticKey);
+                    }
+                    if (emptyStaticRow && Boolean.TRUE.equals(numbersEmptyStaticRows))
+                        indexWriter.emptyStaticRow(partition.staticRow());
+
+                    while (partition.hasNext())
+                        indexWriter.nextUnfilteredCluster(partition.next());
+
+                    // on AA, whose keys have no clustering, they have one more row id for the partition than it has rows
+                    // (the order of the row ids of a partition doesn't matter there)
+                    if (emptyStaticRow && numbersEmptyStaticRows == null)
+                    {
+                        long rowIds = 0;
+                        while (firstRowId + rowIds < reusedKeys.count()
+                               && reusedKeys.primaryKeyFromRowId(firstRowId + rowIds).partitionKey().equals(key))
+                            rowIds++;
+                        numbersEmptyStaticRows = foundNumbering(sstable, rowIds == indexWriter.rowCount() - firstRowId + 1);
+                        if (numbersEmptyStaticRows)
+                            indexWriter.emptyStaticRow(partition.staticRow());
+                    }
+                }
+                bytesProcessed += position - previousBytesRead;
+                previousBytesRead = position;
+
+                keys.advance();
+            }
+        }
+    }
+
+    private PrimaryKeyMap.Factory primaryKeyMapFactory(SSTableReader sstable, IndexComponents.ForRead components) throws IOException
+    {
+        OnDiskFormat format = components.onDiskFormat();
+        return format.newPrimaryKeyMapFactory(components, format.newPrimaryKeyFactory(metadata.comparator), sstable);
+    }
+
+    private static boolean isStaticKeyOf(PrimaryKey reusedKey, DecoratedKey key)
+    {
+        return reusedKey.partitionKey().equals(key) && !reusedKey.hasClustering();
+    }
+
+    private boolean foundNumbering(SSTableReader sstable, boolean numbersEmptyStaticRows)
+    {
+        if (numbersEmptyStaticRows)
+            logger.info(logMessage("The per-SSTable components of {} were written by an index build of an earlier version, " +
+                                   "which gave a row id to the empty static rows. Building with the same row ids."),
+                        sstable.descriptor);
+        return numbersEmptyStaticRows;
+    }
+
     @Override
     public OperationProgress getProgress()
     {
@@ -275,13 +366,17 @@ public class StorageAttachedIndexBuilder extends SecondaryIndexBuilder
     }
 
     /**
-     * if the per sstable index files are already created, not need to write it again, unless it's full rebuild.
+     * if the per sstable index files are already created, not need to write it again, unless it's a full rebuild of all
+     * the indexes.
      * if not created, try to acquire a lock, so only one builder will generate per sstable index files
      */
-    private CountDownLatch shouldWritePerSSTableFiles(SSTableReader sstable, IndexDescriptor indexDescriptor, Set<Component> replacedComponents)
+    private CountDownLatch shouldWritePerSSTableFiles(SSTableReader sstable,
+                                                      IndexDescriptor indexDescriptor,
+                                                      boolean rebuildsAllIndexes,
+                                                      Set<Component> replacedComponents)
     {
-        // if per-table files are incomplete or checksum failed during full rebuild.
-        if (!indexDescriptor.perSSTableComponents().isComplete() || isFullRebuild)
+        // if per-table files are incomplete, or checksum failed during a full rebuild of all the indexes
+        if (!indexDescriptor.perSSTableComponents().isComplete() || rebuildsAllIndexes)
         {
             CountDownLatch latch = CountDownLatch.newCountDownLatch(1);
             if (inProgress.putIfAbsent(sstable, latch) == null)
