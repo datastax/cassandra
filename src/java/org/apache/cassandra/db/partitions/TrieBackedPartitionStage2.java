@@ -113,10 +113,15 @@ public class TrieBackedPartitionStage2 implements Partition
         /** The value of simple column {@code column} as stored, not copied; null if absent. */
         public ByteBuffer storedValue(ColumnMetadata column)
         {
-            assert !column.isComplex() : column;
-            Cell<?> cell = (Cell<?>) BTree.<Object>find(columnsBTree, ColumnMetadata.asymmetricColumnDataComparator,
-                                                        column);
+            Cell<?> cell = storedCell(column);
             return cell != null ? cell.buffer() : null;
+        }
+
+        /** The cell of simple column {@code column} as stored, not copied; null if absent. */
+        public Cell<?> storedCell(ColumnMetadata column)
+        {
+            assert !column.isComplex() : column;
+            return (Cell<?>) BTree.<Object>find(columnsBTree, ColumnMetadata.asymmetricColumnDataComparator, column);
         }
 
         RowData(Object[] columnsBTree, LivenessInfo livenessInfo, DeletionTime deletion)
@@ -418,15 +423,12 @@ public class TrieBackedPartitionStage2 implements Partition
         RowData data = (RowData) trie.get(path(clustering));
 
         DeletionInfo deletionInfo = deletionInfo();
-        RangeTombstone rt = deletionInfo.rangeCovering(clustering);
 
         // The trie only contains rows, so it doesn't allow to directly account for deletion that should apply to row
         // (the partition deletion or the deletion of a range tombstone that covers it). So if needs be, reuse the row
         // deletion to carry the proper deletion on the row.
         DeletionTime partitionDeletion = deletionInfo.getPartitionDeletion();
-        DeletionTime activeDeletion = partitionDeletion;
-        if (rt != null && rt.deletionTime().supersedes(activeDeletion))
-            activeDeletion = rt.deletionTime();
+        DeletionTime activeDeletion = deletionInfo.activeDeletion(clustering);
 
         if (data == null)
         {
@@ -442,6 +444,24 @@ public class TrieBackedPartitionStage2 implements Partition
         if (!activeDeletion.isLive())
             row = row.filter(ColumnFilter.selection(columns()), activeDeletion, true, metadata());
         return row;
+    }
+
+    /**
+     * The cell of {@code column} that {@link #getRow} returns in the row of {@code clustering} stored as {@code data},
+     * found without building or filtering the row: the stored cell, before any copy to heap.
+     */
+    public static Cell<?> liveCell(DeletionInfo deletionInfo,
+                                   RegularAndStaticColumns columns,
+                                   RowData data,
+                                   Clustering<?> clustering,
+                                   ColumnMetadata column,
+                                   TableMetadata metadata)
+    {
+        Cell<?> cell = data.storedCell(column);
+        if (cell == null)
+            return null;
+        DeletionTime activeDeletion = deletionInfo.activeDeletion(clustering);
+        return activeDeletion.isLive() ? cell : BTreeRow.filterCell(cell, data.deletion, columns, activeDeletion, metadata);
     }
 
     public UnfilteredRowIterator unfilteredIterator()

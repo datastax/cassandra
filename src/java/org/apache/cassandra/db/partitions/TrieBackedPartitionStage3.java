@@ -121,10 +121,15 @@ public class TrieBackedPartitionStage3 implements Partition
         /** The value of simple column {@code column} as stored, not copied; null if absent. */
         public ByteBuffer storedValue(ColumnMetadata column)
         {
-            assert !column.isComplex() : column;
-            Cell<?> cell = (Cell<?>) BTree.<Object>find(columnsBTree, ColumnMetadata.asymmetricColumnDataComparator,
-                                                        column);
+            Cell<?> cell = storedCell(column);
             return cell != null ? cell.buffer() : null;
+        }
+
+        /** The cell of simple column {@code column} as stored, not copied; null if absent. */
+        public Cell<?> storedCell(ColumnMetadata column)
+        {
+            assert !column.isComplex() : column;
+            return (Cell<?>) BTree.<Object>find(columnsBTree, ColumnMetadata.asymmetricColumnDataComparator, column);
         }
 
         RowData(Object[] columnsBTree, LivenessInfo livenessInfo)

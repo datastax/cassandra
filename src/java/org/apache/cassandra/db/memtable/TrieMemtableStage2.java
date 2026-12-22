@@ -44,6 +44,7 @@ import org.apache.cassandra.db.partitions.TrieBackedPartitionStage2;
 import org.apache.cassandra.db.partitions.TriePartitionUpdateStage2;
 import org.apache.cassandra.db.partitions.TriePartitionUpdaterStage2;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
+import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.ColumnData;
 import org.apache.cassandra.db.rows.EncodingStats;
 import org.apache.cassandra.db.rows.Row;
@@ -203,6 +204,20 @@ public class TrieMemtableStage2 extends AbstractTrieMemtable
         return row instanceof TrieBackedPartitionStage2.RowData
                ? ((TrieBackedPartitionStage2.RowData) row).storedValue(column)
                : null;
+    }
+
+    /** The cell {@link #getPartition}'s {@code getRow} returns, without building the partition or the row. */
+    @Override
+    public Cell<?> getCellForKey(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
+    {
+        Object row = storedRowData(partitionKey, clustering);
+        if (!(row instanceof TrieBackedPartitionStage2.RowData))
+            return null;
+        PartitionData partition = (PartitionData) storedPartitionData(partitionKey);
+        assert partition != null : "Row of " + partitionKey + " without associated PartitionData";
+        Cell<?> cell = TrieBackedPartitionStage2.liveCell(partition, partition.columns(), (TrieBackedPartitionStage2.RowData) row,
+                                                          clustering, column, metadata());
+        return allocator.ensureOnHeap().applyToCell(cell);
     }
 
     private static TrieBackedPartitionStage2 createPartition(TableMetadata metadata, EnsureOnHeap ensureOnHeap, DecoratedKey key, Trie<Object> trie)

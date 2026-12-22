@@ -200,6 +200,14 @@ public class TrieMemtableStage1 extends AbstractTrieMemtable
         return cell != null ? cell.buffer() : null;
     }
 
+    /** The cell {@link #getPartition}'s {@code getRow} returns, without building the partition or the row. */
+    @Override
+    public Cell<?> getCellForKey(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
+    {
+        BTreePartitionData data = shards[boundaries.getShardForKey(partitionKey)].data.get(partitionKey);
+        return data != null ? allocator.ensureOnHeap().applyToCell(data.liveCell(metadata(), clustering, column)) : null;
+    }
+
     public Partition getPartition(DecoratedKey key)
     {
         int shardIndex = boundaries.getShardForKey(key);

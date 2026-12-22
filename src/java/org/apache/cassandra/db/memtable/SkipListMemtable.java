@@ -280,6 +280,13 @@ public class SkipListMemtable extends AbstractAllocatorMemtable
     }
 
     @Override
+    public Cell<?> getCellForKey(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
+    {
+        AtomicBTreePartition partition = partitions.get(partitionKey);
+        return partition != null ? partition.getCell(clustering, column) : null;
+    }
+
+    @Override
     public UnfilteredRowIterator rowIterator(DecoratedKey key, Slices slices, ColumnFilter selectedColumns, boolean reversed, SSTableReadsListener listener)
     {
         Partition p = getPartition(key);

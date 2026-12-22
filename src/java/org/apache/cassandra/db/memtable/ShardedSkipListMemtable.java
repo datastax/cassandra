@@ -283,6 +283,13 @@ public class ShardedSkipListMemtable extends AbstractShardedMemtable
         return cell != null ? cell.buffer() : null;
     }
 
+    @Override
+    public Cell<?> getCellForKey(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
+    {
+        AtomicBTreePartition partition = shards[boundaries.getShardForKey(partitionKey)].partitions.get(partitionKey);
+        return partition != null ? partition.getCell(clustering, column) : null;
+    }
+
     public Partition getPartition(DecoratedKey key)
     {
         int shardIndex = boundaries.getShardForKey(key);

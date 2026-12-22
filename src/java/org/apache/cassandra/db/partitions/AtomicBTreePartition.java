@@ -225,6 +225,12 @@ public final class AtomicBTreePartition extends AbstractBTreePartition
         return holder().storedCell(metadata().comparator, clustering, column);
     }
 
+    /** The cell of {@code column} that {@link #getRow} returns in the row at {@code clustering}, without the row. */
+    public Cell<?> getCell(Clustering<?> clustering, ColumnMetadata column)
+    {
+        return allocator.ensureOnHeap().applyToCell(holder().liveCell(metadata(), clustering, column));
+    }
+
     @Override
     public Row lastRow()
     {

@@ -41,6 +41,7 @@ import org.apache.cassandra.db.partitions.TrieBackedPartitionStage3;
 import org.apache.cassandra.db.partitions.TriePartitionUpdateStage3;
 import org.apache.cassandra.db.partitions.TriePartitionUpdaterStage3;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
+import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.ColumnData;
 import org.apache.cassandra.db.rows.EncodingStats;
 import org.apache.cassandra.db.rows.Row;
@@ -191,6 +192,20 @@ public class TrieMemtableStage3 extends AbstractTrieMemtable
         Object row = storedRowData(partitionKey, clustering);
         return row instanceof TrieBackedPartitionStage3.RowData
                ? ((TrieBackedPartitionStage3.RowData) row).storedValue(column)
+               : null;
+    }
+
+    /**
+     * The cell {@link #getPartition}'s {@code getRow} returns, without building the partition or the row: the stored
+     * cell, since that {@code getRow} attaches the applicable deletion to the row without filtering its cells. Unlike
+     * that {@code getRow}, the cell is copied to heap, as for the other memtables.
+     */
+    @Override
+    public Cell<?> getCellForKey(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
+    {
+        Object row = storedRowData(partitionKey, clustering);
+        return row instanceof TrieBackedPartitionStage3.RowData
+               ? allocator.ensureOnHeap().applyToCell(((TrieBackedPartitionStage3.RowData) row).storedCell(column))
                : null;
     }
 
