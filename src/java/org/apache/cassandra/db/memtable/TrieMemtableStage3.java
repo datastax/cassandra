@@ -187,7 +187,7 @@ public class TrieMemtableStage3 extends AbstractTrieMemtable
      * released before the memtable is discarded, so they can be read in place until then.
      */
     @Override
-    public ByteBuffer getStoredCellValue(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
+    public ByteBuffer unsafeGetStoredCellValue(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
     {
         Object row = storedRowData(partitionKey, clustering);
         return row instanceof TrieBackedPartitionStage3.RowData

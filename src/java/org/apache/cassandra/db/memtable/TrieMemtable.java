@@ -535,7 +535,7 @@ public class TrieMemtable extends AbstractShardedMemtable
      * Smaller values move with the trie's cells and are {@link #NOT_IN_PLACE}.
      */
     @Override
-    public ByteBuffer getStoredCellValue(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
+    public ByteBuffer unsafeGetStoredCellValue(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
     {
         Object cell = cellContent(partitionKey, clustering, column);
         if (cell == null)

@@ -276,7 +276,7 @@ public class ShardedSkipListMemtable extends AbstractShardedMemtable
 
     /** Rows are cloned into this memtable's allocator when written, so cells stay in place. */
     @Override
-    public ByteBuffer getStoredCellValue(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
+    public ByteBuffer unsafeGetStoredCellValue(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
     {
         AtomicBTreePartition partition = shards[boundaries.getShardForKey(partitionKey)].partitions.get(partitionKey);
         Cell<?> cell = partition != null ? partition.getStoredCell(clustering, column) : null;

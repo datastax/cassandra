@@ -193,7 +193,7 @@ public class TrieMemtableStage1 extends AbstractTrieMemtable
 
     /** Rows are cloned into this memtable's allocator when written (see {@link MemtableShard}), so cells stay in place. */
     @Override
-    public ByteBuffer getStoredCellValue(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
+    public ByteBuffer unsafeGetStoredCellValue(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
     {
         BTreePartitionData data = shards[boundaries.getShardForKey(partitionKey)].data.get(partitionKey);
         Cell<?> cell = data != null ? data.storedCell(metadata().comparator, clustering, column) : null;

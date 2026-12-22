@@ -632,7 +632,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
             return;
         ColumnMetadata column = context.getDefinition();
         Clustering<?> clustering = column.isStatic() ? Clustering.STATIC_CLUSTERING : key.clustering();
-        long released = memtableVectors.attach(vector, memtable.getStoredCellValue(key.partitionKey(), clustering, column));
+        long released = memtableVectors.attach(vector, memtable.unsafeGetStoredCellValue(key.partitionKey(), clustering, column));
         // the incoming copy was charged to the memtable when added; return it now that the stored copy is read
         if (released > 0)
             memtable.markExtraOnHeapUsed(-released, null);

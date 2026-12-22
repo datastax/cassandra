@@ -426,7 +426,7 @@ public interface Memtable extends Comparable<Memtable>, UnfilteredSource, CellSo
      */
     void markExtraOnHeapUsed(long additionalSpace, OpOrder.Group opGroup);
 
-    /** Returned by {@link #getStoredCellValue} for a cell this memtable does not hold at a fixed location. */
+    /** Returned by {@link #unsafeGetStoredCellValue} for a cell this memtable does not hold at a fixed location. */
     ByteBuffer NOT_IN_PLACE = ByteBuffer.allocate(0).asReadOnlyBuffer();
 
     /**
@@ -439,14 +439,14 @@ public interface Memtable extends Comparable<Memtable>, UnfilteredSource, CellSo
      * @return null if the cell is not found, {@link #NOT_IN_PLACE} if it is not held at a fixed location
      */
     @Nullable
-    default ByteBuffer getStoredCellValue(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
+    default ByteBuffer unsafeGetStoredCellValue(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
     {
         return NOT_IN_PLACE;
     }
 
     /**
      * Whether this memtable has started discarding, after which its memory, including the cells
-     * {@link #getStoredCellValue} returned, may be freed at any time.
+     * {@link #unsafeGetStoredCellValue} returned, may be freed at any time.
      */
     default boolean isDiscarded()
     {

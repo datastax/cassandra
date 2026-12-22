@@ -31,7 +31,7 @@ import org.github.jamm.Unmetered;
 
 /**
  * A memtable index's vector held by the memtable: the incoming vector until the write that added it completes, then the
- * memtable's stored copy of the cell, read in place (see {@link Memtable#getStoredCellValue}). A memtable index whose graph
+ * memtable's stored copy of the cell, read in place (see {@link Memtable#unsafeGetStoredCellValue}). A memtable index whose graph
  * is built with compressed codes keeps one of these per distinct vector instead of its own full-precision copy, so each
  * live vector is held once.
  * <p>

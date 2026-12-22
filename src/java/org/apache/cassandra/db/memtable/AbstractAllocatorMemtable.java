@@ -230,7 +230,7 @@ public abstract class AbstractAllocatorMemtable extends AbstractMemtableWithComm
      * may still return {@link #NOT_IN_PLACE} for cells that can move, such as small values inside a trie.
      */
     @Override
-    public abstract ByteBuffer getStoredCellValue(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column);
+    public abstract ByteBuffer unsafeGetStoredCellValue(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column);
 
     public void switchOut(OpOrder.Barrier writeBarrier, AtomicReference<CommitLogPosition> commitLogUpperBound)
     {

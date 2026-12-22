@@ -16,8 +16,6 @@
 
 package org.apache.cassandra.index.sai.cql;
 
-import java.lang.reflect.Field;
-
 import org.junit.BeforeClass;
 
 import org.apache.cassandra.ServerTestUtils;
@@ -39,16 +37,7 @@ public class VectorStreamingIndexOffHeapTest extends VectorStreamingIndexTest
     public static void setUpClass()
     {
         ServerTestUtils.daemonInitialization();
-        try
-        {
-            Field confField = DatabaseDescriptor.class.getDeclaredField("conf");
-            confField.setAccessible(true);
-            ((Config) confField.get(null)).memtable_allocation_type = Config.MemtableAllocationType.offheap_objects;
-        }
-        catch (NoSuchFieldException | IllegalAccessException e)
-        {
-            throw new RuntimeException(e);
-        }
+        DatabaseDescriptor.getRawConfig().memtable_allocation_type = Config.MemtableAllocationType.offheap_objects;
         CQLTester.setUpClass();
         assertEquals(BufferType.OFF_HEAP, TrieMemtable.BUFFER_TYPE);
     }

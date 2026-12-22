@@ -528,9 +528,9 @@ Externally-stored value of cells use `offsetBits == 0x1A` and the following cont
 The example encodes a cell with timestamp 364, no expiration, and a 32-byte value stored in direct memory.
 
 Externally-stored values are never moved or modified, and their memory is released only when the memtable is
-discarded, even if the cell is overwritten or deleted. `Memtable.getStoredCellValue` relies on this: a vector index
+discarded, even if the cell is overwritten or deleted. `Memtable.unsafeGetStoredCellValue` relies on this: a vector index
 reads these values in place for the memtable's whole lifetime instead of keeping its own copies. Any change that moves,
-reuses or frees external values earlier must keep that guarantee or make `getStoredCellValue` return `NOT_IN_PLACE`.
+reuses or frees external values earlier must keep that guarantee or make `unsafeGetStoredCellValue` return `NOT_IN_PLACE`.
 
 ### LivenessInfo
 

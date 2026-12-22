@@ -145,7 +145,7 @@ public abstract class GetCellForKeyTestBase extends CQLTester
                     }
                     else
                     {
-                        ByteBuffer stored = memtable.getStoredCellValue(key, clustering, column);
+                        ByteBuffer stored = memtable.unsafeGetStoredCellValue(key, clustering, column);
                         if (stored != null)
                             filtered++;
                     }

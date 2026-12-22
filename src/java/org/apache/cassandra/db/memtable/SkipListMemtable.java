@@ -272,7 +272,7 @@ public class SkipListMemtable extends AbstractAllocatorMemtable
      * released before the memtable is discarded, so they can be read in place until then.
      */
     @Override
-    public ByteBuffer getStoredCellValue(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
+    public ByteBuffer unsafeGetStoredCellValue(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
     {
         AtomicBTreePartition partition = partitions.get(partitionKey);
         Cell<?> cell = partition != null ? partition.getStoredCell(clustering, column) : null;
