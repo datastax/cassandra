@@ -235,11 +235,11 @@ public interface SinglePartitionReadQuery extends ReadQuery
         }
 
         @Override
-        public void validateSelectOptions(SelectOptions selectOptions, ClientState state)
+        public void validateSelectOptions(SelectOptions selectOptions, ClientState state, ConsistencyLevel consistency)
         {
             for (T query : queries)
             {
-                query.validateSelectOptions(selectOptions, state);
+                query.validateSelectOptions(selectOptions, state, consistency);
             }
         }
 

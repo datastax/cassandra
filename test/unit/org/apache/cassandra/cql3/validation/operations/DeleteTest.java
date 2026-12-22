@@ -1525,7 +1525,8 @@ public class DeleteTest extends CQLTester
     public void testOverlappingRangeDeletionsInTrieMemtable() throws Throwable
     {
         testOverlappingRangeDeletionsInTrieMemtable("trie", TrieMemtable.class);
-        testOverlappingRangeDeletionsInTrieMemtable("trie_stage3", TrieMemtableStage3.class);
+        if (isMemtableWritable("trie_stage3"))
+            testOverlappingRangeDeletionsInTrieMemtable("trie_stage3", TrieMemtableStage3.class);
     }
 
     private void testOverlappingRangeDeletionsInTrieMemtable(String memtable, Class<? extends Memtable> memtableClass) throws Throwable

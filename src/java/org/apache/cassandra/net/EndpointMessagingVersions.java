@@ -28,6 +28,7 @@ import org.cliffc.high_scale_lib.NonBlockingHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.gms.PeerCheckCache;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.utils.NoSpamLogger;
 
@@ -61,6 +62,8 @@ public class EndpointMessagingVersions
 
         Integer v = versions.put(endpoint, version);
         minClusterVersion = Collections.min(versions.values());
+        if (v == null || v != version)
+            PeerCheckCache.peersChanged();
         return v == null ? version : v;
     }
 
@@ -73,7 +76,10 @@ public class EndpointMessagingVersions
     {
         logger.trace("Setting version {} for {} unless a higher one is known", version, endpoint);
         if (versions.merge(endpoint, version, Math::max) == version)
+        {
             minClusterVersion = Collections.min(versions.values());
+            PeerCheckCache.peersChanged();
+        }
     }
 
     /**
@@ -87,15 +93,18 @@ public class EndpointMessagingVersions
         if (versions.putIfAbsent(endpoint, version) != null)
             return false;
         minClusterVersion = Collections.min(versions.values());
+        PeerCheckCache.peersChanged();
         return true;
     }
 
     public void reset(InetAddressAndPort endpoint)
     {
         logger.trace("Resetting version for {}", endpoint);
-        versions.remove(endpoint);
+        Integer v = versions.remove(endpoint);
         if (!versions.values().isEmpty())
             minClusterVersion = Collections.min(versions.values());
+        if (v != null)
+            PeerCheckCache.peersChanged();
     }
 
     /**
@@ -132,7 +141,7 @@ public class EndpointMessagingVersions
     }
 
     /** The raw version for {@code endpoint}, or null when none is known. */
-    Integer getRawIfKnown(InetAddressAndPort endpoint)
+    public Integer getRawIfKnown(InetAddressAndPort endpoint)
     {
         return versions.get(endpoint);
     }

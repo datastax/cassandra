@@ -34,6 +34,7 @@ import org.apache.cassandra.distributed.api.Feature;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.SequenceBasedSSTableId;
 import org.apache.cassandra.io.sstable.UUIDBasedSSTableId;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.Util.getBackups;
 import static org.apache.cassandra.distributed.Cluster.build;
@@ -132,7 +133,8 @@ public class TableLevelIncrementalBackupsTest extends TestBaseImpl
     private Cluster getCluster(boolean incrementalBackups) throws IOException
     {
         return init(build(2).withDataDirCount(1).withConfig(c -> c.with(Feature.GOSSIP)
-                .set("incremental_backups", incrementalBackups)).start());
+                .set("incremental_backups", incrementalBackups)
+                .set("storage_compatibility_mode", StorageCompatibilityMode.NONE.toString())).start());
     }
 
     private void flush(Cluster cluster, String keyspace) 

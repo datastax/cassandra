@@ -55,6 +55,7 @@ import org.slf4j.LoggerFactory;
 import org.apache.cassandra.audit.AuditLogContext;
 import org.apache.cassandra.audit.AuditLogEntryType;
 import org.apache.cassandra.auth.Permission;
+import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DataStorageSpec;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLStatement;
@@ -127,10 +128,13 @@ import org.apache.cassandra.exceptions.RequestExecutionException;
 import org.apache.cassandra.exceptions.RequestFailureReason;
 import org.apache.cassandra.exceptions.RequestValidationException;
 import org.apache.cassandra.exceptions.UnauthorizedException;
+import org.apache.cassandra.gms.DataStaxFeatureSupport;
 import org.apache.cassandra.index.IndexRegistry;
+import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.metrics.ClientRequestSizeMetrics;
 import org.apache.cassandra.metrics.ClientRequestsMetrics;
 import org.apache.cassandra.metrics.ClientRequestsMetricsProvider;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.sensors.Context;
 import org.apache.cassandra.sensors.RequestSensors;
 import org.apache.cassandra.sensors.RequestTracker;
@@ -182,6 +186,8 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
                                                                 "/ LOCAL_ONE / NODE_LOCAL. Consistency level %s was requested. " +
                                                                 "Downgrading the consistency level to %s.";
     public static final String TOPK_OFFSET_ERROR = "Top-K queries cannot be run with an offset. Offset was set to %d.";
+    public static final String GROUP_BY_FUNCTION_PEER_VERSION_ERROR = "GROUP BY functions aren't supported while the query can contact nodes on a " +
+                                                                      "messaging version before 5.0: nodes %s may run DataStax 4.0, which can't read them";
 
     private static final int NO_OFFSET = -1; // sentinel value meaning no offset has been explicitly requested
 
@@ -472,7 +478,8 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         {
             // getQuery(...) validates the query it builds before returning it; do the same for the supplied one.
             query = externalQuery;
-            query.validateSelectOptions(selectOptions, state.getClientState());
+            query.validateSelectOptions(selectOptions, state.getClientState(), options.getConsistency());
+            checkGroupByFunctionPeers(query, options.getConsistency());
             query.maybeValidateIndexes();
         }
 
@@ -526,7 +533,7 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
      * this runs the very same code as {@link #execute(QueryState, QueryOptions, Dispatcher.RequestTime)} — both
      * delegate to {@link #execute(QueryState, QueryOptions, ReadQuery, Dispatcher.RequestTime)}: consistency
      * validation, guardrails ({@link #validateQueryOptions}, {@code pageSize.guard}), the per-query validation
-     * {@code getQuery} applies to the query it builds ({@link ReadQuery#validateSelectOptions(SelectOptions, ClientState)},
+     * {@code getQuery} applies to the query it builds ({@link ReadQuery#validateSelectOptions(SelectOptions, ClientState, ConsistencyLevel)},
      * {@link ReadQuery#maybeValidateIndexes()}), read-threshold tracking
      * ({@link ReadQuery#trackWarnings()}), selection/projection, user {@code LIMIT}/{@code OFFSET}, aggregation,
      * dynamic-data masking, the single-shot fast path when paging can be skipped, read metrics/sensors, and page
@@ -628,12 +635,34 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         else
             query = getSliceCommands(options, state, columnFilter, rowFilter, dataLimits, nowInSec);
 
-        query.validateSelectOptions(selectOptions, state);
+        query.validateSelectOptions(selectOptions, state, options.getConsistency());
+        checkGroupByFunctionPeers(query, options.getConsistency());
 
         // If there's a secondary index that the command can use, have it validate the request parameters.
         query.maybeValidateIndexes();
 
         return query;
+    }
+
+    /**
+     * Refuses a query with a GROUP BY function while it can contact a node on a messaging version before 5.0, as
+     * DataStax 4.0 nodes can't deserialize one. In the DSE modes, {@link org.apache.cassandra.service.DseReadGuard}
+     * refuses it instead.
+     */
+    private void checkGroupByFunctionPeers(ReadQuery query, ConsistencyLevel consistency)
+    {
+        AggregationSpecification groupBy = query.limits().groupBySpecification();
+        if (groupBy == null
+            || groupBy.kind() != AggregationSpecification.Kind.AGGREGATE_BY_PK_PREFIX_WITH_SELECTOR
+            || table.isVirtual()
+            || SchemaConstants.isLocalSystemKeyspace(table.keyspace)
+            || DseCompat.enabled()
+            || DatabaseDescriptor.getNewFeaturePeerVersionCheck() == Config.NewFeaturePeerVersionCheck.none)
+            return;
+
+        Set<InetAddressAndPort> unsupported = DataStaxFeatureSupport.nodesBefore50ForRead(table.keyspace, consistency);
+        if (!unsupported.isEmpty())
+            throw invalidRequest(GROUP_BY_FUNCTION_PEER_VERSION_ERROR, unsupported);
     }
 
     private ResultMessage.Rows execute(ReadQuery query,

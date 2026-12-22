@@ -527,9 +527,9 @@ public abstract class ReadCommand extends AbstractReadQuery
     }
 
     @Override
-    public void validateSelectOptions(SelectOptions selectOptions, ClientState state)
+    public void validateSelectOptions(SelectOptions selectOptions, ClientState state, ConsistencyLevel consistency)
     {
-        selectOptions.validate(state, metadata(), limits().count(), IndexRegistry.obtain(metadata()), indexQueryPlan);
+        selectOptions.validate(state, metadata(), consistency, limits().count(), IndexRegistry.obtain(metadata()), indexQueryPlan);
     }
 
     /**

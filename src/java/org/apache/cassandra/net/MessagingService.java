@@ -29,6 +29,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.IntPredicate;
 import java.util.stream.Collectors;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -330,9 +331,17 @@ public class MessagingService extends MessagingServiceMBeanImpl implements Messa
     {
         if (version < VERSION_50)
             return false;
-        if (version >= VERSION_DS_10 && version < VERSION_DS_20)
+        if (isDataStax40(version))
             return false;
         return version != VERSION_DSE_68;
+    }
+
+    /**
+     * @return {@code true} if {@code version} is {@link #VERSION_DS_10}, {@link #VERSION_DS_11} or {@link #VERSION_DS_12}
+     */
+    public static boolean isDataStax40(int version)
+    {
+        return version >= VERSION_DS_10 && version < VERSION_DS_20;
     }
 
     /**
@@ -812,8 +821,8 @@ public class MessagingService extends MessagingServiceMBeanImpl implements Messa
 
     /**
      * Returns the endpoints for the given keyspace that are known to be alive and have a connection whose
-     * messaging version is older than the given version. To be used for example when we want to be sure a message
-     * can be serialized to all endpoints, according to their negotiated version at connection time.
+     * messaging version is older than the given version (see {@link #hasConnectionWithVersionNotMatching}). To be used
+     * for example when we want to be sure a message can be serialized to all endpoints.
      *
      * @param keyspace a keyspace
      * @param version a messaging version
@@ -830,20 +839,42 @@ public class MessagingService extends MessagingServiceMBeanImpl implements Messa
         return nodes;
     }
 
-    private boolean hasConnectionWithVersionBelow(InetAddressAndPort node, int version)
+    /**
+     * Whether any of our messaging connections to the given node uses a version the given predicate doesn't accept.
+     * A connection that isn't connected counts with the version we know the node announced, if we know it, capped to
+     * ours: it negotiates its version again when it connects, and until then keeps the one of its last connection, or
+     * the one known when it was created. A connection that is closed doesn't count.
+     *
+     * @param node a node
+     * @param accepted the accepted messaging versions
+     * @return {@code true} if a connection to {@code node} uses a version that isn't accepted
+     */
+    public boolean hasConnectionWithVersionNotMatching(InetAddressAndPort node, IntPredicate accepted)
     {
         OutboundConnections connections = getOutbound(node, false);
 
         if (connections == null)
             return false;
 
+        Integer announced = versions.getRawIfKnown(node);
         for (ConnectionType type : ConnectionType.MESSAGING_TYPES)
         {
             OutboundConnection connection = connections.connectionFor(type);
-            if (connection != null && connection.messagingVersion() < version)
-                return true;
+            if (connection != null && !connection.isClosed())
+            {
+                int version = connection.isConnected() || announced == null
+                              ? connection.messagingVersion()
+                              : Math.min(announced, current_version);
+                if (!accepted.test(version))
+                    return true;
+            }
         }
 
         return false;
+    }
+
+    private boolean hasConnectionWithVersionBelow(InetAddressAndPort node, int version)
+    {
+        return hasConnectionWithVersionNotMatching(node, v -> v >= version);
     }
 }

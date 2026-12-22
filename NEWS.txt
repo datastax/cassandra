@@ -164,6 +164,47 @@ Upgrading
       nb ones as they are; with bti selected (HCD_1 only) it rewrites both at bti cc. A tool whose cassandra.yaml has
       no storage_compatibility_mode writes as a node with that file runs, in HCD_1; a client without the property
       still writes as in NONE.
+    - ANN options, index hints and SAI optimizer options, which need messaging versions DS 11, DS 12 and DS 20, are
+      checked when the query runs against the nodes it can contact: only this node at NODE_LOCAL, the nodes of this
+      node's datacenter at LOCAL_ONE, LOCAL_QUORUM and LOCAL_SERIAL, every node in the ring otherwise, whether or not
+      it is a replica of the keyspace. Earlier releases checked every node in the ring whatever the consistency level,
+      so a LOCAL_* or NODE_LOCAL query is now accepted while another datacenter still runs an earlier release, and a
+      NODE_LOCAL query while another node of this datacenter does. Index hints are no longer also checked when the
+      query is prepared. A node counts as on an earlier version while a messaging connection from this node to it is;
+      a connection that isn't connected counts with the version the node announced, if it is known. A node without a
+      connection, such as one whose version isn't known yet, isn't counted. In the DSE compatibility modes, a LOCAL_*
+      query with these options whose datacenter has no DSE node is refused by the DSE read guard instead, with its
+      message, and counted by nodetool compatstatus.
+      The new new_feature_peer_version_check setting in cassandra.yaml (messaging, the default, or none, also set at
+      runtime through the StorageService MBean) turns these checks off with none: a read with these options then fails
+      on an older node.
+    - In storage_compatibility_mode HCD_1 and CASSANDRA_4, CREATE TABLE, ALTER TABLE, CREATE MATERIALIZED VIEW and
+      ALTER MATERIALIZED VIEW refuse allow_auto_snapshot = false and incremental_backups = false: HCD 1.2 and
+      Cassandra 4.x have neither column in system_schema.tables and system_schema.views and can't load a schema that
+      has them, and the schema has them only for false. A table or view that already has either option false, set
+      in these modes by an earlier build, can't go back to HCD 1.2: setting it to true removes it from the schema
+      row, but the schema sstables still name the column. Set
+      the options once every node runs in UPGRADING or NONE.
+    - In storage_compatibility_mode HCD_1 and CASSANDRA_4, which write the memtable option in HCD 1.2's map form,
+      CREATE TABLE, ALTER TABLE, CREATE MATERIALIZED VIEW and ALTER MATERIALIZED VIEW refuse a non-default memtable
+      configuration whose class is in the org.apache.cassandra.db.memtable package or a subpackage and isn't one HCD 1.2
+      has, such as trie_stage2 and trie_stage3: HCD 1.2 can't load a schema that names such a class. The check is by
+      class; it replaces the refusal of configurations whose name contains "sharded", with a new message. A table or
+      view that already uses such a configuration refuses schema changes until its memtable option is changed to one
+      HCD 1.2 has, which must be done before a node runs HCD 1.2 again. The map form also leaves out parameters
+      HCD 1.2's memtables don't take, such as TrieMemtable's shards. Use these configurations once every node runs in
+      UPGRADING or NONE.
+    - SELECT queries with a function in GROUP BY, such as GROUP BY k, floor(c, 1h), are rejected with an
+      InvalidRequestException while the query can contact a node on a messaging version before 5.0: only this node at
+      NODE_LOCAL, the nodes of this node's datacenter at LOCAL_ONE, LOCAL_QUORUM and LOCAL_SERIAL, every node in the
+      ring otherwise, whether or not it is a replica of the keyspace. A node counts by the version it announced and
+      the messaging connections to it, and so does a live node whose version isn't known yet. A query that reads
+      nothing, such as one with an empty IN, isn't refused. DataStax 4.0 (HCD 1.x) replicas can't read such a query and
+      failed it. new_feature_peer_version_check: none turns the check off; a read that then reaches such a node fails
+      for that replica. In the DSE compatibility modes, the DSE read guard refuses such a query read through the
+      cluster instead, whatever the peers; a NODE_LOCAL read, which only reads this node, isn't checked.
+    - During an upgrade from DataStax 4.0 (HCD 1.x), its nodes must announce their default messaging version: 5.0
+      recognizes them by it. Lowering it with -Dds.current_messaging_version is not supported.
 
 5.0.7
 ======

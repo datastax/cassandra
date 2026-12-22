@@ -237,6 +237,16 @@ public class SchemaKeyspaceTest
     }
 
     @Test
+    public void testMemtableClassConversionsInverses() throws Exception
+    {
+        TableMetadata table = Schema.instance.getTableMetadata(KEYSPACE1, CF_STANDARD1);
+        runWithAllCompatibilityModes(mode -> {
+            for (String memtable : new String[]{ "trie_stage1", "persistent_memory" })
+                checkInverses(table.unbuild().memtable(MemtableParams.get(memtable)).build());
+        }, false);
+    }
+
+    @Test
     public void testExtensions() throws Exception
     {
         runWithAllCompatibilityModes(mode -> {
@@ -328,6 +338,7 @@ public class SchemaKeyspaceTest
     public void testAutoSnapshotDisabledOnTable()
     {
         Assume.assumeTrue(DatabaseDescriptor.isAutoSnapshot());
+        Assume.assumeFalse(DatabaseDescriptor.getStorageCompatibilityMode().isBefore(5));
         String keyspaceName = "AutoSnapshot";
         String tableName = "table2";
 
