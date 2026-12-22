@@ -920,8 +920,9 @@ public class StorageAttachedIndex implements Index
         private final DecoratedKey key;
         private final Memtable mt;
         private final WriteContext writeContext;
-        // the rows whose vectors this write gave a vector index, which reads them from the memtable once the write
-        // completes; null until there is one
+        // Accumulates the clusterings of the vector rows until finish(). The memtable has stored their cells by then.
+        // We use the clusterings to look up the stored vectors in the memtable, so the index reads each vector from
+        // its cell and releases its own copy. Null until the first such row.
         private List<Clustering<?>> vectorRows;
 
         UpdateIndexer(DecoratedKey key, Memtable mt, WriteContext writeContext)

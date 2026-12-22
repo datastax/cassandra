@@ -318,11 +318,11 @@ public class VectorStreamingIndexTest extends VectorTester
         Assume.assumeTrue(compressed());
         createVectorTable("cosine");
         write(0, 0, randomVector());
-        Memtable memtable = getCurrentColumnFamilyStore().getCurrentMemtable();
+        Memtable discarded = getCurrentColumnFamilyStore().getCurrentMemtable();
         var vectors = (MemtableVectorValues) field(field(memtableIndex(), "graph"), "vectorValues");
         assertEquals(streamingIndex, 0, vectors.vectorsHoldingCopies());
         flush();
-        Util.spinAssertEquals(streamingIndex, true, memtable::isDiscarded, 10, TimeUnit.SECONDS);
+        Util.spinAssertEquals(streamingIndex, true, discarded::isDiscarded, 10, TimeUnit.SECONDS);
         assertThrows(IllegalStateException.class, () -> vectors.getVector(0));
     }
 
@@ -1299,7 +1299,6 @@ public class VectorStreamingIndexTest extends VectorTester
         assertEquals(label + ": upserts charged " + upsertsCharged + " bytes for " + upsertsMeasured + " of index",
                      upsertsMeasured, upsertsCharged, 0.2 * upsertsMeasured);
         charged += upsertsCharged;
-        measured += upsertsMeasured;
 
         for (int pk = 1; pk <= 100; pk++)
         {

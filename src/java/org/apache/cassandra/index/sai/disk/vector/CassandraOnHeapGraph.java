@@ -150,8 +150,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
     // the Affine INT8 streaming index a memtable index builds and searches its graph with; null for full-precision
     // memtable indexes and indexes built for writing
     private final StreamingIndex<VectorFloat<?>> streamingIndex;
-    // the model streamingIndex started from (a StreamingAffineInt8Index.Model);
-    // null when it started cold, and for full-precision indexes
+    // the StreamingAffineInt8Index.Model that streamingIndex started from, or null when it started cold and for
+    // full-precision indexes
     private final Object streamingModel;
     // this memtable index's number among the column's memtable indexes, for the model it records at flush
     private final long streamingIndexSequence;
@@ -346,9 +346,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
 
     /**
      * The model this index's streaming index started from; null when it started cold, and for full-precision indexes.
-     * 
      */
-    @VisibleForTesting
     public Object streamingIndexStartModel()
     {
         return streamingModel;
@@ -371,7 +369,6 @@ public class CassandraOnHeapGraph<T> implements Accountable
     }
 
     /** Whether this index builds its graph with compressed codes and reranks with full precision. */
-    @VisibleForTesting
     public boolean hasStreamingIndex()
     {
         return streamingIndex != null;
@@ -381,7 +378,6 @@ public class CassandraOnHeapGraph<T> implements Accountable
      * The number of distinct vectors that keep their own full-precision copy: every vector, unless the memtable keeps
      * values in place, in which case only those whose stored cell was not found (or whose write has not completed).
      */
-    @VisibleForTesting
     public int vectorsHoldingCopies()
     {
         return memtableVectors != null ? memtableVectors.vectorsHoldingCopies() : vectorValues.size();

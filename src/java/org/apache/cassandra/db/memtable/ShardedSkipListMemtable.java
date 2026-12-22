@@ -279,7 +279,7 @@ public class ShardedSkipListMemtable extends AbstractShardedMemtable
     public ByteBuffer unsafeGetStoredCellValue(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
     {
         AtomicBTreePartition partition = shards[boundaries.getShardForKey(partitionKey)].partitions.get(partitionKey);
-        Cell<?> cell = partition != null ? partition.getStoredCell(clustering, column) : null;
+        Cell<?> cell = partition != null ? partition.unsafeGetStoredCell(clustering, column) : null;
         return cell != null ? cell.buffer() : null;
     }
 

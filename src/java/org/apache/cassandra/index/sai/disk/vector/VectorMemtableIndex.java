@@ -118,7 +118,6 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
 
     /**
      * The model this index's streaming index started from; null when it started cold, and for full-precision indexes.
-     * 
      */
     @VisibleForTesting
     public Object streamingIndexStartModel()
@@ -128,7 +127,6 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
 
     /**
      * Whether the streaming index has a training or encoding waiting or under way; see {@link CassandraOnHeapGraph}.
-     * 
      */
     @VisibleForTesting
     public boolean isStreamingIndexTraining()

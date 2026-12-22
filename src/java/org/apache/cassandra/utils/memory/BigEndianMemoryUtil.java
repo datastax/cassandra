@@ -1,13 +1,11 @@
 /*
- * Licensed to the Apache Software Foundation (ASF) under one
- * or more contributor license agreements.  See the NOTICE file
- * distributed with this work for additional information
- * regarding copyright ownership.  The ASF licenses this file
- * to you under the Apache License, Version 2.0 (the
- * "License"); you may not use this file except in compliance
- * with the License.  You may obtain a copy of the License at
+ * Copyright IBM Corp.
  *
- *     http://www.apache.org/licenses/LICENSE-2.0
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
  * Unless required by applicable law or agreed to in writing, software
  * distributed under the License is distributed on an "AS IS" BASIS,
@@ -30,8 +28,9 @@ import org.apache.cassandra.utils.Architecture;
 /**
  * The big-endian counterpart of {@link LittleEndianMemoryUtil}.
  * <p>
- * The {@code (Object base, long offset)} methods follow the {@code Unsafe} pattern: {@code base} is a byte array with an
- * offset from {@link #byteArrayOffset}, or null with {@code offset} a native address.
+ * The {@code (Object base, long offsetOrAddress)} methods follow the {@code Unsafe} pattern: {@code base} is a byte
+ * array and {@code offsetOrAddress} an offset from {@link #byteArrayOffset}, or {@code base} is null and
+ * {@code offsetOrAddress} a native address.
  */
 public class BigEndianMemoryUtil extends MemoryUtil
 {
@@ -48,17 +47,25 @@ public class BigEndianMemoryUtil extends MemoryUtil
         return getInt(null, address);
     }
 
-    public static int getInt(@Nullable Object base, long offset)
+    /**
+     * Reads a big-endian int from a byte array or from native memory.
+     *
+     * @param base            the byte array, or null to read native memory
+     * @param offsetOrAddress the offset in {@code base} from {@link #byteArrayOffset}, or the native address if
+     *                        {@code base} is null
+     */
+    public static int getInt(@Nullable Object base, long offsetOrAddress)
     {
-        if (Architecture.IS_UNALIGNED || (offset & 0b11) == 0L)
-            return Architecture.BIG_ENDIAN ? unsafe.getInt(base, offset) : Integer.reverseBytes(unsafe.getInt(base, offset));
+        if (Architecture.IS_UNALIGNED || (offsetOrAddress & 0b11) == 0L)
+            return Architecture.BIG_ENDIAN ? unsafe.getInt(base, offsetOrAddress) : Integer.reverseBytes(unsafe.getInt(base, offsetOrAddress));
         else
-            return getIntByByte(base, offset);
+            return getIntByByte(base, offsetOrAddress);
     }
 
-    public static float getFloat(@Nullable Object base, long offset)
+    /** Reads a big-endian float; the parameters are those of {@link #getInt(Object, long)}. */
+    public static float getFloat(@Nullable Object base, long offsetOrAddress)
     {
-        return Float.intBitsToFloat(getInt(base, offset));
+        return Float.intBitsToFloat(getInt(base, offsetOrAddress));
     }
 
     public static long getLong(long address)
@@ -113,12 +120,12 @@ public class BigEndianMemoryUtil extends MemoryUtil
     }
 
     @VisibleForTesting
-    static int getIntByByte(@Nullable Object base, long offset)
+    static int getIntByByte(@Nullable Object base, long offsetOrAddress)
     {
-        return  (((int) unsafe.getByte(base, offset    )       ) << 24) |
-                (((int) unsafe.getByte(base, offset + 1) & 0xff) << 16) |
-                (((int) unsafe.getByte(base, offset + 2) & 0xff) <<  8) |
-                (((int) unsafe.getByte(base, offset + 3) & 0xff)      );
+        return  (((int) unsafe.getByte(base, offsetOrAddress    )       ) << 24) |
+                (((int) unsafe.getByte(base, offsetOrAddress + 1) & 0xff) << 16) |
+                (((int) unsafe.getByte(base, offsetOrAddress + 2) & 0xff) <<  8) |
+                (((int) unsafe.getByte(base, offsetOrAddress + 3) & 0xff)      );
     }
 
     @VisibleForTesting

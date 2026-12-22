@@ -220,7 +220,7 @@ public final class AtomicBTreePartition extends AbstractBTreePartition
      * the cell is not filtered for deletions or copied to the heap: it may be in the memtable's allocator memory, so
      * it must not be read after the memtable is discarded.
      */
-    public Cell<?> getStoredCell(Clustering<?> clustering, ColumnMetadata column)
+    public Cell<?> unsafeGetStoredCell(Clustering<?> clustering, ColumnMetadata column)
     {
         return holder().storedCell(metadata().comparator, clustering, column);
     }
