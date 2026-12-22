@@ -55,7 +55,7 @@ public final class MemtableVector implements VectorFloat<float[]>, FloatArray
     private volatile VectorFloat<?> incoming;
     // the stored copy (big-endian floats): its heap array and the offset of its first float, or null and its native
     // address; a heap array is kept alive by this reference
-    private Object storedArray;
+    private byte[] storedArray;
     private long storedOffset;
     // the memtable whose stored cell this reads once attached; null for lookup keys and copies, which never attach
     @Unmetered
@@ -81,7 +81,7 @@ public final class MemtableVector implements VectorFloat<float[]>, FloatArray
      * The stored copy's heap array, or null for native memory. Every read of native memory goes through here, so a
      * read after the memtable is discarded, which frees that memory, throws; a heap array stays valid.
      */
-    private Object stored()
+    private byte[] stored()
     {
         if (storedArray == null && memtable.isDiscarded())
             throw new IllegalStateException("A vector index read a stored vector of " + memtable +
@@ -101,9 +101,10 @@ public final class MemtableVector implements VectorFloat<float[]>, FloatArray
     {
         VectorFloat<?> current = incoming;
         if (current == null || value == null || value == Memtable.NOT_IN_PLACE
-            || value.remaining() != dimension * Float.BYTES || value.isReadOnly())
+            || value.remaining() != dimension * Float.BYTES
+            || !(MemoryUtil.isExactlyDirect(value) || value.hasArray()))
             return 0;
-        Object array = value.isDirect() ? null : value.array();
+        byte[] array = value.isDirect() ? null : value.array();
         long offset = array == null ? MemoryUtil.getAddress(value) + value.position()
                                     : MemoryUtil.byteArrayOffset(value.arrayOffset() + value.position());
         for (int i = 0; i < dimension; i++)
@@ -147,7 +148,7 @@ public final class MemtableVector implements VectorFloat<float[]>, FloatArray
             destination.copyFrom(current, 0, offset, dimension);
             return;
         }
-        Object array = stored();
+        byte[] array = stored();
         for (int i = 0; i < dimension; i++)
             destination.set(offset + i, BigEndianMemoryUtil.getFloat(array, storedOffset + (long) i * Float.BYTES));
     }
@@ -170,7 +171,7 @@ public final class MemtableVector implements VectorFloat<float[]>, FloatArray
                 result[i] = current.get(i);
             return result;
         }
-        Object array = stored();
+        byte[] array = stored();
         for (int i = 0; i < dimension; i++)
             result[i] = BigEndianMemoryUtil.getFloat(array, storedOffset + (long) i * Float.BYTES);
         return result;
