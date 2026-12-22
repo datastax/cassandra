@@ -103,4 +103,4 @@ cassandra-dtest/
 conf/triggers/trigger-example.jar
 
 # Personal instructions of the current user for agents
-/AGENTS.local.md
+**/AGENTS.local.md
