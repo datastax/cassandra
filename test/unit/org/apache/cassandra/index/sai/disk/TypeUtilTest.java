@@ -37,9 +37,11 @@ import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.CompositeType;
 import org.apache.cassandra.db.marshal.DecimalType;
+import org.apache.cassandra.db.marshal.InetAddressType;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.IntegerType;
 import org.apache.cassandra.db.marshal.ListType;
+import org.apache.cassandra.db.marshal.LongType;
 import org.apache.cassandra.db.marshal.MapType;
 import org.apache.cassandra.db.marshal.ReversedType;
 import org.apache.cassandra.db.marshal.SetType;
@@ -351,5 +353,57 @@ public class TypeUtilTest extends SaiRandomizedTest
         var value2 = DecimalType.instance.compose(raw2);
         // this cannot be exact comparison, because `encode` truncates value and loses some precision
         assertEquals(value.doubleValue(), value2.doubleValue(), value.doubleValue() * 1.0e-15);
+    }
+
+    /**
+     * Segment and sstable-wide min/max terms are all computed with {@link TypeUtil#min} and {@link TypeUtil#max}, so
+     * they follow {@link TypeUtil#compare}. For most reversed (DESC clustering) types that is the column's own,
+     * reversed order. varint, decimal and inet are the exception: they are compared by their encoded bytes, which
+     * ignores the reversal.
+     */
+    @Test
+    public void testMinMaxOfReversedTypes()
+    {
+        // reversed: the "min" is the numerically largest value
+        assertMinMax(ReversedType.getInstance(Int32Type.instance),
+                     Int32Type.instance.decompose(2), Int32Type.instance.decompose(1));
+        assertMinMax(ReversedType.getInstance(LongType.instance),
+                     LongType.instance.decompose(2L), LongType.instance.decompose(1L));
+
+        // varint, decimal and inet: natural order of the encoded bytes, whether or not the column is reversed
+        var one = TypeUtil.asIndexBytes(IntegerType.instance.decompose(BigInteger.ONE), IntegerType.instance);
+        var ten = TypeUtil.asIndexBytes(IntegerType.instance.decompose(BigInteger.TEN), IntegerType.instance);
+        assertMinMax(IntegerType.instance, one, ten);
+        assertMinMax(ReversedType.getInstance(IntegerType.instance), one, ten);
+
+        var decimalOne = TypeUtil.asIndexBytes(DecimalType.instance.decompose(BigDecimal.ONE), DecimalType.instance);
+        var decimalTen = TypeUtil.asIndexBytes(DecimalType.instance.decompose(BigDecimal.TEN), DecimalType.instance);
+        assertMinMax(DecimalType.instance, decimalOne, decimalTen);
+        assertMinMax(ReversedType.getInstance(DecimalType.instance), decimalOne, decimalTen);
+
+        var low = TypeUtil.asIndexBytes(InetAddressType.instance.decompose(inet("10.0.0.1")), InetAddressType.instance);
+        var high = TypeUtil.asIndexBytes(InetAddressType.instance.decompose(inet("10.0.0.2")), InetAddressType.instance);
+        assertMinMax(InetAddressType.instance, low, high);
+        assertMinMax(ReversedType.getInstance(InetAddressType.instance), low, high);
+    }
+
+    private void assertMinMax(AbstractType<?> type, ByteBuffer expectedMin, ByteBuffer expectedMax)
+    {
+        assertEquals(type + " min (" + version + ")", expectedMin, TypeUtil.min(expectedMin, expectedMax, type, version));
+        assertEquals(type + " min swapped (" + version + ")", expectedMin, TypeUtil.min(expectedMax, expectedMin, type, version));
+        assertEquals(type + " max (" + version + ")", expectedMax, TypeUtil.max(expectedMin, expectedMax, type, version));
+        assertEquals(type + " max swapped (" + version + ")", expectedMax, TypeUtil.max(expectedMax, expectedMin, type, version));
+    }
+
+    private static java.net.InetAddress inet(String address)
+    {
+        try
+        {
+            return java.net.InetAddress.getByName(address);
+        }
+        catch (java.net.UnknownHostException e)
+        {
+            throw new RuntimeException(e);
+        }
     }
 }
