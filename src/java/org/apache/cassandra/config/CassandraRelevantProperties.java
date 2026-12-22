@@ -1054,7 +1054,8 @@ public enum CassandraRelevantProperties
     // Flushed segments are written the same way whatever the memtable index used.
     SAI_VECTOR_MEMTABLE_INDEX_QUANTIZATION("cassandra.sai.vector.memtable_index.quantization", "fp"),
     // Vectors a compressed memtable index records, and searches exactly, before it fixes its model (for Affine INT8,
-    // the mean it centers on) when it has none to start from; 0 uses JVector's default
+    // the mean it centers on) when it has none to start from. 0 uses JVector's default: 1024 vectors for aint8. A
+    // higher count estimates the mean from more vectors, but keeps the index on slower exact scores for longer.
     SAI_VECTOR_MEMTABLE_INDEX_TRAINING_VECTORS("cassandra.sai.vector.memtable_index.training_vectors", "0"),
 
     // NVQ number of subvectors. This isn't really expected to change much so we're only exposing
