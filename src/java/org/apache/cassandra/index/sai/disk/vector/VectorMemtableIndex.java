@@ -149,7 +149,7 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
         if (!graph.readsStoredCells())
             return;
         for (Clustering<?> clustering : clusterings)
-            graph.attachStoredCell(indexContext.keyFactory().create(key, clustering));
+            graph.attachStoredCell(keyFactory.create(key, clustering));
     }
 
     @Override

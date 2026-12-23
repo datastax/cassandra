@@ -209,7 +209,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
         // Every type but FP32_COPY reads the full-precision vectors the memtable stores; a vector the memtable does not
         // hold in place keeps its own copy. Indexes built for writing (compaction, index builds) and versions without V5
         // postings always use FP32_COPY.
-        vectorType = forSearching && memtable != null && V5OnDiskFormat.writeV5VectorPostings(context.version())
+        vectorType = forSearching && memtable != null && V5OnDiskFormat.writeV5VectorPostings(version)
                      ? MemtableVectorType.effective()
                      : MemtableVectorType.FP32_COPY;
         boolean streaming = vectorType.readsMemtableVectors;
