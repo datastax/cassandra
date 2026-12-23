@@ -33,6 +33,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
+import com.google.common.base.Throwables;
 import io.github.jbellis.jvector.graph.GraphIndexBuilder;
 import io.github.jbellis.jvector.graph.StreamingAffineInt8Index;
 import io.github.jbellis.jvector.graph.StreamingIndex;
@@ -51,17 +52,21 @@ import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.UntypedResultSet;
+import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.RowUpdateBuilder;
 import org.apache.cassandra.db.memtable.AbstractAllocatorMemtable;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.SAIUtil;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
+import org.apache.cassandra.index.sai.StorageAttachedIndexGroup;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.v2.V2VectorIndexSearcher;
 import org.apache.cassandra.index.sai.disk.vector.MemtableVectorValues;
 import org.apache.cassandra.index.sai.disk.vector.VectorMemtableIndex;
 import org.apache.cassandra.index.sai.metrics.ColumnQueryMetrics;
+import org.apache.cassandra.inject.ActionBuilder;
+import org.apache.cassandra.inject.Expression;
 import org.apache.cassandra.inject.Injections;
 import org.apache.cassandra.inject.InvokePointBuilder;
 import org.apache.cassandra.io.compress.BufferType;
@@ -296,7 +301,11 @@ public class VectorStreamingIndexTest extends VectorTester
     /** The current memtable's index for each of the table's vector indexes. */
     private List<VectorMemtableIndex> memtableIndexes()
     {
-        var cfs = getCurrentColumnFamilyStore();
+        return memtableIndexes(getCurrentColumnFamilyStore());
+    }
+
+    private static List<VectorMemtableIndex> memtableIndexes(ColumnFamilyStore cfs)
+    {
         List<VectorMemtableIndex> indexes = new ArrayList<>();
         for (var index : cfs.indexManager.listIndexes())
             indexes.add((VectorMemtableIndex) ((StorageAttachedIndex) index).getIndexContext().getLiveMemtables().get(cfs.getCurrentMemtable()));
@@ -351,27 +360,66 @@ public class VectorStreamingIndexTest extends VectorTester
     }
 
     /**
-     * A memtable flushes to an older version than it was created for: one without NVQ, which then writes full
-     * precision whatever the NVQ flags, and without V5 postings, whose writer looks each node's postings up by its vector.
+     * A memtable of an older version, without NVQ or V5 postings: its index keeps its own vector copies whatever the
+     * vector type, and flushes full precision whatever the NVQ flags.
      */
     @Test
     public void testFlushToOlderVersion()
     {
         SAIUtil.setEnableNVQ(true);
         SAIUtil.setEnableFlushNVQ(true);
-        createVectorTable("cosine");
-        load(10, 10);
         Version current = SAIUtil.currentVersion();
         SAIUtil.setCurrentVersion(Version.DB);
         try
         {
+            createVectorTable("cosine");
+            load(10, 10);
+            VectorMemtableIndex index = memtableIndex();
+            assertEquals(Version.DB, index.version());
+            assertFalse(streamingIndex, index.hasStreamingIndex());
+            assertEquals(streamingIndex, index.getRowCount(), index.vectorsHoldingCopies());
             flush();
         }
         finally
         {
             SAIUtil.setCurrentVersion(current);
         }
+        var sai = (StorageAttachedIndex) getCurrentColumnFamilyStore().indexManager.listIndexes().iterator().next();
+        var searcher = (V2VectorIndexSearcher) sai.getIndexContext().getView().getIndexes().iterator().next()
+                                                  .getSegments().get(0).getIndexSearcher();
+        assertFalse(searcher.graph.usesNVQ());
         assertExact("cosine", 10);
+    }
+
+    /**
+     * The SAI version changes while a memtable takes writes: its index goes on as it was created, reading the vectors
+     * written before and after the change, and the flush, in the new version, loses no row.
+     */
+    @Test
+    public void testVersionChangeDuringWrites()
+    {
+        createVectorTable("cosine");
+        load(10, 10);
+        VectorMemtableIndex index = memtableIndex();
+        Version current = SAIUtil.currentVersion();
+        SAIUtil.setCurrentVersion(Version.DB);
+        try
+        {
+            for (int pk = 5; pk < 15; pk++)
+                write(pk, 0, randomVector());
+            assertSame(index, memtableIndex());
+            assertCopies();
+            assertExact("cosine", 10);
+            flush();
+            assertExact("cosine", 10);
+            write(15, 0, randomVector());
+            assertEquals(Version.DB, memtableIndex().version());
+            assertExact("cosine", 10);
+        }
+        finally
+        {
+            SAIUtil.setCurrentVersion(current);
+        }
     }
 
     /** Vectors in a static column, and in a table without clustering columns, are read in place too. */
@@ -1080,6 +1128,84 @@ public class VectorStreamingIndexTest extends VectorTester
         {
             training.countDown();
         }
+    }
+
+    /**
+     * A truncation that drops the memtable without flushing it stops its index's queued training, which would otherwise
+     * read the memtable's vectors after they are freed.
+     */
+    @Test
+    public void testTruncateStopsTraining() throws Throwable
+    {
+        Assume.assumeTrue(streamingIndex.equals("aint8_rerank_fp32-trie"));
+        // the first table's training takes JVector's training thread and waits, so the second table's training queues
+        Injections.Barrier training = Injections.newBarrier("pause_training_before_truncate", 2, false)
+                                                .add(InvokePointBuilder.newInvokePoint()
+                                                                       .onClass("io.github.jbellis.jvector.graph.AbstractTrainedStreamingIndex")
+                                                                       .onMethod("trainOnSample")
+                                                                       .atEntry())
+                                                .build();
+        Injections.inject(training);
+        try
+        {
+            createVectorTable("cosine");
+            load(4, 8);
+            waitForAssert(() -> assertEquals(1, training.getCount()));
+
+            // without durable writes or snapshots, truncation drops the memtable instead of flushing it
+            String keyspace = createKeyspace("CREATE KEYSPACE %s WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1} " +
+                                             "AND durable_writes = false");
+            String name = createTable(keyspace, "CREATE TABLE %s (pk int PRIMARY KEY, v vector<float, " + DIMENSION + ">) WITH memtable = 'trie'");
+            createIndex(keyspace, "CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex' WITH OPTIONS = {'similarity_function': 'cosine'}");
+            for (int pk = 0; pk < 32; pk++)
+                execute("INSERT INTO " + keyspace + '.' + name + " (pk, v) VALUES (?, ?)", pk, vector(randomVector()));
+            VectorMemtableIndex queued = memtableIndexes(getColumnFamilyStore(keyspace, name)).get(0);
+            assertTrue(queued.isStreamingIndexTraining());
+
+            execute("TRUNCATE " + keyspace + '.' + name);
+            assertFalse(queued.isStreamingIndexTraining());
+        }
+        finally
+        {
+            training.countDown();
+        }
+    }
+
+    /**
+     * When one of a table's indexes fails to let go of a flushed memtable, the others still do: the memtable's memory
+     * is freed even so, and they must not read it.
+     */
+    @Test
+    public void testFailedDiscardOfOneIndex() throws Throwable
+    {
+        Assume.assumeTrue(streamingIndex.equals("aint8_rerank_fp32-trie"));
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, v vector<float, " + DIMENSION + ">, " +
+                    "w vector<float, " + DIMENSION + ">) WITH memtable = 'trie'");
+        createVectorIndex("%s", "v", Map.of("similarity_function", "cosine"), false);
+        createVectorIndex("%s", "w", Map.of("similarity_function", "cosine"), false);
+        for (int pk = 0; pk < 20; pk++)
+            execute("INSERT INTO %s (pk, v, w) VALUES (?, ?, ?)", pk, vector(randomVector()), vector(randomVector()));
+        var cfs = getCurrentColumnFamilyStore();
+        Memtable flushed = cfs.getCurrentMemtable();
+        // in the order they are told
+        List<IndexContext> indexes = StorageAttachedIndexGroup.getIndexGroup(cfs).getIndexes().stream()
+                                                              .map(StorageAttachedIndex::getIndexContext)
+                                                              .collect(Collectors.toList());
+        assertEquals(2, indexes.size());
+        for (IndexContext index : indexes)
+            assertTrue(index.getLiveMemtables().containsKey(flushed));
+
+        ActionBuilder failFirst = ActionBuilder.newActionBuilder();
+        failFirst.conditions().when(Expression.expr(Expression.THIS).method("getIndexName").args()
+                                              .method("equals").args(Expression.quote(indexes.get(0).getIndexName())));
+        failFirst.actions().doThrow(IllegalStateException.class, Expression.quote("Injected discard failure"));
+        Injections.inject(Injections.newCustom("fail_first_discard")
+                                    .add(InvokePointBuilder.newInvokePoint().onClass(IndexContext.class).onMethod("discardMemtable").atEntry())
+                                    .add(failFirst)
+                                    .build());
+        Throwable failure = assertThrows(Throwable.class, this::flush);
+        assertEquals("Injected discard failure", Throwables.getRootCause(failure).getMessage());
+        assertFalse(indexes.get(1).getLiveMemtables().containsKey(flushed));
     }
 
     /**
