@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Client applications: the in-place upgrade from DSE 5.1, 6.8 and 6.9 to HCD 2.0 (version 1.11)
+# <a id="header"></a>Client applications: the in-place upgrade from DSE 5.1, 6.8 and 6.9 to HCD 2.0 (version 1.12)
 
-> **Version 1.11, not for production.** For the teams that develop and run the applications of a cluster that is
+> **Version 1.12, not for production.** For the teams that develop and run the applications of a cluster that is
 > upgraded in place from DataStax Enterprise (DSE) 5.1, 6.8 or 6.9 to HCD 2.0: what to change before the upgrade,
 > what the applications see while it runs, and what changes after it. The cluster's operator follows a runbook of their
 > own and asks each application team to confirm, before the first node is upgraded, that everything under "Before the
@@ -52,7 +52,7 @@ Everything in this document applies to both source releases, except what this ta
 | Storage-attached indexes (SAI) during the upgrade | they work; some query features are refused until the switch to `UPGRADING` (section 4.3) | none: DSE 5.1 has no SAI; SASI indexes are dropped before the upgrade, and SAI indexes can be created after the switch to `UPGRADING` |
 | DSE release an upgraded node advertises (`dse_version` in `system.peers` of DSE nodes) | 6.8.1 | 5.1.51 |
 | Grants that stop working after the upgrade | proxy login and execution, a lone `UPDATE` or `TRUNCATE`, `AUTHORIZE FOR` delegations (after the switch to `UPGRADING`, grant the delegate `AUTHORIZE` and the permissions it grants, which it can then use and grant or revoke as it likes on the resource; for a limited delegation, have a superuser grant them), other DSE-only permissions | proxy login and execution, other DSE-only permissions |
-| Filtering of `system` and `system_schema` by permissions (`system_keyspaces_filtering`) | turned off before the upgrade (section 3.5) | none: DSE 5.1 has no such setting |
+| Filtering of `system` and `system_schema` by permissions (`system_keyspaces_filtering`) | kept (section 3.5) | none: DSE 5.1 has no such setting |
 | `IN` that the replicas filter, such as `v IN (1, 2) ALLOW FILTERING` | served | refused until the switch to `UPGRADING` (section 4.3) |
 | Writes at consistency `ANY` | can time out on an upgraded coordinator (section 4.5) | the same |
 
@@ -141,9 +141,12 @@ Every node restarts at least three times during the upgrade (section 4.1), one a
   allow. Check with the operator that no application role relies on them. If the upgrade owner instead keeps them on
   DSE, the DSE nodes enforce them and the upgraded nodes do not: during the mixed phase the same request can then be
   allowed through one coordinator and refused through the other (section 4.8).
-* **`system_keyspaces_filtering` (DSE 6)** does not exist in HCD 2.0 and is turned off on DSE before the upgrade: HCD
-  2.0 does not filter `system` and `system_schema` by permissions. Check with the operator that no application relies
-  on the filtering, or that the upgrade owner accepts its loss.
+* **`system_keyspaces_filtering` (DSE 6)** is kept: the operator carries it to HCD 2.0, which applies DSE's rules on
+  every node and in every mode. When the carried setting is `true`, the rules also apply to the server-side `DESCRIBE`
+  of HCD 2.0's `cqlsh` (a hidden keyspace is reported as not found), the trace tables need a `SELECT` grant, as on DSE
+  (without it `TRACING ON` shows no trace), and schema change events are best effort: a role that is not a superuser can
+  miss the `DROPPED` event of a keyspace it could see (unless it has `DESCRIBE` on `ALL KEYSPACES`) and the `CREATED`
+  event of a keyspace it creates.
 * **Client certificate authentication and network or CIDR restrictions** (HCD 2.0's mutual TLS authenticators, network
   and CIDR authorizers) are not available until the switch to `UPGRADING`.
 
@@ -176,9 +179,8 @@ Before the first node is upgraded, confirm for each application:
 2. continuous paging, DSE Graph and insights reporting are off;
 3. several contact points, the data-center-aware policy with the local data center, and the retry rules of section 3.4;
 4. internal authentication with valid credentials, no proxy login or execution, no reliance on the grants of section
-   3.5, no reliance on `RESTRICT`, row-level access control or `system_keyspaces_filtering` (DSE 6) of section 3.5 (or
-   the upgrade owner's acceptance of their loss), and, with a second native port, its clients moved to the main port and
-   connecting (3.5);
+   3.5, no reliance on `RESTRICT` or row-level access control of section 3.5 (or the upgrade owner's acceptance of their
+   loss), and, with a second native port, its clients moved to the main port and connecting (3.5);
 5. no use of the schema of section 3.6 (materialized views, the hidden columns of `COMPACT STORAGE`, non-Java functions,
    SASI or Search indexes, `VECTOR` columns and ANN queries, columns of a custom type, Thrift);
 6. the handling of the errors of sections 4.3, 4.4 and 4.6, and the consistency levels of section 4.5;

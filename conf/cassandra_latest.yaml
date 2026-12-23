@@ -288,12 +288,25 @@ cidr_authorizer:
     # Maximum number of entries an IP to CIDR groups cache can accommodate
     # ip_cache_max_size: 100
 
+# Whether a role that is not a superuser sees in system, system_schema and DESCRIBE only the keyspaces it has DESCRIBE
+# permission on, and receives the schema change events of the keyspaces that are not system keyspaces only for those,
+# as DataStax Enterprise 6.8 and 6.9 do with the same setting; see "System keyspaces filtering" in the security
+# documentation. Requires an authorizer that requires authorization. Read at startup; set the same value on every
+# node. Grants made before this release have no DESCRIBE: a superuser grants it after turning this on.
+# system_keyspaces_filtering: false
+
 # Depending on the auth strategy of the cluster, it can be beneficial to iterate
 # from root to table (root -> ks -> table) instead of table to root (table -> ks -> root).
 # As the auth entries are whitelisting, once a permission is found you know it to be
 # valid. We default to false as the legacy behavior is to query at the table level then
 # move back up to the root. See CASSANDRA-17016 for details.
 # traverse_auth_from_root: false
+
+# When true, GRANT ALL and REVOKE ALL by a role that is not a superuser grant or revoke the permissions of the
+# resource that the role holds there, and a client warning names the others (REVOKE ALL leaves them to the role it
+# revokes from). When false, they fail unless the role holds them all. Either way the role needs AUTHORIZE on the
+# resource, and a list of permissions needs each of them.
+# grant_all_held_permissions: true
 
 # Validity period for roles cache (fetching granted roles can be an expensive
 # operation depending on the role manager, CassandraRoleManager is one example)

@@ -111,6 +111,21 @@ New features
       ('index_analyzer', 'case_sensitive': false, 'normalize': true or 'ascii': true) don't serve these restrictions.
       No index rebuild, new index version or messaging change is needed, except for the zero-byte values of DESC
       clustering columns (see Upgrading).
+    - New cassandra.yaml setting system_keyspaces_filtering (default false), as in DataStax Enterprise 6.8 and 6.9: when
+      true, a role that is not a superuser sees in system_schema, system and server-side DESCRIBE (cqlsh) only
+      system_schema, the system tables DSE shows and the keyspaces it has DESCRIBE on (on the keyspace, or on ALL
+      KEYSPACES for a keyspace that is not a system keyspace), receives the schema change events of a keyspace that is
+      not a system keyspace only while it has DESCRIBE on it (best effort, as in DSE; the events of the system keyspaces
+      go to every role), and needs a SELECT grant on system_traces. It hides schema; it does not isolate tenants. The
+      node refuses to start with it unless the authorizer requires authorization; set the same value on every node,
+      DataStax Enterprise nodes included. See "System keyspaces filtering" in the security documentation for the tables,
+      what the setting does not hide and the differences from DSE. A custom query handler passing its own read to
+      SelectStatement.executeWithReadQuery builds it with the request's ClientState, which adds the filtering: a
+      read without it is refused. A paged DESCRIBE whose visible keyspaces change between two pages fails the next
+      page, as after a schema change.
+    - Grants made before this release have no DESCRIBE on keyspaces: after turning system_keyspaces_filtering on, a
+      superuser grants DESCRIBE to the roles that must see a keyspace, its creator included, or they don't see it.
+      Clusters upgraded from DSE keep DSE's DESCRIBE grants.
 
 Upgrading
 ---------
@@ -123,6 +138,18 @@ Upgrading
       columns: at a consistency level that needs reconciliation, a = 1 OR b = 2 ALLOW FILTERING used to warn, or fail
       with intersect_filtering_query_enabled: false, and now runs. A conjunction inside a branch, or around the OR,
       still counts.
+    - GRANT ALL and REVOKE ALL by a role that is not a superuser, on any resource, grant or revoke the permissions of
+      the resource that the role holds there (directly, through its roles or on a parent resource), instead of failing
+      unless it holds them all. A client warning names the permissions left out: REVOKE ALL leaves them to the role it
+      revokes from. AUTHORIZE on the resource is still needed, and a list of permissions still needs each of them. The
+      new cassandra.yaml setting grant_all_held_permissions (default true) set to false keeps the strict check.
+    - DESCRIBE is a permission of keyspaces and of ALL KEYSPACES, as in DataStax Enterprise 6.8 and 6.9: GRANT and
+      REVOKE DESCRIBE ON KEYSPACE <ks> or ON ALL KEYSPACES are accepted, GRANT ALL on a keyspace or on ALL KEYSPACES
+      and the automatic grants to the creator of a keyspace include it, and LIST PERMISSIONS shows it. The DESCRIBE
+      grants DSE 6 made on keyspaces are kept. In a mixed cluster, nodes of earlier releases read these grants, but
+      their GRANT ALL does not write DESCRIBE on keyspaces, they refuse REVOKE DESCRIBE ON KEYSPACE, and their REVOKE
+      ALL ON KEYSPACE leaves DESCRIBE, which a later DROP KEYSPACE may not remove either: run REVOKE on upgraded
+      nodes.
     - Breaking change in CQL LIKE patterns: every '%' is now a wildcard wherever it appears (previously only the
       leading and trailing ones), '_' is now a single-character wildcard (previously a literal character), and a
       pattern without wildcards matches only equal values. Queries whose pattern contains '_' or an inner '%' may

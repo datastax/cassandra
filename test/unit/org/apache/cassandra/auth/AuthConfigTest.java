@@ -31,12 +31,14 @@ import org.junit.rules.ExpectedException;
 import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.ParameterizedClass;
+import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.utils.MBeanWrapper;
 
 import static org.apache.cassandra.auth.AuthTestUtils.loadCertificateChain;
 import static org.apache.cassandra.auth.IInternodeAuthenticator.InternodeConnectionDirection.INBOUND;
 import static org.apache.cassandra.config.YamlConfigurationLoaderTest.load;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
@@ -91,6 +93,17 @@ public class AuthConfigTest
                                                                               Arrays.asList("", "org.apache.cassandra.auth."));
         assertNotNull(authenticator);
         unregisterIdentitesCache();
+    }
+
+    @Test
+    public void testSystemKeyspacesFilteringNeedsAuthorization()
+    {
+        assertThatThrownBy(() -> AuthConfig.validateSystemKeyspacesFiltering(true, new AllowAllAuthorizer()))
+        .isInstanceOf(ConfigurationException.class)
+        .hasMessage("In order to use system keyspace filtering, an authorizer that requires authorization must be " +
+                    "configured.");
+        AuthConfig.validateSystemKeyspacesFiltering(true, new StubAuthorizer());
+        AuthConfig.validateSystemKeyspacesFiltering(false, new AllowAllAuthorizer());
     }
 
     private void unregisterIdentitesCache()

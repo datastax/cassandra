@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.33)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.34)
 
-> **Version 2.33, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
+> **Version 2.34, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
 > to check it, and when to stop.
 >
 > **Upgrading from DSE 5.1?** This runbook covers the upgrade from DSE 6.8 and 6.9 only. The upgrade from DSE 5.1
@@ -44,7 +44,7 @@ later rolling restart sets `NONE`.
 
 1. **Prepare the cluster, on DSE** (section 1, "Security first", appendices B and C): DSE 6.8 (from 6.8.63) on every
    node, or DSE 6.9 (from 6.9.19) on every node; remove what HCD 2.0 does not support (DSE features outside DSE core,
-   `RESTRICT`, row-level access control, scheme permissions, `system_keyspaces_filtering`, materialized views, the
+   `RESTRICT`, row-level access control, scheme permissions, materialized views, the
    `VECTOR` columns of DSE 6.9; a second native port removed in a client cutover agreed with the application teams
    (section 1, "One native port")); pin the drivers, and every `cqlsh` that runs `COPY`, to native protocol V4; turn off
    the NodeSync flag of every replicated table; note the storage mode of the DSE release (section 2); restart every DSE
@@ -139,16 +139,12 @@ fast on them:
    * `authentication_options.scheme_permissions: true` in `dse.yaml` (with authentication enabled): give the roles that
      must log in `EXECUTE` on their scheme, make the others unable to log in (`ALTER ROLE … WITH LOGIN = false`), then
      set it to `false`.
-   * `system_keyspaces_filtering: true` in `cassandra.yaml`: HCD 2.0 has no such setting and does not filter `system`
-     and `system_schema` by permissions. Once no client depends on the filtering, or the upgrade owner accepts its
-     loss, set it to `false`.
 
-   The preflight blocks on all four (`RESTRICT`, `ROW_LEVEL_ACCESS`, `SCHEME_PERMISSIONS`,
-   `SYSTEM_KEYSPACES_FILTERING`); an upgraded node refuses to start on the first two (appendix A.3). A `dse.yaml` or
-   `cassandra.yaml` change needs a restart of each DSE node (step 2 of the order of work). The override
-   `-Dcassandra.storage_compatibility_mode.ignore_dse_restrictions=true` lets an upgraded node start with the first two
-   dropped knowingly (a WARN at every start where it drops something); only on the upgrade owner's decision. It does
-   not change the preflight, nor cover the other two.
+   The preflight blocks on all three (`RESTRICT`, `ROW_LEVEL_ACCESS`, `SCHEME_PERMISSIONS`); an upgraded node refuses to
+   start on the first two (appendix A.3). A `dse.yaml` change needs a restart of each DSE node (step 2 of the order of
+   work). The override `-Dcassandra.storage_compatibility_mode.ignore_dse_restrictions=true` lets an upgraded node start
+   with the first two dropped knowingly (a WARN at every start where it drops something); only on the upgrade owner's
+   decision. It does not change the preflight, nor cover the third.
 2. **Dropped, removing access** (the node starts and warns, the preflight warns): `AUTHORIZE FOR` delegations (the
    delegates can no longer grant: where they must, once every node runs `UPGRADING`, grant them `AUTHORIZE` and the
    permissions they are to grant, since HCD 2.0 lets a role grant only permissions it holds; unlike `AUTHORIZE FOR`, the
@@ -171,7 +167,8 @@ fast on them:
    replica of `system_auth` and the schema; the preflight, run on every DSE node, covers the other replicas, so a
    change after it can reach an upgraded node unchecked.
 5. While both products run, each node enforces its own rules: a request may be allowed by one coordinator and refused by
-   another.
+   another. So does `system_keyspaces_filtering`: each node, DSE or HCD 2.0, filters `system`, `system_schema` and the
+   schema change events by its own `cassandra.yaml`, so set the same value on every node (section 3b step 3).
 6. Internode TLS: an upgraded node never retries in plain text a connection it encrypts to a DSE node (section 1,
    "Internode TLS: no plain-text retry towards DSE nodes").
 
@@ -385,15 +382,13 @@ are done. Do them in this order:
 **Step 0b.** Appendix C: give [CLIENTS.md](CLIENTS.md) to the application teams. Make the schema changes of its section
 3.6 only once each team has confirmed it is ready for them. With a second native port, start step 2 only once each team
 has confirmed that its clients of that port are ready for the cutover of "One native port" (CLIENTS.md section 3.5).
-Turn `system_keyspaces_filtering` off (step 2) only once each team has confirmed that no application relies on it
-(CLIENTS.md section 3.5), or the upgrade owner accepts the loss of the filtering. Run item 0 only once each team has
-confirmed its section 3.7 (P8).
+Run item 0 only once each team has confirmed its section 3.7 (P8).
 
 **Step 1.** Appendix B and items 1, 1b and 2: remove or disable on DSE what this software does not support (schema and
 access-control changes, so before item 0).
 
 <a id="s1-order-2"></a>**Step 2.** The `dse.yaml` and `cassandra.yaml` changes of steps 0 and 1
-(`allow_row_level_security`, `scheme_permissions`, `system_keyspaces_filtering`, `transitional_mode`,
+(`allow_row_level_security`, `scheme_permissions`, `transitional_mode`,
 `transparent_data_encryption_options`, `dsefs_options`, `advanced_replication_options`,
 `hint_window_persistent_enabled: false` and `hints_compression` removed if set, a second native port removed (in the
 window agreed for "One native port", with its checks after the last restart), and with internode TLS on DSE 6.9
@@ -491,8 +486,7 @@ restriction, `UNRESTRICT ROWS ON <ks>.<table>` on every table restricted to rows
 before the first node; then set `authorization_options.allow_row_level_security: false` in `dse.yaml`. With
 `authentication_options.scheme_permissions: true` and authentication enabled, give the roles that must log in
 `EXECUTE` on their scheme, make the others unable to log in (`ALTER ROLE … WITH LOGIN = false`), then set it to
-`false` in `dse.yaml`; and, once step 0b of the order of work allows it, set `system_keyspaces_filtering: false` in
-`cassandra.yaml`. No access-control statement on any node during the upgrade.
+`false` in `dse.yaml`. No access-control statement on any node during the upgrade.
 
 <a id="s1-item1b"></a>**1b. Only DSE core: no Search (Solr), Graph, Analytics (Spark, Hive), DSEFS/CFS or Advanced
 Replication.** On DSE: drop every search index (`DROP SEARCH INDEX ON <ks>.<table>`) and delete the `solr.data`
@@ -917,19 +911,18 @@ the seed list. With several data centers the node keeps the data center and rack
      `native_transport_port` (the value of `-Dcassandra.native_transport_port=` on DSE's command line when set; never
      `native_transport_port_ssl`: section 1, "One native port"),
      `saved_caches_directory`, `cdc_raw_directory`, `internode_compression`,
-     `server_encryption_options.internode_encryption`, `client_encryption_options.enabled`. Without `num_tokens` in
-     DSE's file, the number of tokens the node owns (`nodetool ring` on DSE): a node does not start with another number
-     than it owns (`IDENTITY_MISMATCH` when DSE's file and `nodes/local` differ). The directories are DSE's (above);
-     DSE's defaults when its file sets none are `/var/lib/cassandra/data`, `…/commitlog`, `…/hints`, `…/metadata`
-     (`DEFAULTS_ASSUMED`).
+     `server_encryption_options.internode_encryption`, `client_encryption_options.enabled`, `system_keyspaces_filtering`
+     (HCD 2.0 applies DSE's rules; preflight `SYSTEM_KEYSPACES_FILTERING`). Without `num_tokens` in DSE's file, the
+     number of tokens the node owns (`nodetool ring` on DSE): a node does not start with another number than it owns
+     (`IDENTITY_MISMATCH` when DSE's file and `nodes/local` differ). The directories are DSE's (above); DSE's defaults
+     when its file sets none are `/var/lib/cassandra/data`, `…/commitlog`, `…/hints`, `…/metadata` (`DEFAULTS_ASSUMED`).
    * Renamed: `native_transport_address` -> `rpc_address`; `native_transport_broadcast_address` ->
      `broadcast_rpc_address`; `native_transport_interface` -> `rpc_interface`; `native_transport_interface_prefer_ipv6`
      -> `rpc_interface_prefer_ipv6`.
    * `client_encryption_options`: the keys DSE sets, under the names HCD 2.0 accepts, with the same rules as
      `server_encryption_options` above (DSE's `keystore_type` and `truststore_type` become `store_type`; leave out the
      keys DSE's file sets to no value).
-   * DSE-only keys, such as `system_keyspaces_filtering`, are not carried: HCD 2.0 refuses to start on a key it does not
-     have.
+   * DSE-only keys are not carried: HCD 2.0 refuses to start on a key it does not have.
 
    | DSE | HCD 2.0 |
    |---|---|
@@ -947,7 +940,7 @@ the seed list. With several data centers the node keeps the data center and rack
    | `audit_logging_options` enabled in `dse.yaml` | HCD 2.0's `audit_logging_options` in `cassandra.yaml` (`AUDIT_LOGGING`) |
    | values encrypted with `config_encryption_active: true` | the decrypted values (`CONFIG_ENCRYPTION`) |
 
-   The roles and grants of `system_auth` are kept (`AUTH_CONFIG_CHANGE`).
+   The roles and grants of `system_auth` are kept (`AUTH_CONFIG_CHANGE`), DSE's `DESCRIBE` grants on keyspaces included.
 
 <a id="s3b-step3b"></a>**3b.** Do not delete DSE's hints files: HCD 2.0 delivers them as they are, never rewriting them,
 and deletes each once delivered.
@@ -2347,7 +2340,7 @@ Everything below is done on DSE, before section 1 item 0. "Blocks" means the pre
 | DSE Analytics (Spark, Hive), DSEFS, CFS | migrate what is needed; drop `dse_analytics`, `HiveMetaStore`, `dsefs` (or `dsefs_options.keyspace_name`), `cfs`, `cfs_archive`, empty or not; set `dsefs_options.enabled: false`; restart Analytics nodes as plain Cassandra nodes | blocks [`NON_CORE_KEYSPACE`, `DSEFS`], refuses |
 | DSE Advanced Replication | stop it, set `advanced_replication_options.enabled: false`, migrate and drop `dse_advrep`, empty or not; delete its directory | blocks [`ADVANCED_REPLICATION`], refuses |
 | Workloads other than Cassandra | restart each such node as a plain Cassandra node (no `-s`, `-k`, `-g`; `SOLR_ENABLED`, `SPARK_ENABLED`, `GRAPH_ENABLED` 0 in `/etc/default/dse`) while every other node is up | blocks [`NON_CORE_WORKLOAD`], refuses |
-| `RESTRICT`, row-level access control, scheme permissions, `system_keyspaces_filtering` | "Security first" | blocks [`RESTRICT`, `ROW_LEVEL_ACCESS`, `SCHEME_PERMISSIONS`, `SYSTEM_KEYSPACES_FILTERING`], refuses (the first two) |
+| `RESTRICT`, row-level access control, scheme permissions | "Security first" | blocks [`RESTRICT`, `ROW_LEVEL_ACCESS`, `SCHEME_PERMISSIONS`], refuses (the first two) |
 | LDAP or Kerberos, LDAP role management, other DSE security classes | internal authentication (`authentication_options.default_scheme: internal` without `other_schemes`, `role_management_options.mode: internal`) | blocks [`AUTH_SCHEME`] |
 | NodeSync | the service off for good (section 1 item 3); the per-table flag off (section 1 item 6); regular repairs after the upgrade (section 5) | warns [`NODESYNC`] (the service and the per-table flag are not checked: P4 and section 1 item 6) |
 | Encrypted tables, transparent data encryption | decrypt (`ALTER TABLE … WITH compression = {'class': 'LZ4Compressor'}`, then `nodetool upgradesstables -a` on every node); `transparent_data_encryption_options.enabled: false` and a restart of every node with the keystore it names still in place; `system_info_encryption` off in `dse.yaml` (`enabled: false`), a restart of DSE on every node with its whole `system_key_directory` still in place, `system/system_table_keytab` included, then, once DSE runs with it off on every node, `nodetool upgradesstables -a system batches paxos` and `nodetool upgradesstables -a system_backups` on every node, and, with that directory still in place, the wait until the hints files written before are delivered (`HINTS_COMPRESSION`); the four system tables are not altered (section 1, "Required DSE release": what happens without the directory's original keytab) | blocks [`TDE_TABLE`, `TDE_COMMITLOG`] |

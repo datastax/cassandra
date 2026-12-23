@@ -87,6 +87,7 @@ import static org.apache.cassandra.tools.dsepreflight.DseNodeFixture.row;
 import static org.apache.cassandra.tools.dsepreflight.DseNodeFixture.section;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 /**
  * The preflight inspection run through its command line ({@link DsePreflight#run}) on a DSE 6.8.65 node laid out from
@@ -1808,14 +1809,15 @@ public class DsePreflightTest
     }
 
     @Test
-    public void systemKeyspacesFilteringBlocks() throws IOException
+    public void systemKeyspacesFilteringIsReported() throws IOException
     {
         DseNodeFixture node = node();
+        assertThat(assertReady(run(node)).findings("SYSTEM_KEYSPACES_FILTERING")).isEmpty();
         node.editYaml("cassandra.yaml", yaml -> yaml.put("system_keyspaces_filtering", true));
-        Run run = assertBlocked(run(node), "SYSTEM_KEYSPACES_FILTERING");
-        assertThat(run.messages("SYSTEM_KEYSPACES_FILTERING"))
-        .isEqualTo("system_keyspaces_filtering is true in DSE's cassandra.yaml; HCD 2.0 does not have the setting and " +
-                   "does not filter system and system_schema by permissions");
+        Run run = assertReady(run(node));
+        String message = "system_keyspaces_filtering is true in DSE's cassandra.yaml";
+        assertThat(run.findings("SYSTEM_KEYSPACES_FILTERING")).extracting(f -> f.severity, f -> f.message)
+                                                             .containsExactly(tuple(Finding.Severity.INFO, message));
     }
 
     @Test

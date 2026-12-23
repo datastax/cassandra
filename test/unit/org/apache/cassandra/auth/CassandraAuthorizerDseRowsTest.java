@@ -378,7 +378,7 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
         insertGrant(role, dataResource(truncateTable), "'SELECT', 'TRUNCATE'");
         insertIndexEntry(role, dataResource(updateTable));
 
-        // the pair already is MODIFY: nothing is written, and the read logs nothing
+        // the pair already is MODIFY: no permission is written, and the read logs nothing
         withLogAppender(CassandraAuthorizer.class, appender -> {
             ResultSet granted = executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, pairTable, role));
             String already = "Role '" + role + "' was already granted MODIFY on <table " + KEYSPACE + '.' + pairTable +
@@ -449,7 +449,7 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
             executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, updateTable, role));
             assertThat(storedNames(role, updateTable)).containsExactlyInAnyOrder("UPDATE", "MODIFY");
 
-            // the pair is MODIFY already: the client is told so, and nothing is written
+            // the pair is MODIFY already: the client is told so, and no permission is written
             ResultSet granted = executeNet(format("GRANT MODIFY ON %s.%s TO %s", KEYSPACE, pairTable, role));
             assertThat(granted.getExecutionInfo().getWarnings()).containsExactly("Role '" + role + "' was already granted MODIFY on <table " + KEYSPACE + '.' + pairTable + '>');
             assertThat(storedNames(role, pairTable)).containsExactlyInAnyOrder("UPDATE", "TRUNCATE");
@@ -486,7 +486,7 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
 
     /**
      * In the mode, REVOKE MODIFY on a data resource removes DSE's two names, and the name MODIFY (what DSE's GRANT
-     * MODIFY writes), even when the LOCAL_ONE read of the row saw none (a DSE node may just have granted them); GRANT
+     * MODIFY writes), even when the read of the row saw none (a DSE node may just have granted them); GRANT
      * MODIFY writes the name MODIFY when the read does not see it held. Neither logs what the read found.
      */
     @Test
@@ -523,9 +523,9 @@ public class CassandraAuthorizerDseRowsTest extends CQLTester
             Set<Permission> modify = EnumSet.of(Permission.MODIFY);
             Set<Permission> select = EnumSet.of(Permission.SELECT);
 
-            // the row read holds the pair: MODIFY is held, and nothing is written
+            // the row read holds the pair: MODIFY is held, and only the reverse index entry is written
             assertThat(recording.grant(system, modify, data, grantee)).isEmpty();
-            assertThat(queries).containsExactly(read);
+            assertThat(queries).containsExactly(read, indexEntry);
             assertThat(storedNamesOf(role, resource)).containsExactlyInAnyOrder("UPDATE", "TRUNCATE");
 
             // the row read holds a DSE name alone: MODIFY is not held, and is written

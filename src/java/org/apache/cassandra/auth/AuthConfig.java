@@ -83,6 +83,8 @@ public final class AuthConfig
                                              authenticator.getClass().getName() + " to enable authentication", false);
         }
 
+        validateSystemKeyspacesFiltering(conf.system_keyspaces_filtering, authorizer);
+
         DatabaseDescriptor.setAuthorizer(authorizer);
 
         // role manager
@@ -133,6 +135,18 @@ public final class AuthConfig
         networkAuthorizer.validateConfiguration();
         cidrAuthorizer.validateConfiguration();
         DatabaseDescriptor.getInternodeAuthenticator().validateConfiguration();
+    }
+
+    @VisibleForTesting
+    static void validateSystemKeyspacesFiltering(boolean filtering, IAuthorizer authorizer)
+    {
+        if (!filtering)
+            return;
+        // as DSE, with its message
+        if (!authorizer.requireAuthorization())
+            throw new ConfigurationException("In order to use system keyspace filtering, an authorizer that requires " +
+                                             "authorization must be configured.", false);
+        logger.info("System keyspaces filtering enabled.");
     }
 
     /**

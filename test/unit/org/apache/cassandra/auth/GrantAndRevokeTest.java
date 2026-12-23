@@ -32,6 +32,7 @@ import org.apache.cassandra.ServerTestUtils;
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.QueryProcessor;
 import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.schema.Schema;
@@ -71,6 +72,7 @@ public class GrantAndRevokeTest extends CQLTester
     {
         useSuperUser();
         executeNet("DROP ROLE IF EXISTS " + user);
+        executeNet("DROP ROLE IF EXISTS grantee");
     }
 
     @Test
@@ -385,6 +387,44 @@ public class GrantAndRevokeTest extends CQLTester
     }
 
     @Test
+    public void testDropTableAfterPartialRevoke() throws Throwable
+    {
+        useSuperUser();
+
+        executeNet(String.format("CREATE ROLE %s WITH LOGIN = TRUE AND password='%s'", user, pass));
+        String table = KEYSPACE_PER_TEST + '.' + createTable(KEYSPACE_PER_TEST, "CREATE TABLE %s (pk int PRIMARY KEY, val int)");
+        executeNet("GRANT SELECT, MODIFY ON TABLE " + table + " TO " + user);
+        executeNet("REVOKE MODIFY ON TABLE " + table + " FROM " + user);
+        assertRowsNet(executeNet("LIST ALL PERMISSIONS ON TABLE " + table + " OF " + user), row(user, user, "<table " + table + ">", "SELECT"));
+        executeNet("DROP TABLE " + table);
+
+        executeNet("CREATE TABLE " + table + " (pk int PRIMARY KEY, val int)");
+        assertRowsNet(executeNet("LIST ALL PERMISSIONS ON TABLE " + table + " OF " + user));
+    }
+
+    @Test
+    public void testGrantRestoresResourceIndexEntry() throws Throwable
+    {
+        useSuperUser();
+
+        executeNet(String.format("CREATE ROLE %s WITH LOGIN = TRUE AND password='%s'", user, pass));
+        String tableName = createTable(KEYSPACE_PER_TEST, "CREATE TABLE %s (pk int PRIMARY KEY, val int)");
+        String table = KEYSPACE_PER_TEST + '.' + tableName;
+        executeNet("GRANT SELECT ON TABLE " + table + " TO " + user);
+        // as a partial REVOKE on a node of an earlier release, which deletes the entry of a role with permissions left
+        QueryProcessor.executeInternal(String.format("DELETE FROM %s.%s WHERE resource = '%s' AND role = '%s'",
+                                                     SchemaConstants.AUTH_KEYSPACE_NAME,
+                                                     AuthKeyspace.RESOURCE_ROLE_INDEX,
+                                                     DataResource.table(KEYSPACE_PER_TEST, tableName).getName(),
+                                                     user));
+        executeNet("GRANT SELECT ON TABLE " + table + " TO " + user);
+        executeNet("DROP TABLE " + table);
+
+        executeNet("CREATE TABLE " + table + " (pk int PRIMARY KEY, val int)");
+        assertRowsNet(executeNet("LIST ALL PERMISSIONS ON TABLE " + table + " OF " + user));
+    }
+
+    @Test
     public void testWarnings() throws Throwable
     {
         useSuperUser();
@@ -407,6 +447,55 @@ public class GrantAndRevokeTest extends CQLTester
 
         res = executeNet("REVOKE SELECT, MODIFY ON KEYSPACE revoke_yeah FROM " + user);
         assertWarningsContain(res.getExecutionInfo().getWarnings(), "Role '" + user + "' was not granted MODIFY on <keyspace revoke_yeah>");
+    }
+
+    @Test
+    public void testGrantAllHeldPermissions() throws Throwable
+    {
+        useSuperUser();
+        executeNet(format("CREATE ROLE %s WITH LOGIN = TRUE AND password='%s'", user, pass));
+        executeNet("CREATE ROLE grantee");
+        executeNet(format("GRANT SELECT ON KEYSPACE %s TO %s", KEYSPACE_PER_TEST, user));
+        executeNet(format("GRANT AUTHORIZE ON ALL KEYSPACES TO %s", user));
+        String keyspace = "<keyspace " + KEYSPACE_PER_TEST + '>';
+        String grantAll = format("GRANT ALL ON KEYSPACE %s TO grantee", KEYSPACE_PER_TEST);
+        String revokeAll = format("REVOKE ALL ON KEYSPACE %s FROM grantee", KEYSPACE_PER_TEST);
+
+        DatabaseDescriptor.setGrantAllHeldPermissions(false);
+        try
+        {
+            useUser(user, pass);
+            assertUnauthorizedQuery("permission on " + keyspace + " or any of its parents", grantAll);
+            assertUnauthorizedQuery("permission on " + keyspace + " or any of its parents", revokeAll);
+        }
+        finally
+        {
+            DatabaseDescriptor.setGrantAllHeldPermissions(true);
+        }
+
+        assertUnauthorizedQuery("has no MODIFY permission on " + keyspace,
+                                format("GRANT SELECT, MODIFY ON KEYSPACE %s TO grantee", KEYSPACE_PER_TEST));
+        ResultSet res = executeNet(grantAll);
+        assertWarningsContain(res.getExecutionInfo().getWarnings(), "CREATE, ALTER, DROP, MODIFY");
+        assertWarningsContain(res.getExecutionInfo().getWarnings(),
+                              "not granted: user does not hold them on " + keyspace + " or any of its parents");
+        useSuperUser();
+        assertRowsNet(executeNet("LIST ALL OF grantee"),
+                      row("grantee", "grantee", keyspace, "SELECT"),
+                      row("grantee", "grantee", keyspace, "AUTHORIZE"));
+
+        executeNet(format("GRANT MODIFY ON KEYSPACE %s TO grantee", KEYSPACE_PER_TEST));
+        useUser(user, pass);
+        res = executeNet(revokeAll);
+        assertWarningsContain(res.getExecutionInfo().getWarnings(),
+                              "not revoked: user does not hold them on " + keyspace + " or any of its parents");
+        useSuperUser();
+        assertRowsNet(executeNet("LIST ALL OF grantee"), row("grantee", "grantee", keyspace, "MODIFY"));
+
+        // AUTHORIZE is still needed
+        executeNet(format("REVOKE AUTHORIZE ON ALL KEYSPACES FROM %s", user));
+        useUser(user, pass);
+        assertUnauthorizedQuery("has no AUTHORIZE permission on " + keyspace, grantAll);
     }
 
     @Test
@@ -475,6 +564,33 @@ public class GrantAndRevokeTest extends CQLTester
         maybeReadSystemTables(true);
         // and also write to them, though this is still strongly discouraged
         executeNet(ProtocolVersion.CURRENT, "INSERT INTO system.peers_v2(peer, peer_port, data_center) VALUES ('127.0.100.100', 7012, 'invalid_dc')");
+    }
+
+    @Test
+    public void testDescribeOnKeyspaces() throws Throwable
+    {
+        useSuperUser();
+        executeNet(format("CREATE ROLE %s WITH LOGIN = TRUE AND password='%s'", user, pass));
+        executeNet(format("GRANT DESCRIBE ON KEYSPACE %s TO %s", KEYSPACE_PER_TEST, user));
+        executeNet(format("GRANT DESCRIBE ON ALL KEYSPACES TO %s", user));
+        assertRowsNet(executeNet(format("LIST DESCRIBE OF %s", user)),
+                      row(user, user, "<all keyspaces>", "DESCRIBE"),
+                      row(user, user, "<keyspace " + KEYSPACE_PER_TEST + '>', "DESCRIBE"));
+
+        executeNet(format("REVOKE DESCRIBE ON KEYSPACE %s FROM %s", KEYSPACE_PER_TEST, user));
+        executeNet(format("REVOKE DESCRIBE ON ALL KEYSPACES FROM %s", user));
+        assertTrue(executeNet(format("LIST DESCRIBE OF %s", user)).all().isEmpty());
+
+        // GRANT ALL and the creator's grants include it
+        executeNet(format("GRANT ALL ON KEYSPACE %s TO %s", KEYSPACE_PER_TEST, user));
+        executeNet(format("GRANT CREATE ON ALL KEYSPACES TO %s", user));
+        useUser(user, pass);
+        executeNet("CREATE KEYSPACE describe_created WITH replication = {'class': 'SimpleStrategy', 'replication_factor': '1'}");
+        useSuperUser();
+        assertRowsNet(executeNet(format("LIST DESCRIBE OF %s", user)),
+                      row(user, user, "<keyspace " + KEYSPACE_PER_TEST + '>', "DESCRIBE"),
+                      row(user, user, "<keyspace describe_created>", "DESCRIBE"));
+        executeNet("DROP KEYSPACE describe_created");
     }
 
     @Test

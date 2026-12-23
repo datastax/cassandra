@@ -21,6 +21,7 @@ import java.util.List;
 import com.google.common.annotations.VisibleForTesting;
 
 import org.apache.cassandra.cql3.Operator;
+import org.apache.cassandra.cql3.SystemKeyspacesFiltering;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.aggregation.AggregationSpecification;
 import org.apache.cassandra.db.filter.OptimizerOptions;
@@ -109,7 +110,8 @@ public final class DseReadGuard
         {
             if (expression.kindCode() >= FIRST_DS_ONLY_EXPRESSION_KIND)
                 return "a row-filter expression of kind " + expression.kindCode();
-            if (expression.isUserDefined())
+            // system_keyspaces_filtering's expression filters local system tables, never read from a DSE replica
+            if (expression.isUserDefined() && !SystemKeyspacesFiltering.isFilterExpression(expression))
                 return "a user-defined row-filter expression";
             // kind 1 is MAP_EQUALITY in Cassandra 3.0 and DSE: a map entry compared with anything but = is not
             if (expression.kindCode() == MAP_ENTRY_KIND && expression.operator() != Operator.EQ)
