@@ -167,10 +167,11 @@ Upgrading
       collections: =, IN, <=, CONTAINS and CONTAINS KEY restrictions on an empty value, which select the rows holding
       it, are refused with an InvalidRequestException, and the other restrictions are served from the index and don't
       return the rows whose value is empty. Once all nodes are upgraded, ALLOW FILTERING WITH excluded_indexes =
-      {<index>} filters the rows without the index; index hints are refused while an HCD 1.x or DSE node is in the
-      cluster. The coordinator refuses these restrictions: until all nodes are upgraded, a query coordinated by an older
-      node doesn't find, on an upgraded replica, the rows matching an empty operand of =, IN, <= or CONTAINS (an IN
-      still finds the rows of its other values), and older replicas still fail the empty ranges.
+      {<index>} filters the rows without the index; index hints are refused while a node that doesn't support them,
+      such as an HCD 1.2.6 node, is in the cluster. The coordinator refuses these restrictions: until all nodes are
+      upgraded, a query coordinated by an older node doesn't find, on an upgraded replica, the rows matching an empty
+      operand of =, IN, <= or CONTAINS (an IN still finds the rows of its other values), and older replicas still fail
+      the empty ranges.
     - SAI indexes on uuid columns don't hold empty values (blobAsUuid(0x)). The range and inequality restrictions on
       these columns, which needed ALLOW FILTERING and returned the rows with an empty uuid, are served by the index and
       don't return them.

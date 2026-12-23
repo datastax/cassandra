@@ -35,8 +35,8 @@ import org.apache.cassandra.index.sai.disk.format.Version;
 
 /**
  * Restrictions with an empty bound or element on a non-literal index, whose empty values aren't indexed (see
- * CASSANDRA-20313 and {@link EmptyValuesTest}). The index refuses an equality, IN, <=, CONTAINS or CONTAINS KEY on an
- * empty value, and returns for the other restrictions what filtering without the index returns, except the rows
+ * CASSANDRA-20313 and {@link EmptyValuesTest}). The index refuses an equality, IN, {@code <=}, CONTAINS or CONTAINS KEY
+ * on an empty value, and returns for the other restrictions what filtering without the index returns, except the rows
  * holding an empty value, which it can't find; the tests restrict the indexed column alone, as such a row can still be
  * found through another restriction.
  */
@@ -169,8 +169,8 @@ public class EmptyBoundsTest extends SAITester.Versioned
     /**
      * Checks that each query (with %c standing for the column) on the indexed column v returns the rows that it returns
      * on the unindexed column u, except the rows without any indexed value, which the index can't find. An equality,
-     * IN, <=, CONTAINS or CONTAINS KEY on an empty value is refused, and returns what filtering returns without the
-     * index, and a NOT CONTAINS returns all the rows that filtering returns.
+     * IN, {@code <=}, CONTAINS or CONTAINS KEY on an empty value is refused, and returns what filtering returns without
+     * the index, and a NOT CONTAINS returns all the rows that filtering returns.
      */
     private void assertMatchesFiltering(String schema, String phase, List<String> queries, Set<Integer> unindexedRows, String empty)
     {
