@@ -45,6 +45,7 @@ import org.apache.cassandra.index.sai.disk.v2.V2VectorIndexSearcher;
 import org.apache.cassandra.index.sai.disk.vector.CassandraOnHeapGraph;
 import org.apache.cassandra.index.sai.disk.vector.CompactionGraph;
 import org.apache.cassandra.index.sai.disk.vector.JVectorVersionUtil;
+import org.apache.cassandra.index.sai.disk.vector.MemtableVectorType;
 import org.apache.cassandra.index.sai.disk.vector.VectorCompression;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.SequenceBasedSSTableId;
@@ -190,14 +191,14 @@ public class VectorAshTest extends VectorTester.VersionedWithChecksums
         String previous = CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_VECTOR_TYPE.getString();
         try
         {
-            for (String kind : List.of("fp32_copy", "aint8_rerank_fp32"))
+            for (MemtableVectorType type : MemtableVectorType.values())
             {
-                CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_VECTOR_TYPE.setString(kind);
+                CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_VECTOR_TYPE.setString(type.name());
                 createTable("CREATE TABLE %s (pk int, vec vector<float, 64>, PRIMARY KEY(pk))");
                 createIndex("CREATE CUSTOM INDEX ON %s(vec) USING 'StorageAttachedIndex' " +
                             "WITH OPTIONS = {'quantization' : 'ash', 'similarity_function' : 'dot_product'}");
                 var context = ((StorageAttachedIndex) getCurrentColumnFamilyStore().indexManager.listIndexes().iterator().next()).getIndexContext();
-                assertEquals(kind, !kind.equals("fp32_copy"),
+                assertEquals(type.name(), MemtableVectorType.effective() != MemtableVectorType.FP32_COPY,
                              new CassandraOnHeapGraph<>(context, true, getCurrentColumnFamilyStore().getCurrentMemtable()).hasStreamingIndex());
 
                 List<float[]> vectors = new ArrayList<>();
