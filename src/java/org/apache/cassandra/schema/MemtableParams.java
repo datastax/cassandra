@@ -31,6 +31,7 @@ import javax.annotation.Nullable;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Objects;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -109,7 +110,7 @@ public final class MemtableParams
             }
 
             map.put("class", className);
-            if (definition.parameters != null)
+            if (definition.parameters != null && !CC4_MEMTABLES_WITHOUT_PARAMETERS.contains(className))
                 map.putAll(definition.parameters);
             return map;
         }
@@ -149,6 +150,10 @@ public final class MemtableParams
     private static final Map<String, ParameterizedClass>
         CONFIGURATION_DEFINITIONS = expandDefinitions(DatabaseDescriptor.getMemtableConfigurations());
     private static final Map<String, MemtableParams> CONFIGURATIONS = new HashMap<>();
+    // DataStax 4.0 fails to load a table that gives these any parameter
+    private static final Set<String> CC4_MEMTABLES_WITHOUT_PARAMETERS = ImmutableSet.of("SkipListMemtable",
+                                                                                        "TrieMemtable",
+                                                                                        "TrieMemtableStage1");
     public static final MemtableParams DEFAULT = get(null);
 
     public static Set<String> knownDefinitions()
@@ -479,7 +484,7 @@ public final class MemtableParams
         // Build the map with class name and any additional parameters
         Map<String, String> map = new HashMap<>();
         map.put("class", className);
-        if (definition != null && definition.parameters != null)
+        if (definition != null && definition.parameters != null && !CC4_MEMTABLES_WITHOUT_PARAMETERS.contains(className))
             map.putAll(definition.parameters);
 
         return map;

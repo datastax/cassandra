@@ -651,8 +651,8 @@ public class CreateTest extends CQLTester
             assertMemtableOptionVersion4(null, null);
 
             testMemtableConfigVersion4("skiplist", map("class", "SkipListMemtable"), SkipListMemtable.FACTORY, SkipListMemtable.class);
-            // Note: trie config in test/conf/cassandra.yaml has shards: 4 parameter
-            testMemtableConfigVersion4("trie", map("class", "TrieMemtable", "shards", "4"), MemtableParams.get("trie").factory(), TrieMemtable.class);
+            // DataStax 4.0's TrieMemtable takes no parameters, so the map leaves out the shards of the trie config
+            testMemtableConfigVersion4("trie", map("class", "TrieMemtable"), MemtableParams.get("trie").factory(), TrieMemtable.class);
             testMemtableConfigVersion4("skiplist_remapped", map("class", "SkipListMemtable"), SkipListMemtable.FACTORY, SkipListMemtable.class);
             testMemtableConfigVersion4("test_fullname", map("class", "TestMemtable"), TestMemtable.FACTORY, SkipListMemtable.class);
             testMemtableConfigVersion4("test_shortname", map("class", "TestMemtable", "skiplist", "true"), SkipListMemtable.FACTORY, SkipListMemtable.class);
@@ -662,8 +662,7 @@ public class CreateTest extends CQLTester
             // Note: empty map defaults to default memtable, which is stored as null in schema
             testMapMemtableConfigVersion4("", null, MemtableParams.DEFAULT.factory(), defaultClass);
             testMapMemtableConfigVersion4("SkipListMemtable", map("class", "SkipListMemtable"), MemtableParams.get("skiplist").factory(), SkipListMemtable.class);
-            // Note: trie config in test/conf/cassandra.yaml has shards: 4 parameter
-            testMapMemtableConfigVersion4("TrieMemtable", map("class", "TrieMemtable", "shards", "4"), MemtableParams.get("trie").factory(), TrieMemtable.class);
+            testMapMemtableConfigVersion4("TrieMemtable", map("class", "TrieMemtable"), MemtableParams.get("trie").factory(), TrieMemtable.class);
             testMapMemtableConfigVersion4("TrieMemtableStage1", map("class", "TrieMemtableStage1"), MemtableParams.get("trie_stage1").factory(), TrieMemtableStage1.class);
             testMapMemtableConfigVersion4("TrieMemtableStage2", map("class", "TrieMemtableStage2"), MemtableParams.get("trie_stage2").factory(), TrieMemtableStage2.class);
             testMapMemtableConfigVersion4("TrieMemtableStage3", map("class", "TrieMemtableStage3"), MemtableParams.get("trie_stage3").factory(), TrieMemtableStage3.class);
