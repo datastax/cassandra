@@ -99,6 +99,14 @@ public class EncodingStats implements IMeasurableMemory
     }
 
     /**
+     * Get the minimum local deletion time, adjusting the DELETION_TIME_EPOCH back to its NO_EXPIRATION_TIME meaning.
+     */
+    public long getMinLocalDeletionTime()
+    {
+        return minLocalDeletionTime == DELETION_TIME_EPOCH ? LivenessInfo.NO_EXPIRATION_TIME : minLocalDeletionTime;
+    }
+
+    /**
      * Merge this stats with another one.
      * <p>
      * The comments of {@link SerializationHeader#make} applies here too, i.e. the result of
@@ -321,8 +329,12 @@ public class EncodingStats implements IMeasurableMemory
         {
             long minTimestamp = in.readUnsignedVInt() + TIMESTAMP_EPOCH;
             long minLocalDeletionTime = in.readUnsignedVInt32() + DELETION_TIME_EPOCH;
-            int minTTL = (int)in.readUnsignedVInt32() + TTL_EPOCH;
-            return new EncodingStats(minTimestamp, minLocalDeletionTime, minTTL);
+            int minTTL = in.readUnsignedVInt32() + TTL_EPOCH;
+            return minTimestamp == NO_STATS.minTimestamp &&
+                   minLocalDeletionTime == NO_STATS.minLocalDeletionTime &&
+                   minTTL == NO_STATS.minTTL
+                   ? NO_STATS
+                   : new EncodingStats(minTimestamp, minLocalDeletionTime, minTTL);
         }
     }
 }
