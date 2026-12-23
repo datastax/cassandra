@@ -1,4 +1,5 @@
 5.0.9
+ * Merge a partition's static row before a deletion that opens at its start during cursor compaction (CNDB-20814)
  * Merge the posting lists of SAI range, prefix and pattern searches in one walk of their terms, and record their
    merge metrics only for merges (CNDB-20781)
  * Fix SAI searches: leaked postings inputs of range, prefix and pattern searches, queries with empty bounds on
