@@ -520,7 +520,7 @@ public class ViewUpdateGenerator
     {
         for (RowFilter.Expression expression : viewFilterExpressions)
         {
-            if (expression.column().equals(cell.column()) && !satisfies(expression, cell.buffer()))
+            if (expression.column().name.equals(cell.column().name) && !satisfies(expression, cell.buffer()))
                 return false;
         }
         return true;

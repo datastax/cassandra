@@ -330,6 +330,36 @@ public class DseFormatViewTest extends ViewAbstractTest
     }
 
     /**
+     * A view in DSE's format whose filter names a base column it doesn't select, while a mask is added to the column:
+     * the view row goes when the column stops satisfying the filter.
+     */
+    @Test
+    public void testWriteDuringMaskOfFilteredColumn() throws Throwable
+    {
+        boolean masking = DatabaseDescriptor.getDynamicDataMaskingEnabled();
+        DatabaseDescriptor.setDynamicDataMaskingEnabled(true);
+        try (WithProperties properties = new WithProperties().set(CassandraRelevantProperties.MV_ALLOW_FILTERING_NONKEY_COLUMNS_UNSAFE, true))
+        {
+            createTable("CREATE TABLE %s (k int, c int, a int, f text, PRIMARY KEY (k, c))");
+            String view = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, c, a FROM %s " +
+                                     "WHERE k IS NOT NULL AND c IS NOT NULL AND f = 'a' PRIMARY KEY (c, k)");
+            DseFormatViews.toDseFormat(KEYSPACE, view);
+            execute("INSERT INTO %s (k, c, a, f) VALUES (1, 1, 1, 'a')");
+            waitForViewMutations();
+            assertRows(execute("SELECT c, k, a FROM " + KEYSPACE + '.' + view), row(1, 1, 1));
+
+            writeDuringAlteration("ALTER TABLE %s ALTER f MASKED WITH DEFAULT",
+                                  "UPDATE " + KEYSPACE + '.' + currentTable() + " SET f = 'b' WHERE k = 1 AND c = 1");
+            waitForViewMutations();
+            assertEmpty(execute("SELECT c, k, a FROM " + KEYSPACE + '.' + view));
+        }
+        finally
+        {
+            DatabaseDescriptor.setDynamicDataMaskingEnabled(masking);
+        }
+    }
+
+    /**
      * A filtered column set to a value that satisfies a bound that moves, as current_timestamp() does, but wouldn't have
      * satisfied it at the first write keeps the row of a view in DSE's format.
      */
