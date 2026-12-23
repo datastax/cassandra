@@ -514,6 +514,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
                 assert success : "postingsByOrdinal already contains an entry for ordinal " + ordinal;
                 bytesUsed += streamingIndex != null ? streamingIndex.add(ordinal)
                                                     : builder.addGraphNode(ordinal, vector);
+                if (memtableVectors != null)
+                    bytesUsed += memtableVectors.chargeIncoming((MemtableVector) stored);
 
                 // If necessary, check if the vector is unit length.
                 if (!sourceModel.hasKnownUnitLengthVectors() && allVectorsAreUnitLength)
