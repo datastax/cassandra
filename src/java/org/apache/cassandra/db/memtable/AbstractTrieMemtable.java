@@ -584,10 +584,4 @@ public abstract class AbstractTrieMemtable extends AbstractShardedMemtable
         return getShards()[boundaries.getShardForKey(partitionKey)].data.get(
             v -> ByteSource.concat(partitionKey.asComparableBytes(v), rowKey.asComparableBytes(v)));
     }
-
-    /** What a Stage2 or Stage3 memtable stores at a partition's root in its shard's trie, or null. */
-    Object storedPartitionData(DecoratedKey partitionKey)
-    {
-        return getShards()[boundaries.getShardForKey(partitionKey)].data.get(partitionKey::asComparableBytes);
-    }
 }

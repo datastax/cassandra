@@ -17,8 +17,15 @@
 package org.apache.cassandra.db.memtable;
 
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.google.common.collect.ImmutableSet;
 import org.junit.Test;
@@ -37,9 +44,11 @@ import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
+import org.apache.cassandra.utils.concurrent.OpOrder;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 /// Checks that every memtable's [Memtable#getCellForKey] returns the cell its partition's `getRow` holds, for live,
@@ -53,17 +62,85 @@ public abstract class GetCellForKeyTestBase extends CQLTester
     private static final int PARTITIONS = 20;
     private static final int ROWS = 8;
     private static final int OPS = 3000;
+    private static final int REPLACEMENTS = 20_000;
     private static final long FUTURE = Long.MAX_VALUE / 2; // after the drop of w below
 
     @Test
     public void testGetCellForKeyMatchesGetRow()
     {
+        for (String memtable : memtables())
+            check(memtable);
+    }
+
+    /// Each write deletes a partition and inserts a newer value in one update, so a value is always there: a read during
+    /// the write must find the one before it or the one after, never the old value under the new deletion.
+    @Test
+    public void testGetCellForKeyWhilePartitionIsReplaced() throws Exception
+    {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try
+        {
+            for (String memtable : memtables())
+                checkReplacement(memtable, executor);
+        }
+        finally
+        {
+            executor.shutdownNow();
+        }
+    }
+
+    private static List<String> memtables()
+    {
         // sharded memtables require Cassandra 5.0+, so they are skipped in compatibility mode
         StorageCompatibilityMode mode = DatabaseDescriptor.getStorageCompatibilityMode();
-        boolean skipSharded = mode != null && mode.isBefore(CassandraVersion.CASSANDRA_5_0.major);
-        for (String memtable : MEMTABLES)
-            if (!(skipSharded && memtable.equals("skiplist_sharded")))
-                check(memtable);
+        List<String> memtables = new ArrayList<>(List.of(MEMTABLES));
+        if (mode != null && mode.isBefore(CassandraVersion.CASSANDRA_5_0.major))
+            memtables.remove("skiplist_sharded");
+        return memtables;
+    }
+
+    private void checkReplacement(String memtableName, ExecutorService executor) throws Exception
+    {
+        createTable("CREATE TABLE %s (pk int, ck int, v int, PRIMARY KEY (pk, ck)) WITH memtable = '" + memtableName + "'");
+        execute("INSERT INTO %s (pk, ck, v) VALUES (0, 0, 0) USING TIMESTAMP 1");
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        Memtable memtable = cfs.getCurrentMemtable();
+        ColumnMetadata v = cfs.metadata().getColumn(ByteBufferUtil.bytes("v"));
+        DecoratedKey key = cfs.getPartitioner().decorateKey(Int32Type.instance.decompose(0));
+        Clustering<?> clustering = cfs.getComparator().make(0);
+
+        AtomicBoolean done = new AtomicBoolean();
+        Future<int[]> reads = executor.submit(() -> {
+            int found = 0;
+            int missing = 0;
+            while (!done.get())
+            {
+                try (OpOrder.Group group = cfs.readOrdering.start())
+                {
+                    if (memtable.getCellForKey(key, clustering, v) != null)
+                        found++;
+                    else
+                        missing++;
+                }
+            }
+            return new int[]{ found, missing };
+        });
+        try
+        {
+            for (int i = 1; i <= REPLACEMENTS; i++)
+                execute("BEGIN UNLOGGED BATCH " +
+                        "DELETE FROM %1$s USING TIMESTAMP ? WHERE pk = 0; " +
+                        "INSERT INTO %1$s (pk, ck, v) VALUES (0, 0, ?) USING TIMESTAMP ?; " +
+                        "APPLY BATCH", 2L * i, i, 2L * i + 1);
+        }
+        finally
+        {
+            done.set(true);
+        }
+        int[] counts = reads.get(1, TimeUnit.MINUTES);
+        assertSame(memtableName + ": the memtable must not be flushed during the test", memtable, cfs.getCurrentMemtable());
+        assertTrue(memtableName + ": cells must be found", counts[0] > 0);
+        assertEquals(memtableName + ": reads that found no value, of " + (counts[0] + counts[1]), 0, counts[1]);
     }
 
     private void check(String memtableName)

@@ -206,14 +206,20 @@ public class TrieMemtableStage2 extends AbstractTrieMemtable
                : null;
     }
 
-    /** The cell {@link #getPartition}'s {@code getRow} returns, without building the partition or the row. */
+    /**
+     * The cell {@link #getPartition}'s {@code getRow} returns, without building the partition or the row. Like that, it
+     * reads the row and the deletions from one tail trie, so a concurrent write is seen whole or not at all.
+     */
     @Override
     public Cell<?> getCellForKey(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
     {
-        Object row = storedRowData(partitionKey, clustering);
+        Trie<Object> trie = shards[boundaries.getShardForKey(partitionKey)].data.tailTrie(partitionKey);
+        if (trie == null)
+            return null;
+        Object row = trie.get(metadata().comparator.asByteComparable(clustering));
         if (!(row instanceof TrieBackedPartitionStage2.RowData))
             return null;
-        PartitionData partition = (PartitionData) storedPartitionData(partitionKey);
+        PartitionData partition = (PartitionData) trie.get(ByteComparable.EMPTY);
         assert partition != null : "Row of " + partitionKey + " without associated PartitionData";
         Cell<?> cell = TrieBackedPartitionStage2.liveCell(partition, partition.columns(), (TrieBackedPartitionStage2.RowData) row,
                                                           clustering, column, metadata());
