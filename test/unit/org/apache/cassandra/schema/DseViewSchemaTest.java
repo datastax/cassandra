@@ -402,7 +402,8 @@ public class DseViewSchemaTest
         return keyspace.withSwapped(keyspace.views.withSwapped(DseFormatViews.dseFormat(keyspace.tables.getNullable(view.baseTableName), view)));
     }
 
-    private static void loadSchemaTables(DseViewsNode node) throws IOException
+    /** Replaces the rows of the schema tables of this node by those of the DSE node of the fixture. */
+    public static void loadSchemaTables(DseViewsNode node) throws IOException
     {
         SchemaKeyspace.truncate();
         Keyspace schema = Keyspace.open(SchemaConstants.SCHEMA_KEYSPACE_NAME);

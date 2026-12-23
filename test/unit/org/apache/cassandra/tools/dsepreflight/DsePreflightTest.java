@@ -911,20 +911,21 @@ public class DsePreflightTest
 
     /**
      * A legacy view with more than one regular base column in its primary key blocks, which DSE 6.8 and 6.9 can't
-     * maintain either; a view of DSE's 6.7 format with them doesn't.
+     * maintain either; a view of DSE's 6.7 format with them doesn't when it has the hidden columns DSE derives for it,
+     * and blocks without them, as an upgraded node refuses it.
      */
     @Test
     public void aLegacyViewWithTwoRegularKeyColumnsBlocks() throws IOException
     {
         DseNodeFixture node = DseNodeFixture.create(temporaryFolder.newFolder().toPath(), true);
-        node.writeBuiltViews("lab", "wide_by_v", "legacy_vw", "dse_vw");
+        node.writeBuiltViews("lab", "wide_by_v", "legacy_vw", "dse_vw", "dse_ok");
         UUID two = UUID.randomUUID();
         node.writeRows("system_schema", "tables", KEYSPACES_KEY, TABLES_KEY,
                        withTableOptions(row("lab", "two"), stcs(), lz4()).with("flags", Set.of("compound")).with("id", two));
         List<DseNodeFixture.SchemaRow> columns = new ArrayList<>(List.of(column("lab", "two", "pk", "partition_key", 0, "int"),
                                                                          column("lab", "two", "v", "regular", -1, "int"),
                                                                          column("lab", "two", "w", "regular", -1, "int")));
-        for (String view : new String[]{ "legacy_vw", "dse_vw" })
+        for (String view : new String[]{ "legacy_vw", "dse_vw", "dse_ok" })
         {
             columns.add(column("lab", view, "v", "partition_key", 0, "int"));
             columns.add(column("lab", view, "w", "clustering", 0, "int"));
@@ -934,12 +935,19 @@ public class DsePreflightTest
         String where = "v IS NOT NULL AND w IS NOT NULL AND pk IS NOT NULL";
         node.writeRows("system_schema", "views", KEYSPACES_KEY, List.of("view_name"),
                        view("lab", "legacy_vw", "two").with("base_table_id", two).with("where_clause", where),
-                       view("lab", "dse_vw", "two").with("base_table_id", two).with("where_clause", where).with("version", 1));
+                       view("lab", "dse_vw", "two").with("base_table_id", two).with("where_clause", where)
+                                                   .with("version", 1),
+                       view("lab", "dse_ok", "two").with("base_table_id", two).with("where_clause", where)
+                                                   .with("version", 1));
+        node.writeRows("system_schema", "hidden_columns", KEYSPACES_KEY, COLUMNS_KEY,
+                       column("lab", "dse_ok", ".v", "regular", -1, "int").with("required_for_liveness", true),
+                       column("lab", "dse_ok", ".w", "regular", -1, "int").with("required_for_liveness", true));
         Run run = assertBlocked(run(node), SchemaInspector.MATERIALIZED_VIEW);
         assertThat(run.codes(Finding.Severity.BLOCKING)).containsExactly(SchemaInspector.MATERIALIZED_VIEW);
         assertThat(run.messages(SchemaInspector.MATERIALIZED_VIEW))
-            .isEqualTo("materialized views HCD 2.0 does not maintain: lab.legacy_vw (base table lab.two) has more than one " +
-                       "regular base column in its primary key");
+            .isEqualTo("materialized views HCD 2.0 does not maintain: lab.dse_vw (base table lab.two) doesn't " +
+                       "have the columns DSE derives for it: [.v, .w], lab.legacy_vw (base table lab.two) has more " +
+                       "than one regular base column in its primary key");
     }
 
     @Test
@@ -3325,7 +3333,8 @@ public class DsePreflightTest
     /** A row of {@code system_schema.views}: the view {@code keyspace.view} of {@code baseTable}, with DSE's table options. */
     private static DseNodeFixture.SchemaRow view(String keyspace, String view, String baseTable)
     {
-        return withTableOptions(row(keyspace, view), stcs(), lz4()).with("base_table_id", UUID.randomUUID())
+        return withTableOptions(row(keyspace, view), stcs(), lz4()).with("id", UUID.randomUUID())
+                                                                    .with("base_table_id", UUID.randomUUID())
                                                                     .with("base_table_name", baseTable)
                                                                     .with("include_all_columns", false)
                                                                     .with("where_clause", "v IS NOT NULL AND pk IS NOT NULL");

@@ -99,6 +99,16 @@ public final class DseViews
         TableMetadata base = keyspace.tables.getNullable(view.baseTableName);
         if (base == null || !base.id.equals(view.baseTableId))
             return "has no base table of id " + view.baseTableId;
+        return unsupported(base, view);
+    }
+
+    /**
+     * As {@link #unsupported(KeyspaceMetadata, ViewMetadata)}, for a view of {@code base}; the preflight inspection
+     * gives the same verdict with it.
+     */
+    @Nullable
+    public static String unsupported(TableMetadata base, ViewMetadata view)
+    {
         for (ColumnIdentifier name : ViewColumns.namedInFilter(view.whereClause))
         {
             if (base.getColumn(name) == null)
@@ -123,7 +133,7 @@ public final class DseViews
      * takes with a SASI index and this software can't evaluate in a view, and OR, which DSE evaluates as AND.
      */
     @Nullable
-    public static String unsupportedFilter(WhereClause whereClause)
+    private static String unsupportedFilter(WhereClause whereClause)
     {
         if (anyElement(whereClause.root(), DseViews::hasLike))
             return "filters with LIKE";

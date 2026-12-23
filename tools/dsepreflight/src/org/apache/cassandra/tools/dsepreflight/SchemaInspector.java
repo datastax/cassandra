@@ -46,7 +46,6 @@ import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.BytesType;
 import org.apache.cassandra.db.marshal.ReversedType;
 import org.apache.cassandra.db.marshal.UTF8Type;
-import org.apache.cassandra.db.view.ViewColumns;
 import org.apache.cassandra.dht.IPartitioner;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.TargetParser;
@@ -67,6 +66,7 @@ import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.TableParams;
 import org.apache.cassandra.schema.Types;
+import org.apache.cassandra.schema.ViewMetadata;
 import org.apache.cassandra.service.DseAccessControlCheck;
 import org.apache.cassandra.service.DseNonCoreTraces;
 import org.apache.cassandra.service.DseViews;
@@ -138,6 +138,8 @@ final class SchemaInspector
     private final Map<String, Map<String, UntypedResultSet.Row>> tables = new TreeMap<>();
     private final Map<String, Map<String, UntypedResultSet.Row>> views = new TreeMap<>();
     private final Map<String, Map<String, List<UntypedResultSet.Row>>> columns = new HashMap<>();
+    /** the hidden columns of the views of DSE 6.7's format, by keyspace and view */
+    private final Map<String, Map<String, List<UntypedResultSet.Row>>> hiddenColumns = new HashMap<>();
     private final Map<String, List<UntypedResultSet.Row>> types = new HashMap<>();
     private final List<UntypedResultSet.Row> indexes = new ArrayList<>();
     private final List<UntypedResultSet.Row> functions = new ArrayList<>();
@@ -181,7 +183,7 @@ final class SchemaInspector
             if (dse51)
                 checkColumnTypes();
             checkIndexes();
-            checkViews();
+            checkViews(typesByKeyspace);
             if (!dse51)
                 checkVectorColumns();
             checkDroppedColumns();
@@ -211,6 +213,9 @@ final class SchemaInspector
                                                    List.of("table_name", "column_name"), unreadable, missing, true);
         DseTableReader.TableRows viewRows = read(SchemaKeyspaceTables.VIEWS, List.of("keyspace_name"),
                                                  List.of("view_name"), unreadable, missing, false);
+        DseTableReader.TableRows hiddenColumnRows = read(SchemaKeyspaceTables.HIDDEN_COLUMNS, List.of("keyspace_name"),
+                                                         List.of("table_name", "column_name"), unreadable, missing,
+                                                         false);
         DseTableReader.TableRows typeRows = read(SchemaKeyspaceTables.TYPES, List.of("keyspace_name"),
                                                  List.of("type_name"), unreadable, missing, false);
         DseTableReader.TableRows indexRows = read(SchemaKeyspaceTables.INDEXES, List.of("keyspace_name"),
@@ -253,6 +258,10 @@ final class SchemaInspector
             columns.computeIfAbsent(row.getString("keyspace_name"),
                                     k -> new HashMap<>()).computeIfAbsent(row.getString("table_name"),
                                                                           k -> new ArrayList<>()).add(row);
+        for (UntypedResultSet.Row row : schemaRows(hiddenColumnRows))
+            hiddenColumns.computeIfAbsent(row.getString("keyspace_name"),
+                                          k -> new HashMap<>()).computeIfAbsent(row.getString("table_name"),
+                                                                                k -> new ArrayList<>()).add(row);
         for (UntypedResultSet.Row row : schemaRows(viewRows))
             views.computeIfAbsent(row.getString("keyspace_name"),
                                   k -> new TreeMap<>()).put(row.getString("view_name"), row);
@@ -769,7 +778,9 @@ final class SchemaInspector
         if (order == ColumnMetadata.ClusteringOrder.DESC)
             type = ReversedType.getInstance(type);
         ColumnIdentifier name = new ColumnIdentifier(row.getBytes("column_name_bytes"), row.getString("column_name"));
-        return new ColumnMetadata(keyspace, table, name, type, row.getInt("position"), kind, null);
+        ColumnMetadata column = new ColumnMetadata(keyspace, table, name, type, row.getInt("position"), kind, null);
+        boolean requiredForLiveness = row.has("required_for_liveness") && row.getBoolean("required_for_liveness");
+        return requiredForLiveness ? column.withViewFlags(false, true) : column;
     }
 
     // ---- indexes ----
@@ -850,12 +861,12 @@ final class SchemaInspector
 
     /**
      * Blocks on the materialized views an upgraded node does not maintain as DSE did and refuses to start with
-     * ({@link DseViews}): a filter with LIKE or OR, or that cannot be read, a legacy view with more than one regular base
-     * column in its primary key, a format version HCD 2.0 does not know, a missing base table or columns; and on the
-     * views without the built marker of this node in {@code system.built_views}, which an upgraded node does not build.
-     * The options of a view are checked with the tables' ({@link #checkTables}).
+     * ({@link DseViews#unsupported(TableMetadata, ViewMetadata)}), and on those it fails to load: a filter that cannot
+     * be read, a format version HCD 2.0 does not know, a missing base table or columns, columns or a base table that
+     * cannot be loaded; and on the views without the built marker of this node in {@code system.built_views}, which an
+     * upgraded node does not build. The options of a view are checked with the tables' ({@link #checkTables}).
      */
-    private void checkViews()
+    private void checkViews(Map<String, Types> typesByKeyspace)
     {
         // read on the first view it is needed for
         Set<String> builtViews = null;
@@ -872,7 +883,7 @@ final class SchemaInspector
                 UntypedResultSet.Row row = entry.getValue();
                 String baseTable = row.has("base_table_name") ? safe(row.getString("base_table_name")) : null;
                 String trace = viewTrace(keyspaceName, safe(entry.getKey()), baseTable);
-                String problem = viewProblem(keyspace.getKey(), entry.getKey(), row);
+                String problem = viewProblem(keyspace.getKey(), entry.getKey(), row, typesByKeyspace);
                 if (problem != null)
                 {
                     unsupported.add(trace + ' ' + problem);
@@ -897,7 +908,8 @@ final class SchemaInspector
 
     /** Why an upgraded node refuses to start with a view, or null if it starts with it. */
     @Nullable
-    private String viewProblem(String keyspace, String view, UntypedResultSet.Row row)
+    private String viewProblem(String keyspace, String view, UntypedResultSet.Row row,
+                               Map<String, Types> typesByKeyspace)
     {
         int version = row.has("version") ? row.getInt("version") : 0;
         if (version != 0 && version != 1)
@@ -910,39 +922,52 @@ final class SchemaInspector
         if (columns.getOrDefault(keyspace, Map.of()).getOrDefault(view, List.of()).isEmpty())
             return "has no column in system_schema.columns";
         WhereClause whereClause;
-        Set<ColumnIdentifier> named;
         try
         {
             whereClause = WhereClause.parse(row.has("where_clause") ? row.getString("where_clause") : "");
-            named = ViewColumns.namedInFilter(whereClause);
         }
         catch (RecognitionException | RuntimeException e)
         {
             return "has a filter HCD 2.0 cannot read (" + message(e) + ')';
         }
-        Set<String> baseColumns = new TreeSet<>();
-        for (UntypedResultSet.Row column : columns.getOrDefault(keyspace, Map.of()).getOrDefault(baseName, List.of()))
-            baseColumns.add(column.getString("column_name"));
-        for (ColumnIdentifier name : named)
+        TableMetadata baseMetadata = built.get(keyspace + '.' + baseName);
+        if (baseMetadata == null)
+            return "has a base table HCD 2.0 cannot load";
+        ViewMetadata metadata;
+        try
         {
-            if (!baseColumns.contains(name.toString()))
-                return "filters on column " + name + ", which its base table doesn't have";
+            metadata = viewMetadata(keyspace, view, row, whereClause, ViewMetadata.Version.values()[version],
+                                    typesByKeyspace.getOrDefault(keyspace, Types.none()));
         }
-        String filter = DseViews.unsupportedFilter(whereClause);
-        if (filter != null)
-            return filter;
-        if (version == 1)
-            return null;
-        Set<String> regularBaseColumns = new TreeSet<>();
-        for (UntypedResultSet.Row column : columns.getOrDefault(keyspace, Map.of()).getOrDefault(baseName, List.of()))
-            if ("regular".equals(column.getString("kind")))
-                regularBaseColumns.add(column.getString("column_name"));
-        int inViewKey = 0;
-        for (UntypedResultSet.Row column : columns.getOrDefault(keyspace, Map.of()).getOrDefault(view, List.of()))
-            if (!"regular".equals(column.getString("kind")) && !"static".equals(column.getString("kind")) &&
-                regularBaseColumns.contains(column.getString("column_name")))
-                inViewKey++;
-        return inViewKey > 1 ? "has more than one regular base column in its primary key" : null;
+        catch (RuntimeException | AssertionError e)
+        {
+            return "has columns HCD 2.0 cannot load (" + message(e) + ')';
+        }
+        return DseViews.unsupported(baseMetadata, metadata);
+    }
+
+    /**
+     * The metadata of a view, with its hidden columns, as the schema load builds it from the rows of
+     * {@code system_schema.views}, {@code columns} and {@code hidden_columns}.
+     */
+    private ViewMetadata viewMetadata(String keyspace, String view, UntypedResultSet.Row row, WhereClause whereClause,
+                                      ViewMetadata.Version version, Types types)
+    {
+        TableMetadata.Builder builder = TableMetadata.builder(keyspace, view, TableId.fromUUID(row.getUUID("id")))
+                                                     .kind(TableMetadata.Kind.VIEW)
+                                                     .partitioner(partitioner);
+        for (UntypedResultSet.Row column : columns.get(keyspace).get(view))
+            builder.addColumn(column(column, types));
+        for (UntypedResultSet.Row column : hiddenColumns.getOrDefault(keyspace, Map.of()).getOrDefault(view, List.of()))
+        {
+            ColumnMetadata hidden = column(column, types);
+            if (hidden.kind != ColumnMetadata.Kind.REGULAR)
+                throw new IllegalArgumentException("hidden column " + hidden.name + " is not a regular column");
+            builder.addColumn(hidden.withViewFlags(true, hidden.isRequiredForLiveness()));
+        }
+        boolean includeAll = row.has("include_all_columns") && row.getBoolean("include_all_columns");
+        return new ViewMetadata(TableId.fromUUID(row.getUUID("base_table_id")), row.getString("base_table_name"),
+                                includeAll, whereClause, builder.build(), version);
     }
 
     /**
