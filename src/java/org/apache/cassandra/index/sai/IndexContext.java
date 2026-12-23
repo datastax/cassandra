@@ -168,6 +168,7 @@ public class IndexContext
     private final int maxTermSize;
 
     private volatile boolean dropped = false;
+    private volatile boolean streamingIndexesStopped = false;
 
     public IndexContext(@Nonnull String keyspace,
                         @Nonnull String table,
@@ -306,9 +307,11 @@ public class IndexContext
             Version version = group == null ? Version.current(keyspace) : group.memtableVersion(mt);
             return MemtableIndex.createIndex(this, mt, version.canWrite(this) ? version : Version.LATEST);
         });
-        // a write racing a drop may register an index after invalidate() closed the others
+        // a write racing a drop may register an index after the drop closed the others
+        if (streamingIndexesStopped)
+            closeStreamingIndex(index);
         if (dropped)
-            discardMemtable(memtable);
+            liveMemtables.remove(memtable, index);
         return index;
     }
 
@@ -494,7 +497,22 @@ public class IndexContext
 
     public void discardMemtable(Memtable discarded)
     {
-        closeStreamingIndex(liveMemtables.remove(discarded));
+        // closed before it is removed: whoever finds no index frees the memtable without waiting for its background work
+        MemtableIndex index = liveMemtables.get(discarded);
+        if (index == null)
+            return;
+        closeStreamingIndex(index);
+        liveMemtables.remove(discarded, index);
+    }
+
+    /**
+     * Stops the background work of every memtable vector index, also of those created later. Called before the index
+     * leaves its group, which tells its indexes when a memtable is discarded.
+     */
+    void stopStreamingIndexes()
+    {
+        streamingIndexesStopped = true;
+        liveMemtables.values().forEach(IndexContext::closeStreamingIndex);
     }
 
     /** Stops a memtable vector index's background work, which reads the memtable's vectors, before they are freed. */
@@ -801,8 +819,9 @@ public class IndexContext
      */
     public void invalidate(boolean obsolete)
     {
+        stopStreamingIndexes();
         dropped = true;
-        liveMemtables.keySet().forEach(this::discardMemtable);
+        liveMemtables.clear();
         viewManager.invalidate(obsolete);
         indexMetrics.ifPresent(AbstractMetrics::release);
         if (columnQueryMetrics != null)
