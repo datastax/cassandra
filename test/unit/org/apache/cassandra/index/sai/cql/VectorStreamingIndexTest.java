@@ -252,7 +252,8 @@ public class VectorStreamingIndexTest extends VectorTester
     /**
      * Searches return live rows only, nearest first, and the nearest of all live rows, for queries near rows and random
      * ones. A node no other node links to yet (concurrent inserts can leave one until flush cleans the graph up) may be
-     * missed, so up to 2% of the expected rows may be.
+     * missed, so up to 2% of the expected rows may be, or 10% where the index chooses rows by approximate
+     * scores, which can swap near ties.
      */
     private void assertExact(String similarity, int queries)
     {
@@ -284,7 +285,7 @@ public class VectorStreamingIndexTest extends VectorTester
                     missed++;
         }
         assertTrue(streamingIndex + " " + similarity + " missed " + missed + " of " + expectedRows + " nearest rows",
-                   missed <= Math.max(1, expectedRows / 50));
+                   missed <= Math.max(1, expectedRows / (vectorType.equals("aint8") ? 10 : 50)));
     }
 
     private VectorMemtableIndex memtableIndex()
