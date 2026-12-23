@@ -22,7 +22,6 @@ import java.nio.ByteBuffer;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
-import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -44,7 +43,6 @@ import io.github.jbellis.jvector.vector.VectorSimilarityFunction;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
-import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.ClusteringComparator;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
@@ -314,7 +312,10 @@ public class IndexContext
         return index;
     }
 
-    public void index(DecoratedKey key, Row row, Memtable mt, OpOrder.Group opGroup)
+    /**
+     * @return the memtable index the row was written to
+     */
+    public MemtableIndex index(DecoratedKey key, Row row, Memtable mt, OpOrder.Group opGroup)
     {
         MemtableIndex target = initializeMemtableIndex(mt);
 
@@ -339,6 +340,7 @@ public class IndexContext
         }
         indexMetrics.flatMap(metrics -> metrics.memtableIndexWriteLatency).ifPresent(timer ->
                 timer.update(nanoTime() - start, TimeUnit.NANOSECONDS));
+        return target;
     }
 
     /**
@@ -444,17 +446,20 @@ public class IndexContext
         return true;
     }
 
-    public void update(DecoratedKey key, Row oldRow, Row newRow, Memtable memtable, OpOrder.Group opGroup)
+    /**
+     * @return the memtable index the update was written to, or null if there is none
+     */
+    @Nullable
+    public MemtableIndex update(DecoratedKey key, Row oldRow, Row newRow, Memtable memtable, OpOrder.Group opGroup)
     {
         MemtableIndex target = liveMemtables.get(memtable);
         if (target == null)
-            return;
+            return null;
 
         if (target.version().equals(Version.AA))
         {
             // AA cannot handle updates because it indexes partition keys instead of fully qualified primary keys.
-            index(key, newRow, memtable, opGroup);
-            return;
+            return index(key, newRow, memtable, opGroup);
         }
 
         // Use 0 for nowInSecs to get the value(s) from the oldRow regardless of its liveness status. To get to this point,
@@ -473,17 +478,7 @@ public class IndexContext
             ByteBuffer newValue = getValueOf(key, newRow, FBUtilities.nowInSeconds());
             target.update(key, oldRow.clustering(), oldValue, newValue, memtable, opGroup);
         }
-    }
-
-    /**
-     * Called once a write to {@code memtable} completes, with the rows of partition {@code key} it wrote, so a vector
-     * index can read the vectors the memtable stored.
-     */
-    void attachStoredCells(DecoratedKey key, List<Clustering<?>> clusterings, Memtable memtable)
-    {
-        MemtableIndex target = liveMemtables.get(memtable);
-        if (target instanceof VectorMemtableIndex)
-            ((VectorMemtableIndex) target).attachStoredCells(key, clusterings);
+        return target;
     }
 
     public void renewMemtable(Memtable renewed)
