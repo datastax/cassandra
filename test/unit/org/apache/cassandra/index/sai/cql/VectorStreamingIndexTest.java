@@ -30,6 +30,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
@@ -1260,6 +1261,55 @@ public class VectorStreamingIndexTest extends VectorTester
         finally
         {
             indexing.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    /**
+     * A memtable flushed while its index is dropped is not discarded before the index's training has ended, and an index
+     * created again under the same name has the row written meanwhile.
+     */
+    @Test
+    public void testFlushRacingDropIndexWaitsForTraining() throws Throwable
+    {
+        Assume.assumeTrue(streamingIndex.equals("aint8_rerank_fp32-trie"));
+        Injections.Barrier training = Injections.newBarrier("pause_training", 2, false)
+                                                .add(InvokePointBuilder.newInvokePoint()
+                                                                       .onClass("io.github.jbellis.jvector.graph.AbstractTrainedStreamingIndex")
+                                                                       .onMethod("trainOnSample")
+                                                                       .atEntry())
+                                                .build();
+        Injections.Counter closing = Injections.newCounter("streaming_index_closing")
+                                               .add(InvokePointBuilder.newInvokePoint().onClass(VectorMemtableIndex.class).onMethod("closeStreamingIndex").atEntry())
+                                               .build();
+        Injections.inject(training, closing);
+        createTable("CREATE TABLE %s (pk int, ck int, v vector<float, " + DIMENSION + ">, PRIMARY KEY(pk, ck)) WITH memtable = 'trie'");
+        String index = createVectorIndex("%s", "v", Map.of("similarity_function", "cosine"), false);
+        Memtable discarded = getCurrentColumnFamilyStore().getCurrentMemtable();
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try
+        {
+            load(4, 8);
+            waitForAssert(() -> assertEquals(1, training.getCount()));
+            Future<?> drop = executor.submit(() -> dropIndex("DROP INDEX %s." + index));
+            waitForAssert(() -> assertEquals(1, closing.get()));
+            float[] added = randomVector();
+            execute("INSERT INTO %s (pk, ck, v) VALUES (100, 0, ?)", vector(added));
+            Future<?> flush = executor.submit(() -> flush());
+            assertThrows(TimeoutException.class, () -> flush.get(5, TimeUnit.SECONDS));
+            assertFalse(discarded.isDiscarded());
+            assertEquals(1, training.getCount());
+            training.countDown();
+            drop.get(1, TimeUnit.MINUTES);
+            flush.get(1, TimeUnit.MINUTES);
+            Util.spinAssertEquals(true, discarded::isDiscarded, 10);
+
+            createIndex("CREATE CUSTOM INDEX " + index + " ON %s(v) USING 'StorageAttachedIndex' WITH OPTIONS = {'similarity_function': 'cosine'}");
+            assertRows(execute("SELECT pk FROM %s ORDER BY v ANN OF ? LIMIT 1", vector(added)), row(100));
+        }
+        finally
+        {
+            training.countDown();
             executor.shutdownNow();
         }
     }
