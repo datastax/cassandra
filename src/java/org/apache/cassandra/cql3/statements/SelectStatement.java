@@ -1636,7 +1636,17 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
         public SelectStatement prepare(ClientState state, boolean forView, UnaryOperator<String> keyspaceMapper) throws InvalidRequestException
         {
             String ks = keyspaceMapper.apply(keyspace());
-            TableMetadata table = Schema.instance.validateTable(ks, name());
+            return prepare(state, Schema.instance.validateTable(ks, name()), forView);
+        }
+
+        /**
+         * Prepares this statement against {@code table}, the metadata of the table it names, rather than the table's
+         * current metadata in the schema.
+         */
+        public SelectStatement prepare(ClientState state, TableMetadata table, boolean forView)
+        throws InvalidRequestException
+        {
+            String ks = table.keyspace;
 
             // Besides actual restrictions (where clauses), prepareRestrictions will include the user-provided index hints,
             // which are needed to determine what indexes to use for the query and to validate whether filtering is needed.

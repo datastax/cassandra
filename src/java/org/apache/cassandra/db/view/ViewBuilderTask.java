@@ -38,7 +38,6 @@ import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.DeletionTime;
 import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.ReadExecutionController;
-import org.apache.cassandra.db.ReadQuery;
 import org.apache.cassandra.db.SinglePartitionReadCommand;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.WriteOptions;
@@ -92,9 +91,8 @@ public class ViewBuilderTask extends AbstractTableOperation implements Callable<
 
     private void buildKey(DecoratedKey key)
     {
-        ReadQuery selectQuery = view.getReadQuery();
-
-        if (!selectQuery.selectsKey(key))
+        View.Statements statements = view.statements();
+        if (!statements.query.selectsKey(key))
         {
             logger.trace("Skipping {}, view query filters", key);
             return;
@@ -102,7 +100,8 @@ public class ViewBuilderTask extends AbstractTableOperation implements Callable<
 
         long nowInSec = FBUtilities.nowInSeconds();
         // a view in DSE's format needs the cells of the base columns it doesn't select, whatever their timestamps
-        SinglePartitionReadCommand command = view.getSelectStatement().internalReadForView(key, nowInSec, view.getDefinition().isDseFormat());
+        boolean allColumns = statements.definition.view.isDseFormat();
+        SinglePartitionReadCommand command = statements.select.internalReadForView(key, nowInSec, allColumns);
 
         // We're rebuilding everything from what's on disk, so we read everything, consider that as new updates
         // and pretend that there is nothing pre-existing.

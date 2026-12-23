@@ -162,6 +162,25 @@ public class ViewSchemaTest extends ViewAbstractTest
         assertRows(execute("SELECT k, c, v, n FROM " + keyspace() + '.' + view), row(1, 1, 1, 2));
     }
 
+    /**
+     * A base write made while the node applies a RENAME of a key column of the base table, when the view's definition
+     * changed after its last write, updates the view.
+     */
+    @Test
+    public void testWriteDuringRenameOfKeyColumn() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int, c int, v int, PRIMARY KEY (k, c))");
+        String view = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, c, v FROM %s " +
+                                 "WHERE k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k, c)");
+        execute("INSERT INTO %s (k, c, v) VALUES (1, 1, 1)");
+        schemaChange("ALTER MATERIALIZED VIEW " + keyspace() + '.' + view + " WITH comment = 'before the rename'");
+
+        writeDuringAlteration("ALTER TABLE %s RENAME k TO k2",
+                              "INSERT INTO " + keyspace() + '.' + currentTable() + " (k2, c, v) VALUES (2, 2, 2)");
+        waitForViewMutations();
+        assertRows(execute("SELECT v, k2, c FROM " + keyspace() + '.' + view), row(1, 1, 1), row(2, 2, 2));
+    }
+
     @Test
     public void testTwoTablesOneView() throws Throwable
     {

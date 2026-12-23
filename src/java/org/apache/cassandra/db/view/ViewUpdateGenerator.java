@@ -63,6 +63,8 @@ public class ViewUpdateGenerator
     // and a key value compares as keyValueChanged says
     private final boolean outsideDseModes;
 
+    // the view's statements this generator uses throughout
+    private final View.Statements statements;
     // the view's filter, built once so that a bound such as current_timestamp() is the same for every row and cell
     private final RowFilter viewFilter;
     private final List<RowFilter.Expression> viewFilterExpressions;
@@ -117,7 +119,8 @@ public class ViewUpdateGenerator
 
         this.viewMetadata = Schema.instance.getTableMetadata(view.getDefinition().metadata.id);
         this.dseFormat = view.getDefinition().isDseFormat();
-        this.viewFilter = view.getSelectStatement().rowFilterForInternalCalls();
+        this.statements = view.statements();
+        this.viewFilter = statements.select.rowFilterForInternalCalls();
         this.viewFilterExpressions = dseFormat ? viewFilter.expressions() : Collections.emptyList();
         this.outsideDseModes = dseFormat && !DseCompat.enabled();
         boolean toAllReplicas = dseFormat && allReplicaDelivery;
@@ -299,7 +302,7 @@ public class ViewUpdateGenerator
 
     private boolean matchesViewFilter(Row baseRow)
     {
-        return view.matchesViewFilter(baseDecoratedKey, baseRow, viewFilter, nowInSec);
+        return view.matchesViewFilter(baseDecoratedKey, baseRow, statements, viewFilter, nowInSec);
     }
 
     private boolean isLive(Cell<?> cell)

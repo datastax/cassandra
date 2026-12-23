@@ -26,7 +26,6 @@ import com.google.common.collect.Iterables;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import org.apache.cassandra.cql3.Constants;
 import org.apache.cassandra.cql3.QualifiedName;
 import org.apache.cassandra.cql3.selection.RawSelector;
 import org.apache.cassandra.cql3.selection.Selectable;
@@ -59,7 +58,8 @@ public class View
     private static final Logger logger = LoggerFactory.getLogger(View.class);
 
     public final String name;
-    private volatile ViewMetadata definition;
+    // the definition and the base table it was given with
+    private volatile Definition definition;
 
     private final ColumnFamilyStore baseCfs;
 
@@ -68,7 +68,7 @@ public class View
     private volatile ViewColumns columns;
     private ViewBuilder builder;
 
-    // the view's internal SELECT and its query, prepared from the definition they hold
+    // the view's internal SELECT and its query, prepared from the definition and base table they hold
     private volatile Statements statements;
 
     public View(ViewMetadata definition, ColumnFamilyStore baseCfs)
@@ -81,7 +81,7 @@ public class View
 
     public ViewMetadata getDefinition()
     {
-        return definition;
+        return definition.view;
     }
 
     /**
@@ -89,16 +89,17 @@ public class View
      */
     public void updateDefinition(ViewMetadata definition)
     {
-        this.definition = definition;
+        TableMetadata base = baseCfs.metadata.get();
+        this.definition = new Definition(definition, base);
         // the definition of a view in DSE's format changes with that of its base, as when the base gets a column
         if (definition.isDseFormat())
         {
-            this.columns = ViewColumns.create(baseCfs.metadata.get(), definition);
+            this.columns = ViewColumns.create(base, definition);
             this.baseNonPKColumnsInViewPK = columns.regularBaseColumnsInViewPrimaryKey();
         }
         else
         {
-            this.baseNonPKColumnsInViewPK = ViewColumns.regularBaseColumnsInPrimaryKey(baseCfs.metadata.get(), definition);
+            this.baseNonPKColumnsInViewPK = ViewColumns.regularBaseColumnsInPrimaryKey(base, definition);
         }
     }
 
@@ -107,7 +108,7 @@ public class View
      */
     ViewColumns columns()
     {
-        assert definition.isDseFormat() : this.name + " isn't a view in DSE's format";
+        assert getDefinition().isDseFormat() : this.name + " isn't a view in DSE's format";
         return columns;
     }
 
@@ -131,7 +132,7 @@ public class View
      */
     public ColumnMetadata getViewColumn(ColumnMetadata baseColumn)
     {
-        return definition.metadata.getColumn(baseColumn.name);
+        return getDefinition().metadata.getColumn(baseColumn.name);
     }
 
     /**
@@ -178,13 +179,15 @@ public class View
      *
      * @param partitionKey the partition key that is updated.
      * @param baseRow the current state of a particular base row.
+     * @param statements the view's statements the operation uses ({@link #statements()}).
      * @param filter the row filter of the view's SELECT.
      * @param nowInSec the current time in seconds (to decide what is live and what isn't).
      * @return {@code true} if {@code baseRow} matches the view filters, {@code false} otherwise.
      */
-    public boolean matchesViewFilter(DecoratedKey partitionKey, Row baseRow, RowFilter filter, long nowInSec)
+    boolean matchesViewFilter(DecoratedKey partitionKey, Row baseRow, Statements statements, RowFilter filter,
+                              long nowInSec)
     {
-        return getReadQuery().selectsClustering(partitionKey, baseRow.clustering())
+        return statements.query.selectsClustering(partitionKey, baseRow.clustering())
             && filter.isSatisfiedBy(baseCfs.metadata(), partitionKey, baseRow, nowInSec);
     }
 
@@ -206,10 +209,14 @@ public class View
         return statements().query;
     }
 
-    // prepared again when the definition changes: the SELECT of a view of every column lists them
-    private Statements statements()
+    /**
+     * The view's internal SELECT and its query, for an operation to use throughout. They are prepared again each time
+     * the view is given a definition, against the base table it was given with: the schema can already hold the next
+     * base table, which the definition doesn't match.
+     */
+    Statements statements()
     {
-        ViewMetadata definition = this.definition;
+        Definition definition = this.definition;
         Statements statements = this.statements;
         if (statements == null || statements.definition != definition)
         {
@@ -220,7 +227,7 @@ public class View
         return statements;
     }
 
-    private SelectStatement prepare(ViewMetadata definition)
+    private SelectStatement prepare(Definition definition)
     {
         SelectStatement.Parameters parameters =
             new SelectStatement.Parameters(Collections.emptyList(),
@@ -232,8 +239,8 @@ public class View
         SelectStatement.RawStatement rawSelect =
             new SelectStatement.RawStatement(new QualifiedName(baseCfs.getKeyspaceName(), baseCfs.name),
                                              parameters,
-                                             selectClause(definition),
-                                             definition.whereClause,
+                                             selectClause(definition.view),
+                                             definition.view.whereClause,
                                              null,
                                              null,
                                              null,
@@ -241,7 +248,7 @@ public class View
 
         rawSelect.setBindVariables(Collections.emptyList());
 
-        return rawSelect.prepare(ClientState.forInternalCalls(), true, Constants.IDENTITY_STRING_MAPPER);
+        return rawSelect.prepare(ClientState.forInternalCalls(), definition.base, true);
     }
 
     private static List<RawSelector> selectClause(ViewMetadata definition)
@@ -325,13 +332,25 @@ public class View
         return !baseNonPKColumnsInViewPK.isEmpty();
     }
 
-    private static final class Statements
+    static final class Definition
     {
-        final ViewMetadata definition;
+        final ViewMetadata view;
+        final TableMetadata base;
+
+        Definition(ViewMetadata view, TableMetadata base)
+        {
+            this.view = view;
+            this.base = base;
+        }
+    }
+
+    static final class Statements
+    {
+        final Definition definition;
         final SelectStatement select;
         final ReadQuery query;
 
-        Statements(ViewMetadata definition, SelectStatement select, ReadQuery query)
+        Statements(Definition definition, SelectStatement select, ReadQuery query)
         {
             this.definition = definition;
             this.select = select;
