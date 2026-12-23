@@ -27,6 +27,7 @@ import org.junit.After;
 import org.junit.Test;
 import org.junit.experimental.categories.Category;
 
+import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
@@ -35,6 +36,7 @@ import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
 import org.apache.cassandra.dsecompat.DseFixtures.DseViewsNode;
 
+import static java.util.concurrent.TimeUnit.MINUTES;
 import static org.apache.cassandra.config.CassandraRelevantProperties.AUTOCOMPACTION_ON_STARTUP_ENABLED;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
 import static org.apache.cassandra.distributed.test.dsecompat.DseModeToUpgradingTestBase.restart;
@@ -47,6 +49,7 @@ import static org.apache.cassandra.distributed.test.dsecompat.DseViewsFixture.re
 import static org.apache.cassandra.distributed.test.dsecompat.DseViewsFixture.viewRows;
 import static org.apache.cassandra.distributed.test.dsecompat.DseViewsFixture.waitForViewMutations;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 /**
  * A node starts in storage_compatibility_mode DSE_6_8 or DSE_6_9 on the files of a DSE node with materialized views of
@@ -89,7 +92,8 @@ public class DseModeViewsTest extends TestBaseImpl
      * The writes DSE made to the base of its views of DSE 6.7's format and of its legacy views give the same view cells
      * on twin tables, and the writes DSE failed are applied; the view builder gives the cells DSE's built for views
      * created after the writes. The views DSE wrote and the legacy twins read as DSE read the originals, also in
-     * UPGRADING and NONE, where nodetool verify of every row of the keyspace passes.
+     * UPGRADING and NONE, where nodetool rebuild_view gives them the same rows and nodetool verify of every row of the
+     * keyspace passes.
      */
     private static void testDseFormatViews(DseViewsNode dse, String mode) throws Throwable
     {
@@ -144,6 +148,14 @@ public class DseModeViewsTest extends TestBaseImpl
                 restart(node, next);
                 assertRowsAsDse(cluster, dseRows);
             }
+
+            // rebuild_view builds the views DSE wrote again from their base rows
+            node.runOnInstance(() -> {
+                for (String view : DSE_VIEWS)
+                    Keyspace.open("v").getColumnFamilyStore("t1" + view).truncateBlocking();
+            });
+            node.nodetoolResult("rebuild_view", "v", "t1").asserts().success();
+            await().atMost(1, MINUTES).untilAsserted(() -> assertRowsAsDse(cluster, dseRows));
             node.nodetoolResult("verify", "-f", "-e", "-v", "v").asserts().success();
         }
     }
