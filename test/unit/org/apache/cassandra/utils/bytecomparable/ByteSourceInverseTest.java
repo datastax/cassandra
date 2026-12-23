@@ -351,6 +351,36 @@ public class ByteSourceInverseTest
     }
 
     @Test
+    public void testGetUnescapedBytesFromArray()
+    {
+        List<byte[]> values = Arrays.asList(new byte[0], new byte[]{ 1, 2, 3 }, new byte[]{ 0 }, new byte[]{ 1, 0, 2 },
+                                            new byte[]{ 0, 0, 3 }, new byte[]{ 1, 2, 0 }, new byte[]{ -1, -2 });
+        List<byte[]> suffixes = Arrays.asList(new byte[0], new byte[]{ ByteSource.NEXT_COMPONENT, 5 }, new byte[]{ ByteSource.TERMINATOR },
+                                              new byte[]{ (byte) ByteSource.MAX_SEPARATOR, 7 });
+        for (byte[] value : values)
+        {
+            byte[] encoded = ByteSourceInverse.readBytes(ByteSource.of(value, version));
+            for (byte[] suffix : suffixes)
+            {
+                // The sequence starts after a byte that is read first and ends before the end of the array.
+                byte[] bytes = new byte[encoded.length + suffix.length + 2];
+                bytes[0] = 5;
+                System.arraycopy(encoded, 0, bytes, 1, encoded.length);
+                System.arraycopy(suffix, 0, bytes, 1 + encoded.length, suffix.length);
+                bytes[bytes.length - 1] = (byte) ByteSource.ESCAPED_0_DONE;
+                ByteSource.Peekable fromArray = ByteSource.preencoded(bytes, 0, bytes.length - 1);
+                ByteSource.Peekable wrapped = new ByteSource.PeekableImpl(ByteSource.preencoded(bytes, 0, bytes.length - 1));
+                Assert.assertEquals(5, fromArray.next());
+                Assert.assertEquals(5, wrapped.next());
+                Assert.assertArrayEquals(value, ByteSourceInverse.getUnescapedBytes(fromArray));
+                Assert.assertArrayEquals(value, ByteSourceInverse.getUnescapedBytes(wrapped));
+                // Both leave the rest of the sequence unread.
+                Assert.assertArrayEquals(ByteSourceInverse.readBytes(wrapped), ByteSourceInverse.readBytes(fromArray));
+            }
+        }
+    }
+
+    @Test
     public void testReadBytes()
     {
         Map<Class<?>, Function<Object, ByteSource>> generatorPerType = new HashMap<>();

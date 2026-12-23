@@ -304,6 +304,8 @@ public final class ByteSourceInverse
      */
     public static byte[] getUnescapedBytes(ByteSource.Peekable byteSource)
     {
+        if (byteSource instanceof ByteSource.PreencodedBytes)
+            return getUnescapedBytes((ByteSource.PreencodedBytes) byteSource);
         return byteSource == null ? null : readBytes(unescape(byteSource));
     }
 
@@ -357,6 +359,30 @@ public final class ByteSourceInverse
                 }
             }
         };
+    }
+
+    /**
+     * As {@link #getUnescapedBytes(ByteSource.Peekable)}, copying a sequence without escaped 0 bytes straight from the
+     * source's array and leaving the source where {@link #unescape} would.
+     */
+    private static byte[] getUnescapedBytes(ByteSource.PreencodedBytes byteSource)
+    {
+        byte[] bytes = byteSource.b;
+        int start = byteSource.pos;
+        for (int i = start; i < byteSource.end; ++i)
+        {
+            if (bytes[i] != ByteSource.ESCAPE)
+                continue;
+
+            if (i + 1 == byteSource.end)
+                byteSource.pos = byteSource.end;
+            else if ((bytes[i + 1] & 0xFF) >= ByteSource.MIN_SEPARATOR && (bytes[i + 1] & 0xFF) <= ByteSource.MAX_SEPARATOR)
+                byteSource.pos = i + 1;
+            else
+                break;
+            return Arrays.copyOfRange(bytes, start, i);
+        }
+        return readBytes(unescape(byteSource));
     }
 
     /**

@@ -84,6 +84,7 @@ public abstract class TrieEntriesWalker<T, V> extends TriePathReconstructor impl
         @Override
         public void exitDeletionsBranch()
         {
+            resetPathLength(0);
             depthAdjustment = 0;
         }
 

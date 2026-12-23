@@ -125,6 +125,13 @@ public abstract class InMemoryTrieTestBase
             {
                 return InMemoryTrie.shortLivedOrdered(VERSION);
             }
+        },
+        LONG_LIVED_SHARED_CELLS
+        {
+            <T> InMemoryTrie<T> create()
+            {
+                return InMemoryTrie.longLived(VERSION, BufferType.OFF_HEAP, null, new SharedCellsTestSerializer<>());
+            }
         };
 
         abstract <T> InMemoryTrie<T> create();
@@ -284,7 +291,9 @@ public abstract class InMemoryTrieTestBase
                             .mapToInt(src1 -> ByteComparable.length(src1, VERSION))
                             .sum();
         long ts = ObjectSizes.measureDeep(content);
-        long onh = ObjectSizes.measureDeep(((ContentManagerPojo<?>) trie.contentManager).contentArrays);
+        long onh = trie.contentManager instanceof ContentManagerPojo
+                   ? ObjectSizes.measureDeep(((ContentManagerPojo<?>) trie.contentManager).contentArrays)
+                   : 0;
         System.out.format("Trie size on heap %,d off heap %,d measured %,d keys %,d treemap %,d\n",
                           trie.usedSizeOnHeap(), trie.usedSizeOffHeap(), onh, keysize, ts);
         System.out.format("per entry on heap %.2f off heap %.2f measured %.2f keys %.2f treemap %.2f\n",
@@ -480,7 +489,8 @@ public abstract class InMemoryTrieTestBase
         if (((BufferManagerMultibuf) trie.bufferManager).cellAllocator instanceof MemoryAllocationStrategy.OpOrderReuseStrategy)
         {
             assertEquals(0L, trie.bufferManager.usedBufferSpace());
-            assertEquals(0L, ((ContentManagerPojo<?>) trie.contentManager).usedObjectSpace());
+            if (trie.contentManager instanceof ContentManagerPojo)
+                assertEquals(0L, ((ContentManagerPojo<?>) trie.contentManager).usedObjectSpace());
         }
     }
 

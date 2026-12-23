@@ -634,20 +634,22 @@ public abstract class InMemoryReadTrie<T>
     private static class CursorBacktrackingState
     {
         static final int BACKTRACK_INTS_PER_ENTRY = 3;
-        static final int BACKTRACK_INITIAL_SIZE = 16;
+        static final int BACKTRACK_INITIAL_SIZE = 4;
+        private static final int[] EMPTY_BACKTRACK = new int[0];
         private int[] backtrack;
         int backtrackDepth;
 
         CursorBacktrackingState()
         {
-            backtrack = new int[BACKTRACK_INITIAL_SIZE * BACKTRACK_INTS_PER_ENTRY];
+            backtrack = EMPTY_BACKTRACK;
             backtrackDepth = 0;
         }
 
         void addBacktrack(int node, int data, int depth)
         {
             if (backtrackDepth * BACKTRACK_INTS_PER_ENTRY >= backtrack.length)
-                backtrack = Arrays.copyOf(backtrack, backtrack.length * 2);
+                backtrack = Arrays.copyOf(backtrack, Math.max(backtrack.length * 2,
+                                                              BACKTRACK_INITIAL_SIZE * BACKTRACK_INTS_PER_ENTRY));
             backtrack[backtrackDepth * BACKTRACK_INTS_PER_ENTRY + 0] = node;
             backtrack[backtrackDepth * BACKTRACK_INTS_PER_ENTRY + 1] = data;
             backtrack[backtrackDepth * BACKTRACK_INTS_PER_ENTRY + 2] = depth;
