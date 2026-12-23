@@ -107,7 +107,7 @@ public class SAIUtil
     }
 
     /**
-     * Waits until all indexes in the given keyspace become queryable on ALL cluster nodes.
+     * Waits until all indexes in the given keyspace become queryable on ALL running cluster nodes.
      * This is useful when tests query from multiple coordinators, ensuring that each node
      * has received gossip updates about index status before queries are executed.
      *
@@ -117,13 +117,15 @@ public class SAIUtil
     public static void waitForIndexQueryableOnAllNodes(Cluster cluster, String keyspace)
     {
         assertGossipEnabled(cluster);
-        final List<String> indexes = getIndexes(cluster, keyspace);
+        final List<IInvokableInstance> nodes = cluster.stream().filter(node -> !node.isShutdown()).collect(Collectors.toList());
+        await().atMost(INDEX_BUILD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+               .until(() -> schemaAgrees(nodes));
+        final List<String> indexes = getIndexes(nodes.get(0), keyspace);
 
-        for (int nodeNum = 1; nodeNum <= cluster.size(); nodeNum++)
+        for (IInvokableInstance node : nodes)
         {
-            final int node = nodeNum;
             await().atMost(INDEX_BUILD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                   .untilAsserted(() -> assertIndexesQueryable(cluster, keyspace, indexes, node));
+                   .untilAsserted(() -> assertIndexesQueryable(node, keyspace, indexes, nodes));
         }
     }
 
@@ -154,11 +156,15 @@ public class SAIUtil
      */
     private static void assertIndexesQueryable(Cluster cluster, String keyspace, final Iterable<String> indexes, int coordinatorNode)
     {
-        IInvokableInstance localNode = cluster.get(coordinatorNode);
+        assertIndexesQueryable(cluster.get(coordinatorNode), keyspace, indexes, cluster.stream().collect(Collectors.toList()));
+    }
+
+    private static void assertIndexesQueryable(IInvokableInstance localNode, String keyspace, final Iterable<String> indexes, List<IInvokableInstance> peers)
+    {
         final List<InetAddressAndPort> nodes =
-            cluster.stream()
-                   .map(node -> nodeAddress(node.broadcastAddress()))
-                   .collect(Collectors.toList());
+            peers.stream()
+                 .map(node -> nodeAddress(node.broadcastAddress()))
+                 .collect(Collectors.toList());
 
         localNode.runOnInstance(() -> {
             for (String index : indexes)
@@ -184,9 +190,14 @@ public class SAIUtil
     public static List<String> getIndexes(Cluster cluster, String keyspace)
     {
         waitForSchemaAgreement(cluster);
+        return getIndexes(cluster.get(1), keyspace);
+    }
+
+    private static List<String> getIndexes(IInvokableInstance node, String keyspace)
+    {
         String query = String.format("SELECT index_name FROM system_views.%s WHERE keyspace_name = '%s' ALLOW FILTERING",
                                      ColumnIndexesSystemView.NAME, keyspace);
-        SimpleQueryResult result = cluster.get(1).executeInternalWithResult(query);
+        SimpleQueryResult result = node.executeInternalWithResult(query);
         return Streams.stream(result)
                       .map(row -> (String) row.get("index_name"))
                       .collect(Collectors.toList());
@@ -203,9 +214,14 @@ public class SAIUtil
      */
     public static boolean schemaAgrees(Cluster cluster)
     {
-        Set<UUID> versions = cluster.stream()
-                                    .map(IInstance::schemaVersion)
-                                    .collect(Collectors.toSet());
+        return schemaAgrees(cluster.stream().collect(Collectors.toList()));
+    }
+
+    private static boolean schemaAgrees(List<IInvokableInstance> nodes)
+    {
+        Set<UUID> versions = nodes.stream()
+                                  .map(IInstance::schemaVersion)
+                                  .collect(Collectors.toSet());
         return versions.size() == 1;
     }
 
