@@ -206,9 +206,10 @@ off (section 1 item 3) there is no Thrift port to close.
 * **A schema change or a repair run through a DSE 5.1 node during the mixed phase is not prevented.** A DDL run on a DSE
   5.1 node reaches the other DSE 5.1 nodes only (the upgraded nodes ignore it, and count it in `nodetool compatstatus`
   as `schema push (ignored)`); a repair started on a DSE 5.1 node fails at once but leaves its session on the DSE 5.1
-  replicas until the node that started it restarts. A materialized view created that way is not known to the upgraded
-  nodes, and a custom index of a class HCD 2.0 cannot load, SASI among them, makes its start fail when the keyspace is
-  opened. If it happens: upgrade no further node and report to the upgrade owner.
+  replicas until the node that started it restarts. Reads and writes of the tables and views it changed can fail, as
+  [RUNBOOK-DSE6.md section 0](RUNBOOK-DSE6.md#s0) says for DSE 6. A materialized view created that way is not known to
+  the upgraded nodes, and a custom index of a class HCD 2.0 cannot load, SASI among them, makes its start fail when the
+  keyspace is opened. If it happens: upgrade no further node and report to the upgrade owner.
 * **Serial reads under contention** coordinated by an upgraded node can fail with a `WriteTimeout` (write type `CAS`),
   as [RUNBOOK-DSE6.md section 0](RUNBOOK-DSE6.md#s0) says for DSE 6: applications handle it as a `ReadTimeout` of a
   serial read; it stays after the switch to `UPGRADING` while `paxos_variant` is `v1`.
@@ -1244,7 +1245,7 @@ of the table's MBean). Do not use it in `DSE_5_1`: with a compressor DSE 5.1 doe
   <keyspace>.<table>.<index>, directory <data directory>/solr.data, …]`: roll the node back (section 4), remove them on
   DSE 5.1 (section 1 items 1b and 2) and upgrade it again; the schema changes among them are made only while no other
   node runs HCD 2.0 (in the mixed phase, upgrade no further node and report).
-* `storage_compatibility_mode DSE_5_1 refuses starting with materialized views: …`: as [RUNBOOK-DSE6.md appendix
+* `storage_compatibility_mode DSE_5_1 refuses starting with these materialized views: …`: as [RUNBOOK-DSE6.md appendix
   A.4](RUNBOOK-DSE6.md#a4) says, with section 1 item 2 of this runbook.
 * A start that fails when a keyspace is opened with `Unable to find Index class '<class>'` (a custom index of a class
   HCD 2.0 cannot load, SASI among them, created on DSE 5.1 after the preflight or missed by it): roll the node back
@@ -1335,7 +1336,8 @@ of the table's MBean). Do not use it in `DSE_5_1`: with a compressor DSE 5.1 doe
   a schema loaded from DSE; use 'StorageAttachedIndex' instead`: use `USING 'StorageAttachedIndex'`, after the switch
   to `UPGRADING` (section 2).
 * WARN `Ignoring the schema pushes of peers not at this node's messaging version (first: <peer>): in the DSE modes a DSE
-  node's schema change does not reach this node`: a schema change was made on a DSE 5.1 node: section 0.
+  node's schema change does not reach this node`, and ERROR `… unexpected exception caught while deserializing a message`
+  with `Unknown column <column> during deserialization`: a schema change was made on a DSE 5.1 node: section 0.
 * INFO `Answering with no schema the schema pulls of DSE nodes (first: <peer>): in the DSE modes no schema crosses
   between this node and DSE nodes`: expected.
 * INFO `DSE compatibility mode: also listening with TLS only on <address> (ssl_storage_port) for DSE nodes`: expected

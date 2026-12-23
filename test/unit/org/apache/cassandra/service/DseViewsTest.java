@@ -58,9 +58,10 @@ public class DseViewsTest extends ViewAbstractTest
 
         execute("DELETE FROM system.built_views WHERE keyspace_name = ? AND view_name = ?", keyspace(), view);
         assertThat(refusal()).isEqualTo("storage_compatibility_mode DSE_6_8 refuses starting with " +
-                                        "materialized views: this node has not finished building them; " +
-                                        "let their builds finish on DSE as the preflight report says; " +
-                                        "found: [materialized view " + keyspace() + '.' + view + ']');
+                                        "these materialized views: this node can't maintain them; drop them on DSE, " +
+                                        "or let an unfinished build end there, as the preflight report says; " +
+                                        "found: [materialized view " + keyspace() + '.' + view +
+                                        " is not built on this node]");
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.UPGRADING);
         assertThat(refusal()).isNull();
     }

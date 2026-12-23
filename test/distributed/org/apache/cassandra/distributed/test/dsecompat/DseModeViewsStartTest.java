@@ -209,13 +209,16 @@ public class DseModeViewsStartTest extends TestBaseImpl
             node.executeInternal("UPDATE system_schema.views " +
                                  "SET where_clause = 'k IS NOT NULL AND c IS NOT NULL AND gone IS NOT NULL' " +
                                  "WHERE keyspace_name = 'v' AND view_name = 'rt1_sub'");
+            // a view the node hasn't built
+            node.executeInternal("DELETE FROM system.built_views " +
+                                 "WHERE keyspace_name = 'v' AND view_name = 'rlt_sub'");
             node.flush(SchemaConstants.SCHEMA_KEYSPACE_NAME);
             node.flush(SchemaConstants.SYSTEM_KEYSPACE_NAME);
             node.shutdown().get();
             assertThatThrownBy(node::startup)
                                              .hasMessageContainingAll("storage_compatibility_mode DSE_6_8 refuses " +
-                                                                      "starting with materialized views: " +
-                                                                      "this software does not support them",
+                                                                      "starting with these materialized views: " +
+                                                                      "this node can't maintain them",
                                                                       "materialized view v.rlt_v has more than one " +
                                                                       "regular base column in its primary key",
                                                                       "materialized view v.lt_v filters with LIKE",
@@ -223,7 +226,9 @@ public class DseModeViewsStartTest extends TestBaseImpl
                                                                       "materialized view v.rlt_keyonly filters with OR",
                                                                       "materialized view v.t1_keyonly filters with OR",
                                                                       "materialized view v.rt1_sub filters on column " +
-                                                                      "gone, which its base table doesn't have");
+                                                                      "gone, which its base table doesn't have",
+                                                                      "materialized view v.rlt_sub is not built on " +
+                                                                      "this node");
             // the refused instance isn't shut down, and its leak detector would run later on keyspaces never
             // initialized
             node.runOnInstance(() -> {

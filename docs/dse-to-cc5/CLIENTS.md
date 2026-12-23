@@ -220,12 +220,13 @@ EXISTS` of an existing object or a `DROP … IF EXISTS` of a missing one; a role
 with `IF [NOT] EXISTS`. A DSE node does not refuse them, and a schema change run through a DSE node does not reach the
 upgraded nodes: reads and writes of a new table then fail through upgraded coordinators (`table <table> does not exist`,
 or `keyspace <keyspace> does not exist`) and, through DSE, at `ALL` (`ReadFailure`/`WriteFailure`); at `QUORUM` they
-fail whenever DSE needs an upgraded replica; and the operator has to stop the upgrade. In an upgrade from DSE 5.1, a
-`TRUNCATE` through a DSE node runs, but its rows can come back on a node the operator rolls back to DSE. An upgraded
-node refuses `CREATE MATERIALIZED VIEW` with `Materialized views are disabled. Enable in cassandra.yaml to use.` or,
-where the operator enabled views, a new view with `storage_compatibility_mode <mode> refuses CREATE MATERIALIZED VIEW:
-it is not available while the upgrade from DSE is in progress` (an `IF NOT EXISTS` of an existing view then runs and
-changes nothing); a DSE node does not refuse it.
+fail whenever DSE needs an upgraded replica. Those of a table that got a column that way can fail through DSE too, and a
+read of a table or view dropped through DSE times out through an upgraded node when it needs a DSE replica. The operator
+then has to stop the upgrade. In an upgrade from DSE 5.1, a `TRUNCATE` through a DSE node runs, but its rows can come
+back on a node the operator rolls back to DSE. An upgraded node refuses `CREATE MATERIALIZED VIEW` with `Materialized
+views are disabled. Enable in cassandra.yaml to use.` or, where the operator enabled views, a new view with
+`storage_compatibility_mode <mode> refuses CREATE MATERIALIZED VIEW: it is not available while the upgrade from DSE is
+in progress` (an `IF NOT EXISTS` of an existing view then runs and changes nothing); a DSE node does not refuse it.
 
 Through an upgraded node in a DSE mode (`DSE_6_8`, `DSE_6_9` or `DSE_5_1`), the `system` and `system_schema` keyspaces
 look as on DSE:

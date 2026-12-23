@@ -35,8 +35,7 @@ import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.ViewMetadata;
 
-import static org.apache.cassandra.net.DseCompatRefusals.Reason.NOT_BUILT;
-import static org.apache.cassandra.net.DseCompatRefusals.Reason.NOT_SUPPORTED;
+import static org.apache.cassandra.net.DseCompatRefusals.Reason.VIEWS_NOT_MAINTAINED;
 
 /**
  * Refuses the start of a node in a DSE compatibility mode with a materialized view it doesn't maintain as DSE did, or
@@ -60,8 +59,7 @@ public final class DseViews
     {
         if (!DseCompat.enabled())
             return;
-        List<String> unsupported = new ArrayList<>();
-        List<String> unbuilt = new ArrayList<>();
+        List<String> refused = new ArrayList<>();
         for (String name : Schema.instance.getKeyspaces())
         {
             KeyspaceMetadata keyspace = Schema.instance.getKeyspaceMetadata(name);
@@ -70,24 +68,19 @@ public final class DseViews
             for (ViewMetadata view : keyspace.views)
             {
                 String problem = unsupported(keyspace, view);
-                if (problem != null)
-                    unsupported.add("materialized view " + view.keyspace() + '.' + view.name() + ' ' + problem);
                 // DSE 5.1, 6.8 and 6.9 write built_views when a build ends; a leftover in-progress row beside it means
                 // a build that ended
-                else if (!SystemKeyspace.isViewBuilt(view.keyspace(), view.name()))
-                    unbuilt.add("materialized view " + view.keyspace() + '.' + view.name());
+                if (problem == null && !SystemKeyspace.isViewBuilt(view.keyspace(), view.name()))
+                    problem = "is not built on this node";
+                if (problem != null)
+                    refused.add("materialized view " + view.keyspace() + '.' + view.name() + ' ' + problem);
             }
         }
-        if (!unsupported.isEmpty())
+        if (!refused.isEmpty())
             throw new StartupException(StartupException.ERR_WRONG_CONFIG,
-                                       DseCompatRefusals.refuse("starting with materialized views",
-                                                                NOT_SUPPORTED,
-                                                                unsupported));
-        if (!unbuilt.isEmpty())
-            throw new StartupException(StartupException.ERR_WRONG_CONFIG,
-                                       DseCompatRefusals.refuse("starting with materialized views",
-                                                                NOT_BUILT,
-                                                                unbuilt));
+                                       DseCompatRefusals.refuse("starting with these materialized views",
+                                                                VIEWS_NOT_MAINTAINED,
+                                                                refused));
     }
 
     /**

@@ -307,7 +307,10 @@ timed-out request may have run, so retry it only if it is idempotent ([CLIENTS.m
 * **A schema change run through a DSE node during the mixed phase is not prevented, and nothing reports it
   automatically.** DSE applies it; the upgraded nodes do not, so reads and writes of a new table fail through upgraded
   coordinators (`table <table> does not exist`, or `keyspace <keyspace> does not exist`) and, through DSE, at `ALL`
-  (`ReadFailure`/`WriteFailure`); at `QUORUM` they fail whenever DSE needs an upgraded replica; and the next upgraded
+  (`ReadFailure`/`WriteFailure`); at `QUORUM` they fail whenever DSE needs an upgraded replica. After an `ALTER TABLE …
+  ADD`, reads and writes of that table through DSE can fail in the same way (the upgraded replicas log ERROR `…
+  unexpected exception caught while deserializing a message`, with `Unknown column <column> during deserialization`),
+  and a read through HCD 2.0 of a table or view dropped on DSE times out when it needs a DSE replica. The next upgraded
   node would take DSE's new schema; an index of a class HCD 2.0 cannot load, or a materialized view HCD 2.0 does not
   maintain, created that way is reported by the next node's preflight (P0, `UNLOADABLE_CLASS` or `MATERIALIZED_VIEW`),
   or, if it was created after that P0, makes that node fail to start (appendix A.4). Watch for a `schema push (ignored)`
@@ -2179,17 +2182,18 @@ grant what is needed once every node runs `UPGRADING`.
   section 3b step 1). A trace of this node: roll it back (section 4), remove the trace on DSE (section 1 items 1b and 2,
   appendix B; [PREFLIGHT.md](PREFLIGHT.md) gives what to do per finding) and upgrade it again. A keyspace or search
   index created on DSE after the preflight: as the next item.
-* `storage_compatibility_mode <mode> refuses starting with materialized views: this software does not support them;
-  remove them on DSE as the preflight report says; found: [materialized view <ks>.<view> <reason>, …]`, the reason being
+* `storage_compatibility_mode <mode> refuses starting with these materialized views: this node can't maintain them; drop
+  them on DSE, or let an unfinished build end there, as the preflight report says; found: [materialized view <ks>.<view>
+  <reason>, …]`: the list names every view to deal with; the others are kept. The reason `is not built on this node`
+  means that the node has no built marker of the view in `system.built_views`: roll the node back (section 4), let the
+  build finish on DSE (`nodetool viewbuildstatus`), run its preflight again and upgrade it again. The other reasons are
   `filters with LIKE`, `filters with OR`, `has more than one regular base column in its primary key`, `filters on column
   <column>, which its base table doesn't have`, `has no base table of id <id>` or `doesn't have the columns DSE derives
   for it: …` — a view of section 1 item 2, or one whose schema DSE left inconsistent (as is a start that fails to load
   the schema with `Materialized view <ks>.<view> has version <n>, which this release doesn't know`): roll the node back
-  (section 4), drop the view on DSE as section 1 item 2 says, run section 1 item 0 again and upgrade the node again.
-* `storage_compatibility_mode <mode> refuses starting with materialized views: this node has not finished building
-  them; let their builds finish on DSE as the preflight report says; found: [materialized view <ks>.<view>, …]` — the
-  node has no built marker of these views in `system.built_views`: roll the node back (section 4), let the builds finish
-  on DSE (`nodetool viewbuildstatus`), run its preflight again and upgrade it again.
+  (section 4) and, if no other node runs HCD 2.0, drop the view on DSE as section 1 item 2 says, run section 1 item 0
+  again and upgrade the node again; otherwise make no change on DSE, upgrade no further node and report to the upgrade
+  owner (section 0).
 * `Unable to find Index class '<class>'` when a keyspace is opened at the start — an index of a class HCD 2.0 cannot
   load, created on DSE after the preflight or one the preflight missed. This is the recovery from a mistake: schema
   changes are forbidden in the mixed phase and upgraded nodes refuse them, but a DSE node cannot be stopped from
@@ -2300,7 +2304,8 @@ for an index hint `Index hints are not supported in clusters below DS 12.` (not 
   load"). INFO `Answering with a failure the schema pulls of peers not at this node's messaging version (first:
   <peer>): …` — expected while nodes are being switched to `UPGRADING`.
 * WARN `Ignoring the schema pushes of peers not at this node's messaging version (first: <peer>): in the DSE modes a DSE
-  node's schema change does not reach this node` — a schema change was made on DSE: section 0.
+  node's schema change does not reach this node`, and ERROR `… unexpected exception caught while deserializing a
+  message` with `Unknown column <column> during deserialization` — a schema change was made on DSE: section 0.
 * INFO `storage_compatibility_mode <mode>: <keyspace> keeps its loaded definition until storage_compatibility_mode is
   UPGRADING; tables and columns added then include: [...]` — expected.
 * INFO `DSE compatibility mode: connecting to the DSE peers [<peers>] with the pre-4.0 handshake` — expected at a start
