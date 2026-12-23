@@ -508,6 +508,18 @@ public class VectorStreamingIndexTest extends VectorTester
         assertRows(execute("SELECT pk FROM %s ORDER BY v ANN OF [7, 8, 9] LIMIT 1"), row(7));
     }
 
+    /** A vector type that doesn't exist, which the startup check refuses, doesn't fail writes: the default is used. */
+    @Test
+    public void testUnknownVectorType()
+    {
+        Assume.assumeTrue(vectorType.equals("fp32_copy"));
+        CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_VECTOR_TYPE.setString("ain8");
+        createVectorTable("cosine");
+        load(5, 10);
+        assertCopies();
+        assertExact("cosine", 10);
+    }
+
     // ---------------------------------------------------------------------------------------------
     // Inserts, upserts and deletes in one memtable, and after its flush
 
