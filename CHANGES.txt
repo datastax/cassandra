@@ -4,6 +4,7 @@
    values of DESC clustering columns (CNDB-20803)
  * Remove stale cassandra-driver-internal-only-3.29.0.zip, which was shipped alongside 3.29.3 (CNDB-20787)
  * Fix the cqlsh tests' venv setup and the deb/rpm packages for the db-all artifact name (CNDB-20668)
+ * Fix SAI memtable flush storing a wrapped total term count when a flush of one analyzed index holds more than Integer.MAX_VALUE terms (CNDB-20602)
  * Fix flaky SAI primary key map tests by waiting for the index builds before writing (CNDB-17084)
  * Report cancelled read command execution to coordinator as a RequestFailure.TIMEOUT (CASSANDRA-21468)
  * Remove inFlightEcho entry on ECHO_REQ failure (CASSANDRA-21428)
