@@ -26,6 +26,7 @@ import org.apache.cassandra.Util;
 import org.apache.cassandra.batchlog.BatchlogManager;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.view.DseFormatViews;
 import org.apache.cassandra.db.view.ViewUtils;
@@ -47,8 +48,8 @@ import static org.awaitility.Awaitility.await;
 
 /**
  * A base replica sends the deletions of old entries of views in DSE's format, and every update of these views from base
- * writes that don't use paired view replication, such as read repair, to every replica of the view, as DSE does; it
- * sends their other updates, and every update of other views, to its paired view replica.
+ * writes that don't use paired view replication, such as read repair and hints, to every replica of the view, as DSE
+ * does; it sends their other updates, and every update of other views, to its paired view replica.
  */
 public class DseFormatViewRoutingTest extends TestBaseImpl
 {
@@ -62,23 +63,7 @@ public class DseFormatViewRoutingTest extends TestBaseImpl
                                                                        .set("write_request_timeout", "10s"))
                                            .start(), 2))
         {
-            cluster.schemaChange(withKeyspace("CREATE TABLE %s.t (k int, c int, v int, b int, PRIMARY KEY (k, c))"));
-            for (String view : new String[]{ "dse_v", "mainline_v" })
-                cluster.schemaChange(String.format("CREATE MATERIALIZED VIEW %1$s.%2$s AS " +
-                                                   "SELECT k, c, v, b FROM %1$s.t " +
-                                                   "WHERE k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL " +
-                                                   "PRIMARY KEY (v, k, c)",
-                                                   KEYSPACE,
-                                                   view));
-            cluster.get(1).runOnInstance(() -> DseFormatViews.toDseFormat(KEYSPACE, "dse_v"));
-            for (IInvokableInstance node : cluster)
-                Util.spinAssertEquals(true,
-                                      () -> node.callOnInstance(() -> Keyspace.open(KEYSPACE)
-                                                                              .viewManager
-                                                                              .getByName("dse_v")
-                                                                              .getDefinition()
-                                                                              .isDseFormat()),
-                                      60);
+            createViews(cluster);
 
             // a base key and view keys whose replicas are four different nodes
             int[] keys = disjointKeys(cluster);
@@ -144,6 +129,73 @@ public class DseFormatViewRoutingTest extends TestBaseImpl
                 assertThat(countViewRows(cluster, views, "dse_v", viewKey, 3)).isZero();
             });
         }
+    }
+
+    /**
+     * The view updates of a base write that a base replica gets from a hint reach the replicas of the view in DSE's
+     * format in both data centers, and the paired replica of the other view.
+     */
+    @Test
+    public void testHintWithTwoDataCenters() throws Throwable
+    {
+        try (Cluster cluster = Cluster.build(4)
+                                      .withRacks(2, 1, 2)
+                                      .withConfig(config -> config.with(NETWORK, GOSSIP)
+                                                                  .set("materialized_views_enabled", true))
+                                      .start())
+        {
+            cluster.schemaChange(withKeyspace("CREATE KEYSPACE %s WITH replication = " +
+                                              "{'class': 'NetworkTopologyStrategy', " +
+                                              "'datacenter1': 1, 'datacenter2': 1}"));
+            createViews(cluster);
+            int[] keys = disjointKeys(cluster);
+            int k = keys[0], viewKey = keys[1];
+            List<Integer> base = replicas(cluster, k);
+            List<Integer> views = replicas(cluster, viewKey);
+            int source = base.get(0), hinted = base.get(1);
+            String insert = withKeyspace("INSERT INTO %s.t (k, c, v, b) VALUES (?, ?, ?, 1)");
+
+            // the view updates of the first base replica are lost
+            cluster.filters().verbs(Verb.MUTATION_REQ.id, Verb.HINT_REQ.id)
+                   .from(source).to(views.get(0), views.get(1)).drop();
+            cluster.filters().verbs(Verb.MUTATION_REQ.id).from(source).to(hinted).drop();
+            cluster.coordinator(source).execute(insert, ConsistencyLevel.ONE, k, 1, viewKey);
+            await().atMost(2, MINUTES)
+                   .until(() -> cluster.get(hinted).executeInternal(withKeyspace("SELECT * FROM %s.t")).length == 1);
+            awaitEmptyBatchlog(cluster, hinted);
+            assertThat(countViewRows(cluster, views, "dse_v", viewKey, 1)).isEqualTo(2);
+            int paired = pairedViewReplica(cluster, hinted, k, viewKey);
+            assertThat(countViewRows(cluster, List.of(paired), "mainline_v", viewKey, 1)).isEqualTo(1);
+            assertThat(countViewRows(cluster, views, "mainline_v", viewKey, 1)).isEqualTo(1);
+        }
+    }
+
+    // a base table with a view in DSE's format and one in this release's
+    private static void createViews(Cluster cluster)
+    {
+        cluster.schemaChange(withKeyspace("CREATE TABLE %s.t (k int, c int, v int, b int, PRIMARY KEY (k, c))"));
+        for (String view : new String[]{ "dse_v", "mainline_v" })
+            cluster.schemaChange(String.format("CREATE MATERIALIZED VIEW %1$s.%2$s AS " +
+                                               "SELECT k, c, v, b FROM %1$s.t " +
+                                               "WHERE k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL " +
+                                               "PRIMARY KEY (v, k, c)",
+                                               KEYSPACE,
+                                               view));
+        cluster.get(1).runOnInstance(() -> DseFormatViews.toDseFormat(KEYSPACE, "dse_v"));
+        for (IInvokableInstance node : cluster)
+            Util.spinAssertEquals(true,
+                                  () -> node.callOnInstance(() -> Keyspace.open(KEYSPACE)
+                                                                          .viewManager
+                                                                          .getByName("dse_v")
+                                                                          .getDefinition()
+                                                                          .isDseFormat()),
+                                  60);
+        // a node that shuts down first runs the view builds it has queued
+        for (IInvokableInstance node : cluster)
+            Util.spinAssertEquals(true,
+                                  () -> node.callOnInstance(() -> SystemKeyspace.isViewBuilt(KEYSPACE, "dse_v") &&
+                                                                  SystemKeyspace.isViewBuilt(KEYSPACE, "mainline_v")),
+                                  60);
     }
 
     // waits until the node's view updates are acknowledged
