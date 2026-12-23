@@ -1270,16 +1270,53 @@ public class VectorStreamingIndexTest extends VectorTester
         assertTrue("visited " + nodes, nodes > 0 && nodes < rows.size());
         assertExact("cosine", 10);
 
-        // radius searches on a cold index: no row outside the radius, by the distance SAI filters with, and recall at
-        // GeoDistanceAccuracyTest's bar
+        // radius searches on a cold index
+        createPointTable();
+        assertRadiusSearches(writePoints(2000));
+    }
+
+    /** Radius searches of the graph find their rows once the index scores with AINT8 codes, reranked or not. */
+    @Test
+    public void testRadiusSearchWithTrainedModel() throws Throwable
+    {
+        Assume.assumeTrue(streamingIndex.equals("aint8-trie") || streamingIndex.equals("aint8_rerank_fp32-trie"));
+        createPointTable();
+        writePoints(200);
+        waitForAssert(() -> assertFalse(memtableIndex().isStreamingIndexTraining()));
+        flush();
+        // the next memtable's index starts from the flushed one's model, so it scores every vector with codes; it holds
+        // every row, as these writes replace the flushed ones
+        List<float[]> points = writePoints(2000);
+        assertNotNull(memtableIndex().streamingIndexStartModel());
+        assertRadiusSearches(points);
+    }
+
+    private void createPointTable()
+    {
         createTable("CREATE TABLE %s (pk int PRIMARY KEY, v vector<float, 2>) WITH memtable = '" + memtable + "'");
         createVectorIndex("%s", "v", Map.of("similarity_function", "euclidean"), false);
+    }
+
+    /** Writes {@code count} random points within two degrees, the point at each position under that primary key. */
+    private List<float[]> writePoints(int count)
+    {
         List<float[]> points = new ArrayList<>();
-        for (int pk = 0; pk < 2000; pk++)
+        for (int pk = 0; pk < count; pk++)
         {
             points.add(new float[]{ 39 + 2 * random.nextFloat(), -75 + 2 * random.nextFloat() });
             execute("INSERT INTO %s (pk, v) VALUES (?, ?)", pk, vector(points.get(pk)));
         }
+        return points;
+    }
+
+    /**
+     * Radius searches of the graph return no row outside the radius, by the distance SAI filters with, and reach
+     * GeoDistanceAccuracyTest's recall.
+     */
+    private void assertRadiusSearches(List<float[]> points)
+    {
+        var metrics = vectorMetrics();
+        long searches = metrics.annGraphSearches.getCount();
         int queries = 100;
         double recall = 0;
         for (int q = 0; q < queries; q++)
@@ -1296,7 +1333,8 @@ public class VectorStreamingIndexTest extends VectorTester
             assertTrue("query " + q + " returned rows outside the radius", expected.containsAll(found));
             recall += expected.isEmpty() ? 1 : found.size() / (double) expected.size();
         }
-        assertTrue("recall " + recall / queries, recall / queries > 0.85);
+        assertTrue(metrics.annGraphSearches.getCount() - searches >= queries);
+        assertTrue(streamingIndex + " recall " + recall / queries, recall / queries > 0.85);
     }
 
     /**

@@ -153,9 +153,8 @@ public class IndexContext
 
     private final ConcurrentMap<Memtable, MemtableIndex> liveMemtables = new ConcurrentHashMap<>();
     // the model of the newest memtable index flushed so far (a StreamingAffineInt8Index.Model), which the next
-    // memtable index starts from; null until a memtable index has one (so after a
-    // restart). Memtable indexes are numbered as they are created, so a flush finishing after a newer one's keeps the
-    // newer model.
+    // memtable index starts from; null until a memtable index has one (so after a restart). Memtable indexes are
+    // numbered as they are created, so a flush finishing after a newer one's keeps the newer model.
     private final AtomicReference<StreamingIndexModel> streamingIndexModel = new AtomicReference<>();
     private final AtomicLong streamingIndexSequence = new AtomicLong();
 
@@ -740,7 +739,7 @@ public class IndexContext
     public void setStreamingIndexModel(Object model, long sequence)
     {
         streamingIndexModel.accumulateAndGet(new StreamingIndexModel(model, sequence),
-                                        (current, flushed) -> current != null && current.sequence > flushed.sequence ? current : flushed);
+                                             (current, flushed) -> current != null && current.sequence > flushed.sequence ? current : flushed);
     }
 
     private static final class StreamingIndexModel

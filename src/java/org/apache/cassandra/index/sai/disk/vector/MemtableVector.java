@@ -57,7 +57,7 @@ public final class MemtableVector implements VectorFloat<float[]>, FloatArray
     // address; a heap array is kept alive by this reference
     private byte[] storedArray;
     private long storedOffsetOrAddress;
-    // the memtable whose stored cell this reads once attached; null for lookup keys and copies, which never attach
+    // the memtable whose stored cell this reads once attached; null for copies, which never attach
     @Unmetered
     private final Memtable memtable;
 
