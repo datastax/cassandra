@@ -1350,6 +1350,47 @@ public class VectorStreamingIndexTest extends VectorTester
     }
 
     /**
+     * Radius searches of a warm index over points around the world return exactly the rows inside the radius, also for
+     * radii much smaller than the steps of the index's codes.
+     */
+    @Test
+    public void testRadiusSearchOfDistantPoints()
+    {
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, v vector<float, 2>) WITH memtable = '" + memtable + "'");
+        createVectorIndex("%s", "v", Map.of("similarity_function", "euclidean"), false);
+        List<float[]> points = new ArrayList<>();
+        points.add(new float[]{ 51.5f, -0.1278f });
+        for (int i = 0; i < 100; i++)
+        {
+            // a point, and others up to about 2 km from it
+            float[] center = { -60 + 120 * random.nextFloat(), -170 + 340 * random.nextFloat() };
+            points.add(center);
+            for (int j = 0; j < 9; j++)
+                points.add(new float[]{ center[0] + 0.02f * random.nextFloat(), center[1] + 0.02f * random.nextFloat() });
+        }
+        for (int pk = 0; pk < points.size(); pk++)
+            execute("INSERT INTO %s (pk, v) VALUES (?, ?)", pk, vector(points.get(pk)));
+        if (isAint8() && coldStartVectors < points.size())
+            waitForAssert(() -> assertFalse(memtableIndex().isStreamingIndexTraining()));
+
+        for (int meters : new int[]{ 100, 1000, 5000 })
+        {
+            for (int q = 0; q < points.size(); q += 10)
+            {
+                float[] center = points.get(q);
+                Set<Integer> expected = new HashSet<>();
+                for (int pk = 0; pk < points.size(); pk++)
+                    if (SloppyMath.haversinMeters(points.get(pk)[0], points.get(pk)[1], center[0], center[1]) < meters)
+                        expected.add(pk);
+                Set<Integer> found = new HashSet<>();
+                for (var row : execute("SELECT pk FROM %s WHERE GEO_DISTANCE(v, ?) < " + meters, vector(center)))
+                    found.add(row.getInt("pk"));
+                assertEquals(streamingIndex + " within " + meters + " m of point " + q, expected, found);
+            }
+        }
+    }
+
+    /**
      * Brute-force searches score every candidate exactly: of one partition, of the rows a filter selects, and radius
      * searches of one partition.
      */

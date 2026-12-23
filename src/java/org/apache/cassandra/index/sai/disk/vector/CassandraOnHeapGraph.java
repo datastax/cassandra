@@ -687,10 +687,16 @@ public class CassandraOnHeapGraph<T> implements Accountable
         }
         try
         {
-            SearchScoreProvider ssf = streamingIndex != null ? streamingIndex.searchScoreProviderFor(queryVector)
-                                                             : DefaultSearchScoreProvider.exact(queryVector, similarityFunction, vectorValues);
-            if (returnsApproximateScores())
-                ssf = new DefaultSearchScoreProvider(ssf.scoreFunction());
+            SearchScoreProvider ssf;
+            if (streamingIndex == null)
+                ssf = DefaultSearchScoreProvider.exact(queryVector, similarityFunction, vectorValues);
+            else if (threshold > 0 && vectorType != MemtableVectorType.FP32)
+                // JVector applies the threshold to the approximate scores, before it reranks them
+                ssf = new DefaultSearchScoreProvider(memtableVectors.rerankerFor(queryVector, similarityFunction));
+            else if (returnsApproximateScores())
+                ssf = new DefaultSearchScoreProvider(streamingIndex.searchScoreProviderFor(queryVector).scoreFunction());
+            else
+                ssf = streamingIndex.searchScoreProviderFor(queryVector);
             long start = nanoTime();
             var result = searcher.search(ssf, limit, rerankK, threshold, Float.NEGATIVE_INFINITY, bits);
             long elapsed = nanoTime() - start;
