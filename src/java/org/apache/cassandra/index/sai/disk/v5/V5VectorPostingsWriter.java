@@ -300,7 +300,7 @@ public class V5VectorPostingsWriter<T>
             }
             else
             {
-                var rowIds = postingsByOrdinal.apply(originalOrdinal).getRowIds();
+                IntArrayList rowIds = postingsByOrdinal.apply(originalOrdinal).getRowIds();
                 postingListSize = rowIds.size();
             }
             nextOffset += 4 + (postingListSize * 4L); // 4 bytes for size and 4 bytes for each integer in the list
@@ -316,7 +316,7 @@ public class V5VectorPostingsWriter<T>
                 writer.writeInt(0);
                 continue;
             }
-            var rowIds = postingsByOrdinal.apply(originalOrdinal).getRowIds();
+            IntArrayList rowIds = postingsByOrdinal.apply(originalOrdinal).getRowIds();
             writer.writeInt(rowIds.size());
             for (int r = 0; r < rowIds.size(); r++)
                 writer.writeInt(rowIds.getInt(r));
@@ -343,7 +343,7 @@ public class V5VectorPostingsWriter<T>
             if (ord == OrdinalMapper.OMITTED)
                 continue;
 
-            var rowIds = postingsByOrdinal.apply(ord).getRowIds();
+            IntArrayList rowIds = postingsByOrdinal.apply(ord).getRowIds();
             for (int r = 0; r < rowIds.size(); r++)
             {
                 var rowId = rowIds.getInt(r);

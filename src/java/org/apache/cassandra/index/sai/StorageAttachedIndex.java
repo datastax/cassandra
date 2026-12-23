@@ -586,10 +586,15 @@ public class StorageAttachedIndex implements Index
     private static boolean isExistingIndex(Map<String, String> options, TableMetadata metadata)
     {
         TableMetadata current = Schema.instance.getTableMetadata(metadata.id);
-        return current != null && current.indexes.stream()
-                                                 .filter(index -> index.getIndexClassName().equals(StorageAttachedIndex.class.getName()))
-                                                 .anyMatch(index -> Maps.filterKeys(index.options, key -> !key.equals(IndexTarget.CUSTOM_INDEX_OPTION_NAME))
-                                                                        .equals(options));
+        if (current == null)
+            return false;
+        for (IndexMetadata index : current.indexes)
+        {
+            if (index.getIndexClassName().equals(StorageAttachedIndex.class.getName())
+                && Maps.filterKeys(index.options, key -> !key.equals(IndexTarget.CUSTOM_INDEX_OPTION_NAME)).equals(options))
+                return true;
+        }
+        return false;
     }
 
     public static String vectorUnsupportedByExistingVersionError(Version existingVersion)

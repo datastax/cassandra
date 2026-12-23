@@ -41,6 +41,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import io.github.jbellis.jvector.graph.GraphIndexBuilder;
+import io.github.jbellis.jvector.graph.ImmutableGraphIndex;
 import io.github.jbellis.jvector.graph.ListRandomAccessVectorValues;
 import io.github.jbellis.jvector.graph.RandomAccessVectorValues;
 import io.github.jbellis.jvector.graph.RemappedRandomAccessVectorValues;
@@ -87,6 +88,7 @@ import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
 import org.apache.cassandra.index.sai.disk.format.IndexComponents;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.io.IndexOutputWriter;
+import org.apache.cassandra.index.sai.disk.v1.IndexWriterConfig;
 import org.apache.cassandra.index.sai.disk.v1.SegmentMetadata;
 import org.apache.cassandra.index.sai.disk.v2.V2VectorPostingsWriter;
 import org.apache.cassandra.index.sai.disk.v5.V5OnDiskFormat;
@@ -274,7 +276,7 @@ public class CompactionGraph implements Closeable, Accountable
 
     private GraphIndexBuilder newGraphBuilder(BuildScoreProvider bsp)
     {
-        var indexConfig = context.getIndexWriterConfig();
+        IndexWriterConfig indexConfig = context.getIndexWriterConfig();
         JVectorVersionUtil.applyGraphBuilderSettings();
         return new GraphIndexBuilder(bsp,
                                      dimension,
@@ -294,7 +296,7 @@ public class CompactionGraph implements Closeable, Accountable
      */
     static AsymmetricHashing trainAsh(RandomAccessVectorValues vectors, IndexContext context, VectorSimilarityFunction similarityFunction) throws IOException
     {
-        var config = context.getIndexWriterConfig();
+        IndexWriterConfig config = context.getIndexWriterConfig();
         int encodedBits = CassandraOnHeapGraph.ashEncodedBits(config, vectors.dimension());
         int projected = config.getQuantizedDims(vectors.dimension());
         int optimizer = vectors.size() <= projected ? AsymmetricHashing.RANDOM : AsymmetricHashing.ITQ;
@@ -314,9 +316,11 @@ public class CompactionGraph implements Closeable, Accountable
      */
     private void buildAshGraph() throws IOException
     {
-        try (var vectorValues = new OnDiskVectorValues(vectorsByOrdinalTmpFile, dimension))
+        try (OnDiskVectorValues vectorValues = new OnDiskVectorValues(vectorsByOrdinalTmpFile, dimension))
         {
-            int[] nodes = ashOrdinals.stream().toArray();
+            int[] nodes = new int[ashNodeCount];
+            for (int i = 0, ordinal = -1; i < nodes.length; i++)
+                nodes[i] = ordinal = ashOrdinals.nextSetBit(ordinal + 1);
             long start = nanoTime();
             if (ash == null)
             {
@@ -329,7 +333,7 @@ public class CompactionGraph implements Closeable, Accountable
             // the temporary file holds zeros at ordinal holes, which get the missing vector's code
             ashVectors = ash.encodeAll(new CollectedVectorValues(vectorValues), compactionSimdPool);
             long encoded = nanoTime();
-            var bsp = BuildScoreProvider.ashBuildScoreProvider(ashVectors);
+            BuildScoreProvider bsp = BuildScoreProvider.ashBuildScoreProvider(ashVectors);
             builder = newGraphBuilder(bsp);
             compactionFjp.submit(() -> Arrays.stream(nodes)
                                              .parallel()
@@ -652,9 +656,9 @@ public class CompactionGraph implements Closeable, Accountable
             logger.debug("Estimated size is {} + {}", codes().ramBytesUsed(), builder.getGraph().ramBytesUsed());
         }
 
-        var codesComponent = ashEnabled ? IndexComponentType.ASH : IndexComponentType.PQ;
+        IndexComponentType codesComponent = ashEnabled ? IndexComponentType.ASH : IndexComponentType.PQ;
         try (var postingsOutput = perIndexComponents.addOrGet(IndexComponentType.POSTING_LISTS).openOutput(true);
-             var codesOutput = perIndexComponents.addOrGet(codesComponent).openOutput(true))
+             IndexOutputWriter codesOutput = perIndexComponents.addOrGet(codesComponent).openOutput(true))
         {
             SAICodecUtils.writeHeader(postingsOutput);
             SAICodecUtils.writeHeader(codesOutput);
@@ -701,7 +705,7 @@ public class CompactionGraph implements Closeable, Accountable
             // The codes must be written after postings (non-fused path) so we have the ordinal mapping needed to densify the codes.
             long codesOffset = codesOutput.getFilePointer();
             boolean writeFusedPQ = JVectorVersionUtil.shouldWriteFused(version);
-            var compressionType = ashEnabled ? VectorCompression.CompressionType.ASH : VectorCompression.CompressionType.PRODUCT_QUANTIZATION;
+            VectorCompression.CompressionType compressionType = ashEnabled ? VectorCompression.CompressionType.ASH : VectorCompression.CompressionType.PRODUCT_QUANTIZATION;
             CassandraOnHeapGraph.writePqHeader(codesOutput.asSequentialWriter(), unitVectors, compressionType, version);
             if (ashEnabled && writeFusedPQ)
             {
@@ -772,7 +776,7 @@ public class CompactionGraph implements Closeable, Accountable
                     }
                     else if (writer.getFeatureSet().contains(FeatureId.FUSED_ASH))
                     {
-                        try (var view = builder.getGraph().getView())
+                        try (ImmutableGraphIndex.View view = builder.getGraph().getView())
                         {
                             supplier.put(FeatureId.FUSED_ASH, ordinal -> new FusedASH.State(view, ashVectors, ordinal));
                             writer.write(supplier);

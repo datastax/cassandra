@@ -59,6 +59,7 @@ import org.apache.cassandra.index.sai.utils.RowIdWithScore;
 import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.io.util.FileHandle;
 import org.apache.cassandra.io.util.FileUtils;
+import org.apache.cassandra.io.util.RandomAccessReader;
 import org.apache.cassandra.tracing.Tracing;
 import org.apache.cassandra.utils.CloseableIterator;
 import org.apache.lucene.index.CorruptIndexException;
@@ -121,10 +122,10 @@ public class CassandraDiskAnn
         logger.debug("Opened graph for {} for sstable row id offset {} with {} features", source, segmentMetadata.segmentRowIdOffset, features);
 
         // ASH codes have their own component; PQ codes, or none, are in the PQ component
-        var codesComponent = this.componentMetadatas.getOptional(IndexComponentType.ASH) != null ? IndexComponentType.ASH : IndexComponentType.PQ;
+        IndexComponentType codesComponent = this.componentMetadatas.getOptional(IndexComponentType.ASH) != null ? IndexComponentType.ASH : IndexComponentType.PQ;
         long codesSegmentOffset = this.componentMetadatas.get(codesComponent).offset;
-        try (var codesFile = codesComponent == IndexComponentType.ASH ? indexFiles.ash() : indexFiles.pq();
-             var reader = codesFile.createReader())
+        try (FileHandle codesFile = codesComponent == IndexComponentType.ASH ? indexFiles.ash() : indexFiles.pq();
+             RandomAccessReader reader = codesFile.createReader())
         {
             reader.seek(codesSegmentOffset);
             var version = PQVersion.V0;
@@ -364,10 +365,10 @@ public class CassandraDiskAnn
         {
             // unit vectors defined with dot product should switch to cosine similarity for compressed
             // comparisons, since the compression does not maintain unit length; ASH scores dot products
-            var sf = unitVectors && similarityFunction == VectorSimilarityFunction.DOT_PRODUCT
-                     && compression.type == VectorCompression.CompressionType.PRODUCT_QUANTIZATION
-                     ? VectorSimilarityFunction.COSINE
-                     : similarityFunction;
+            VectorSimilarityFunction sf = unitVectors && similarityFunction == VectorSimilarityFunction.DOT_PRODUCT
+                                          && compression.type == VectorCompression.CompressionType.PRODUCT_QUANTIZATION
+                                          ? VectorSimilarityFunction.COSINE
+                                          : similarityFunction;
             var rr = isRerankless ? null : view.rerankerFor(queryVector, similarityFunction);
             var asf = compressedVectors.precomputedScoreFunctionFor(queryVector, sf);
             ssp = new DefaultSearchScoreProvider(asf, rr);

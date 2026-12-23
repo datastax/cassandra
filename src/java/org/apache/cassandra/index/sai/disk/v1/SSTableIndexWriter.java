@@ -55,6 +55,8 @@ import org.apache.cassandra.index.sai.utils.NamedMemoryLimiter;
 import org.apache.cassandra.index.sai.utils.PrimaryKey;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.io.storage.StorageProvider;
+import org.apache.cassandra.io.util.FileHandle;
+import org.apache.cassandra.io.util.RandomAccessReader;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.Throwables;
 
@@ -401,13 +403,13 @@ public class SSTableIndexWriter implements PerIndexWriter
         {
             // build a CompactionGraph with the newest ASH model, or, without one, with a model it trains on a sample of
             // the segment's vectors; otherwise build on heap
-            var ash = CassandraOnHeapGraph.getAshIfPresent(indexContext);
+            AsymmetricHashing ash = CassandraOnHeapGraph.getAshIfPresent(indexContext);
             // If no ASH model is available in indexes of completed sstables, check if we just wrote one in the previous segment
             if (ash == null && !segments.isEmpty())
                 ash = maybeReadAshFromLastSegment();
             if (V3OnDiskFormat.ENABLE_LTM_CONSTRUCTION)
             {
-                var allRowsHaveVectors = allRowsHaveVectorsInWrittenSegments(indexContext);
+                boolean allRowsHaveVectors = allRowsHaveVectorsInWrittenSegments(indexContext);
                 // the segment measures whether its own vectors are unit length
                 builder = new SegmentBuilder.VectorOffHeapSegmentBuilder(perIndexComponents, rowIdOffset, keyCount, ash, false, allRowsHaveVectors, limiter);
             }
@@ -475,13 +477,13 @@ public class SSTableIndexWriter implements PerIndexWriter
     /** The ASH model of the last segment this build wrote, or null if that segment has none (e.g. too few rows). */
     private AsymmetricHashing maybeReadAshFromLastSegment() throws IOException
     {
-        var ashMetadata = segments.get(segments.size() - 1).componentMetadatas.getOptional(IndexComponentType.ASH);
+        SegmentMetadata.ComponentMetadata ashMetadata = segments.get(segments.size() - 1).componentMetadatas.getOptional(IndexComponentType.ASH);
         if (ashMetadata == null)
             return null;
 
-        var fhBuilder = StorageProvider.instance.indexBuildTimeFileHandleBuilderFor(perIndexComponents.get(IndexComponentType.ASH));
-        try (var fh = fhBuilder.complete();
-             var reader = fh.createReader())
+        FileHandle.Builder fhBuilder = StorageProvider.instance.indexBuildTimeFileHandleBuilderFor(perIndexComponents.get(IndexComponentType.ASH));
+        try (FileHandle fh = fhBuilder.complete();
+             RandomAccessReader reader = fh.createReader())
         {
             // the same header as the PQ component, then the model, whether or not the codes follow it (unfused)
             reader.seek(ashMetadata.offset);

@@ -27,6 +27,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.List;
 import java.util.Map;
 import java.util.SplittableRandom;
 import java.util.concurrent.ConcurrentMap;
@@ -65,6 +66,7 @@ import io.github.jbellis.jvector.graph.disk.feature.NVQ;
 import io.github.jbellis.jvector.graph.similarity.BuildScoreProvider;
 import io.github.jbellis.jvector.graph.similarity.DefaultSearchScoreProvider;
 import io.github.jbellis.jvector.graph.similarity.SearchScoreProvider;
+import io.github.jbellis.jvector.quantization.ASHVectors;
 import io.github.jbellis.jvector.quantization.AsymmetricHashing;
 import io.github.jbellis.jvector.quantization.CompressedVectors;
 import io.github.jbellis.jvector.quantization.PQVectors;
@@ -98,6 +100,7 @@ import org.apache.cassandra.index.sai.disk.format.IndexComponent;
 import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
 import org.apache.cassandra.index.sai.disk.format.IndexComponents;
 import org.apache.cassandra.index.sai.disk.format.Version;
+import org.apache.cassandra.index.sai.disk.io.IndexOutputWriter;
 import org.apache.cassandra.index.sai.disk.v1.IndexWriterConfig;
 import org.apache.cassandra.index.sai.disk.v1.Segment;
 import org.apache.cassandra.index.sai.disk.v1.SegmentMetadata;
@@ -111,6 +114,7 @@ import org.apache.cassandra.index.sai.metrics.ColumnQueryMetrics;
 import org.apache.cassandra.index.sai.utils.PrimaryKey;
 import org.apache.cassandra.index.sai.utils.PrimaryKeyWithSortKey;
 import org.apache.cassandra.index.sai.utils.SAICodecUtils;
+import org.apache.cassandra.index.sai.view.View;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.SequentialWriter;
 import org.apache.cassandra.schema.ColumnMetadata;
@@ -814,8 +818,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
         long termsOffset = SAICodecUtils.headerSize();
         if (indexFile.exists())
             termsOffset += indexFile.length();
-        var codesComponent = writesAshCodes(perIndexComponents.context(), perIndexComponents.version()) ? IndexComponentType.ASH : IndexComponentType.PQ;
-        try (var pqOutput = perIndexComponents.addOrGet(codesComponent).openOutput(true);
+        IndexComponentType codesComponent = writesAshCodes(perIndexComponents.context(), perIndexComponents.version()) ? IndexComponentType.ASH : IndexComponentType.PQ;
+        try (IndexOutputWriter pqOutput = perIndexComponents.addOrGet(codesComponent).openOutput(true);
              var postingsOutput = perIndexComponents.addOrGet(IndexComponentType.POSTING_LISTS).openOutput(true))
         {
             SAICodecUtils.writeHeader(pqOutput);
@@ -1015,7 +1019,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
         else if (compressor instanceof AsymmetricHashing)
         {
             // writeAsh returns the model only for fused codes; the codes are encoded now, as PQ does above
-            var codes = CompactionGraph.encodeAsh((AsymmetricHashing) compressor, vectorValues);
+            ASHVectors codes = CompactionGraph.encodeAsh((AsymmetricHashing) compressor, vectorValues);
             features.put(FeatureId.FUSED_ASH, nodeId -> new FusedASH.State(view, codes, nodeId));
         }
 
@@ -1048,9 +1052,9 @@ public class CassandraOnHeapGraph<T> implements Accountable
      */
     public static AsymmetricHashing getAshIfPresent(IndexContext indexContext)
     {
-        var config = indexContext.getIndexWriterConfig();
+        IndexWriterConfig config = indexContext.getIndexWriterConfig();
         int encodedBits = ashEncodedBits(config, ((VectorType<?>) indexContext.getValidator()).dimension);
-        var view = indexContext.getReferencedView(TimeUnit.SECONDS.toNanos(5));
+        View view = indexContext.getReferencedView(TimeUnit.SECONDS.toNanos(5));
         if (view == null)
         {
             logger.warn("Unable to get view of already built indexes for {}", indexContext);
@@ -1059,16 +1063,16 @@ public class CassandraOnHeapGraph<T> implements Accountable
 
         try
         {
-            var indexes = new ArrayList<>(view.getIndexes());
+            List<SSTableIndex> indexes = new ArrayList<>(view.getIndexes());
             indexes.sort(Comparator.comparing(SSTableIndex::getSSTable, CompactionSSTable.maxTimestampDescending));
             for (SSTableIndex index : indexes)
             {
                 for (Segment segment : index.getSegments())
                 {
-                    var graph = ((V2VectorIndexSearcher) segment.getIndexSearcher()).graph;
+                    CassandraDiskAnn graph = ((V2VectorIndexSearcher) segment.getIndexSearcher()).graph;
                     if (graph.getCompression().type != CompressionType.ASH)
                         continue;
-                    var model = graph.getAsh();
+                    AsymmetricHashing model = graph.getAsh();
                     if (model.encodedBits == encodedBits && model.bitsPerDimension == config.getBitsPerDim())
                         return model;
                 }
@@ -1115,7 +1119,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
      */
     private AsymmetricHashing ashModelForFlush() throws IOException
     {
-        var onDisk = getAshIfPresent(context);
+        AsymmetricHashing onDisk = getAshIfPresent(context);
         if (onDisk != null && onDisk.similarityFunction() == similarityFunction)
             return onDisk;
         return CompactionGraph.trainAsh(vectorValues, context, similarityFunction);
