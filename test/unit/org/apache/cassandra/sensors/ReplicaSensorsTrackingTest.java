@@ -387,8 +387,10 @@ public class ReplicaSensorsTrackingTest
                                                                        rangeReplicas, rangeReplicas, 1);
         Iterator<ReplicaPlan.ForRangeRead> replicaPlans = Arrays.asList(plan1, plan2).iterator();
 
-        DataLimits.Counter outerCounter = DataLimits.NONE.newCounter(command.nowInSec(), true,
-                                                                      command.selectsFullPartition(), RowPurger.PURGE_ROWS_WITH_EMPTY_PRIMARY_KEY);
+        DataLimits.Counter outerCounter = DataLimits.NONE.newCounter(command.nowInSec(),
+                                                                     true,
+                                                                     command.selectsFullPartition(),
+                                                                     RowPurger.PURGE_ROWS_WITH_EMPTY_PRIMARY_KEY);
 
         // Capture MULTI_RANGE_REQ message ids and destinations, then drop the sends so no
         // real network I/O happens.  Construction does not send anything; execute() does.

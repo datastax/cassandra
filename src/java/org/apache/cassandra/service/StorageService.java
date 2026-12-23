@@ -6623,7 +6623,8 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
             for (View view : rebuilt)
                 found |= view.name.equals(name);
             if (!found)
-                throw new IllegalArgumentException(String.format("%s.%s doesn't have materialized view %s", keyspace, table, name));
+                throw new IllegalArgumentException(String.format("%s.%s doesn't have materialized view %s",
+                                                                 keyspace, table, name));
         }
         if (rebuilt.isEmpty())
             throw new IllegalArgumentException("No views to rebuild.");

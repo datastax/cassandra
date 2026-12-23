@@ -468,7 +468,8 @@ public class AnalyzerEqOperatorSupportTest extends SAITester
         {
             // the index before the views, with a row the view builder adds
             execute("INSERT INTO %s (k, v) VALUES (1, 'Quick fox')");
-            createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex' WITH OPTIONS = {'case_sensitive': false}");
+            createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex' " +
+                        "WITH OPTIONS = {'case_sensitive': false}");
             String keyView = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, v FROM %s " +
                                         "WHERE k IS NOT NULL AND v = 'Quick fox' PRIMARY KEY (v, k)");
             String eqView = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, v FROM %s " +
@@ -485,7 +486,8 @@ public class AnalyzerEqOperatorSupportTest extends SAITester
                                 "WHERE k IS NOT NULL AND v = 'Quick fox' PRIMARY KEY (k)");
             inView = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, v FROM %s " +
                                 "WHERE k IS NOT NULL AND v IN ('Quick fox', 'Lazy fox') PRIMARY KEY (k)");
-            createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex' WITH OPTIONS = {'case_sensitive': false}");
+            createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex' " +
+                        "WITH OPTIONS = {'case_sensitive': false}");
             execute("INSERT INTO %s (k, v) VALUES (1, 'Quick fox')");
             assertViewFilter(keyView, eqView, inView);
         }
@@ -507,7 +509,8 @@ public class AnalyzerEqOperatorSupportTest extends SAITester
         try
         {
             createTable("CREATE TABLE %s (a int, b int, c int, v int, PRIMARY KEY ((a, b), c))");
-            String view = "CREATE MATERIALIZED VIEW %s AS SELECT a, b, c FROM %s WHERE a IN (1, 2) AND b IS NOT NULL AND c = 7 PRIMARY KEY (c, a, b)";
+            String view = "CREATE MATERIALIZED VIEW %s AS SELECT a, b, c FROM %s WHERE a IN (1, 2) AND b IS NOT NULL " +
+                          "AND c = 7 PRIMARY KEY (c, a, b)";
             String before = createView(view);
             execute("INSERT INTO %s (a, b, c, v) VALUES (1, 1, 7, 0)");
             execute("INSERT INTO %s (a, b, c, v) VALUES (1, 1, 8, 0)");
@@ -516,7 +519,9 @@ public class AnalyzerEqOperatorSupportTest extends SAITester
             execute("INSERT INTO %s (a, b, c, v) VALUES (2, 1, 7, 0)");
             execute("INSERT INTO %s (a, b, c, v) VALUES (3, 1, 7, 0)");
             for (String name : new String[]{ before, after })
-                assertRowsIgnoringOrder(execute(format("SELECT a, b FROM %s.%s", KEYSPACE, name)), row(1, 1), row(2, 1));
+                assertRowsIgnoringOrder(execute(format("SELECT a, b FROM %s.%s", KEYSPACE, name)),
+                                        row(1, 1),
+                                        row(2, 1));
         }
         finally
         {
@@ -536,15 +541,18 @@ public class AnalyzerEqOperatorSupportTest extends SAITester
         try (WithProperties properties = new WithProperties().set(MV_ALLOW_FILTERING_NONKEY_COLUMNS_UNSAFE, true))
         {
             createTable("CREATE TABLE %s (k int, b int, c text, v text, PRIMARY KEY (k, b, c))");
-            createIndex("CREATE CUSTOM INDEX ON %s(c) USING 'StorageAttachedIndex' WITH OPTIONS = {'index_analyzer': 'english'}");
-            createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex' WITH OPTIONS = {'index_analyzer': 'english'}");
+            createIndex("CREATE CUSTOM INDEX ON %s(c) USING 'StorageAttachedIndex' " +
+                        "WITH OPTIONS = {'index_analyzer': 'english'}");
+            createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex' " +
+                        "WITH OPTIONS = {'index_analyzer': 'english'}");
             execute("INSERT INTO %s (k, b, c, v) VALUES (1, 1, 'a', 'the')");
             execute("INSERT INTO %s (k, b, c, v) VALUES (2, 1, 'the', 'a')");
             String regularView = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, b, c, v FROM %s " +
                                             "WHERE k IS NOT NULL AND b IS NOT NULL AND c IS NOT NULL AND v = 'the' " +
                                             "PRIMARY KEY (k, b, c)");
             String clusteringView = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, b, c FROM %s " +
-                                               "WHERE k IS NOT NULL AND b IS NOT NULL AND c = 'the' PRIMARY KEY (k, b, c)");
+                                               "WHERE k IS NOT NULL AND b IS NOT NULL AND c = 'the' " +
+                                               "PRIMARY KEY (k, b, c)");
             execute("INSERT INTO %s (k, b, c, v) VALUES (3, 1, 'a', 'the')");
             execute("INSERT INTO %s (k, b, c, v) VALUES (4, 1, 'the', 'a')");
 

@@ -1177,8 +1177,8 @@ public final class DseFixtures
     /**
      * Single DSE nodes with materialized views in keyspace {@code v}, of cluster {@code dse_fixture}, DC {@code dc1},
      * rack {@code rack1} and one token, whose files {@link #viewsNodeDirectory} holds: those of {@code views}, with
-     * views of both formats, and those of {@code views-filtered}, with legacy views that filter on columns outside their
-     * primary key.
+     * views of both formats, and those of {@code views-filtered}, with legacy views that filter on columns outside
+     * their primary key.
      */
     public enum DseViewsNode
     {

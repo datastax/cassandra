@@ -57,8 +57,10 @@ public class DseFormatViewCellDigestTest
         DatabaseDescriptor.daemonInitialization();
         UserType udt = new UserType("ks",
                                     ByteBufferUtil.bytes("udt"),
-                                    Arrays.asList(FieldIdentifier.forUnquoted("a"), FieldIdentifier.forUnquoted("b"), FieldIdentifier.forUnquoted("c")),
-                                    Arrays.<AbstractType<?>>asList(Int32Type.instance, UTF8Type.instance, Int32Type.instance),
+                                    Arrays.asList(FieldIdentifier.forUnquoted("a"), FieldIdentifier.forUnquoted("b"),
+                                                  FieldIdentifier.forUnquoted("c")),
+                                    Arrays.<AbstractType<?>>asList(Int32Type.instance, UTF8Type.instance,
+                                                                   Int32Type.instance),
                                     false);
         hidden = ColumnMetadata.regularColumn("ks", "mv", ".v", Int32Type.instance).withViewFlags(true, true);
         hiddenUdt = ColumnMetadata.regularColumn("ks", "mv", ".u", udt).withViewFlags(true, false);
@@ -74,11 +76,15 @@ public class DseFormatViewCellDigestTest
     public void testDigests()
     {
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
-        assertDigest("c79c26bf7c50c77b8ed1ce2e84adeb84", BufferCell.live(hidden, 1000, ByteBufferUtil.EMPTY_BYTE_BUFFER));
-        assertDigest("361aed1c2171f4d6b909ea33a0f6fdc9", BufferCell.expiring(hidden, 1000, 3600, NOW, ByteBufferUtil.EMPTY_BYTE_BUFFER));
+        assertDigest("c79c26bf7c50c77b8ed1ce2e84adeb84",
+                     BufferCell.live(hidden, 1000, ByteBufferUtil.EMPTY_BYTE_BUFFER));
+        assertDigest("361aed1c2171f4d6b909ea33a0f6fdc9",
+                     BufferCell.expiring(hidden, 1000, 3600, NOW, ByteBufferUtil.EMPTY_BYTE_BUFFER));
         assertDigest("17bfd52a0dd561dec159fa75018188f7", BufferCell.tombstone(hidden, 1000, NOW));
-        assertDigest("f78081946252cb1cffb402c7d9c7de37", BufferCell.live(hiddenUdt, 1000, ByteBufferUtil.EMPTY_BYTE_BUFFER));
-        assertDigest("16c087b5816e6c9a788f81afbc4b0611", BufferCell.expiring(hiddenUdt, 1000, 3600, NOW, ByteBufferUtil.EMPTY_BYTE_BUFFER));
+        assertDigest("f78081946252cb1cffb402c7d9c7de37",
+                     BufferCell.live(hiddenUdt, 1000, ByteBufferUtil.EMPTY_BYTE_BUFFER));
+        assertDigest("16c087b5816e6c9a788f81afbc4b0611",
+                     BufferCell.expiring(hiddenUdt, 1000, 3600, NOW, ByteBufferUtil.EMPTY_BYTE_BUFFER));
         assertDigest("17bfd52a0dd561dec159fa75018188f7", BufferCell.tombstone(hiddenUdt, 1000, NOW));
     }
 

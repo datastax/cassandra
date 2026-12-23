@@ -276,7 +276,8 @@ public class View
     public synchronized void forceRebuild()
     {
         if (baseCfs.keyspace.viewManager.getByName(name) != this)
-            throw new IllegalStateException(String.format("Materialized view %s.%s was dropped", baseCfs.keyspace.getName(), name));
+            throw new IllegalStateException(String.format("Materialized view %s.%s was dropped",
+                                                          baseCfs.keyspace.getName(), name));
         stopBuild();
         SystemKeyspace.setViewRemoved(baseCfs.keyspace.getName(), name);
         build();

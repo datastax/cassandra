@@ -27,6 +27,7 @@ import org.apache.cassandra.Util;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.LivenessInfo;
 import org.apache.cassandra.db.Mutation;
@@ -63,13 +64,21 @@ public class DseFormatViewReadRepairTest extends TestBaseImpl
     @Test
     public void testReadRepairOfRequiredCells() throws Throwable
     {
-        try (Cluster cluster = init(Cluster.build(2).withConfig(config -> config.with(NETWORK, GOSSIP).set("materialized_views_enabled", true)).start()))
+        try (Cluster cluster = init(Cluster.build(2)
+                                           .withConfig(config -> config.with(NETWORK, GOSSIP)
+                                                                       .set("materialized_views_enabled", true))
+                                           .start()))
         {
-            cluster.schemaChange(withKeyspace("CREATE TABLE %s.t (k int, c int, v int, a int, PRIMARY KEY (k, c)) WITH read_repair = 'BLOCKING'"));
+            cluster.schemaChange(withKeyspace("CREATE TABLE %s.t (k int, c int, v int, a int, PRIMARY KEY (k, c)) " +
+                                              "WITH read_repair = 'BLOCKING'"));
             cluster.schemaChange(String.format("CREATE MATERIALIZED VIEW %s.mv AS SELECT k, c, v, a FROM %<s.t " +
-                                               "WHERE k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k, c) WITH read_repair = 'BLOCKING'", KEYSPACE));
+                                               "WHERE k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL PRIMARY KEY " +
+                                               "(v, k, c) WITH read_repair = 'BLOCKING'", KEYSPACE));
             cluster.get(1).runOnInstance(() -> DseFormatViews.toDseFormat(KEYSPACE, "mv"));
-            Util.spinAssertEquals(true, () -> cluster.get(2).callOnInstance(() -> Schema.instance.getView(KEYSPACE, "mv").isDseFormat()), 60);
+            Util.spinAssertEquals(true,
+                                  () -> cluster.get(2).callOnInstance(() -> Schema.instance.getView(KEYSPACE, "mv")
+                                                                                           .isDseFormat()),
+                                  60);
 
             // the same .v on both, a differs
             writeView(cluster.get(1), 1, 10, 1, 10);
@@ -81,8 +90,12 @@ public class DseFormatViewReadRepairTest extends TestBaseImpl
                 node.flush(KEYSPACE);
             Set<String> before = sstables(cluster.get(1));
 
-            assertRows(cluster.coordinator(2).execute(withKeyspace("SELECT a FROM %s.mv WHERE v = 1"), ConsistencyLevel.ALL), row(2));
-            assertRows(cluster.coordinator(2).execute(withKeyspace("SELECT a FROM %s.mv WHERE v = 2"), ConsistencyLevel.ALL), row(3));
+            assertRows(cluster.coordinator(2)
+                              .execute(withKeyspace("SELECT a FROM %s.mv WHERE v = 1"), ConsistencyLevel.ALL),
+                       row(2));
+            assertRows(cluster.coordinator(2)
+                              .execute(withKeyspace("SELECT a FROM %s.mv WHERE v = 2"), ConsistencyLevel.ALL),
+                       row(3));
             cluster.get(1).flush(KEYSPACE);
             assertThat(repairedCells(cluster.get(1), before)).containsExactlyInAnyOrder("1 a@20", "2 .v@30");
         }
@@ -95,16 +108,20 @@ public class DseFormatViewReadRepairTest extends TestBaseImpl
             Row.Builder row = BTreeRow.unsortedBuilder();
             row.newRow(Clustering.make(Int32Type.instance.decompose(1), Int32Type.instance.decompose(1)));
             row.addPrimaryKeyLivenessInfo(LivenessInfo.create(10, FBUtilities.nowInSeconds()));
-            row.addCell(BufferCell.live(view.getColumn(ColumnIdentifier.getInterned(".v", true)), hiddenTimestamp, ByteBufferUtil.EMPTY_BYTE_BUFFER));
-            row.addCell(BufferCell.live(view.getColumn(ColumnIdentifier.getInterned("a", true)), aTimestamp, Int32Type.instance.decompose(a)));
-            new Mutation(PartitionUpdate.singleRowUpdate(view, view.partitioner.decorateKey(Int32Type.instance.decompose(v)), row.build())).apply();
+            row.addCell(BufferCell.live(view.getColumn(ColumnIdentifier.getInterned(".v", true)), hiddenTimestamp,
+                                        ByteBufferUtil.EMPTY_BYTE_BUFFER));
+            row.addCell(BufferCell.live(view.getColumn(ColumnIdentifier.getInterned("a", true)), aTimestamp,
+                                        Int32Type.instance.decompose(a)));
+            DecoratedKey key = view.partitioner.decorateKey(Int32Type.instance.decompose(v));
+            new Mutation(PartitionUpdate.singleRowUpdate(view, key, row.build())).apply();
         });
     }
 
     private static Set<String> sstables(IInvokableInstance node)
     {
         return node.callOnInstance(() -> Keyspace.open(KEYSPACE).getColumnFamilyStore("mv").getLiveSSTables()
-                                                 .stream().map(sstable -> sstable.descriptor.toString()).collect(Collectors.toSet()));
+                                                 .stream().map(sstable -> sstable.descriptor.toString())
+                                                          .collect(Collectors.toSet()));
     }
 
     // the cells of the sstables of the view not in before: what the repairs wrote

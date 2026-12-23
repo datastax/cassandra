@@ -128,7 +128,8 @@ public class DseViewSchemaTest
         assertHiddenColumns(keyspace, "t1_filt_sel");
         assertThat(column(keyspace, "t1_filt_sel", "a").isRequiredForLiveness()).isTrue();
         assertHiddenColumns(keyspace, "t1_two", ".a", true, ".v", true);
-        assertHiddenColumns(keyspace, "t2_keyonly", ".d", false, ".du", false, ".fl", false, ".fu", false, ".l", false, ".ld", false, ".m", false,
+        assertHiddenColumns(keyspace, "t2_keyonly", ".d", false, ".du", false, ".fl", false, ".fu", false, ".l", false,
+                            ".ld", false, ".m", false,
                             ".s", false, ".si", false, ".st", false, ".ti", false, ".tm", false, ".u", false);
         assertThat(column(keyspace, "t2_keyonly", ".l").isComplex()).isTrue();
         assertThat(column(keyspace, "t2_keyonly", ".u").isComplex()).isTrue();
@@ -144,7 +145,9 @@ public class DseViewSchemaTest
         for (ViewMetadata view : keyspace.views)
         {
             if (view.isDseFormat())
-                assertThat(ViewColumns.create(keyspace.tables.getNullable(view.baseTableName), view).differingColumns()).describedAs(view.name()).isEmpty();
+                assertThat(ViewColumns.create(keyspace.tables.getNullable(view.baseTableName), view).differingColumns())
+                    .describedAs(view.name())
+                    .isEmpty();
         }
 
         // the rows of the views in DSE's format are written back as DSE wrote them
@@ -166,15 +169,30 @@ public class DseViewSchemaTest
         {
             if (!view.isDseFormat())
                 continue;
-            for (UntypedResultSet.Row row : executeInternal("SELECT base_table_id, base_table_name, where_clause, include_all_columns, version, id FROM system_schema.views WHERE keyspace_name = 'v' AND view_name = ?", view.name()))
-                rows.add(String.join(" ", view.name(), row.getUUID("base_table_id").toString(), row.getString("base_table_name"), row.getString("where_clause"),
-                                     String.valueOf(row.getBoolean("include_all_columns")), String.valueOf(row.getInt("version")), row.getUUID("id").toString()));
+            for (UntypedResultSet.Row row : executeInternal("SELECT base_table_id, base_table_name, where_clause, " +
+                                                            "include_all_columns, version, id " +
+                                                            "FROM system_schema.views " +
+                                                            "WHERE keyspace_name = 'v' AND view_name = ?",
+                                                            view.name()))
+                rows.add(String.join(" ", view.name(), row.getUUID("base_table_id").toString(),
+                                     row.getString("base_table_name"), row.getString("where_clause"),
+                                     String.valueOf(row.getBoolean("include_all_columns")),
+                                     String.valueOf(row.getInt("version")),
+                                     row.getUUID("id").toString()));
             for (String table : new String[]{ "columns", "hidden_columns" })
             {
-                for (UntypedResultSet.Row row : executeInternal("SELECT * FROM system_schema." + table + " WHERE keyspace_name = 'v' AND table_name = ?", view.name()))
-                    rows.add(String.join(" ", table, view.name(), row.getString("column_name"), ByteBufferUtil.bytesToHex(row.getBytes("column_name_bytes")),
-                                         row.getString("kind"), String.valueOf(row.getInt("position")), row.getString("type"), row.getString("clustering_order"),
-                                         row.has("required_for_liveness") ? String.valueOf(row.getBoolean("required_for_liveness")) : "null"));
+                for (UntypedResultSet.Row row : executeInternal("SELECT * FROM system_schema." + table +
+                                                                " WHERE keyspace_name = 'v' AND table_name = ?",
+                                                                view.name()))
+                    rows.add(String.join(" ", table, view.name(), row.getString("column_name"),
+                                         ByteBufferUtil.bytesToHex(row.getBytes("column_name_bytes")),
+                                         row.getString("kind"),
+                                         String.valueOf(row.getInt("position")),
+                                         row.getString("type"),
+                                         row.getString("clustering_order"),
+                                         row.has("required_for_liveness")
+                                         ? String.valueOf(row.getBoolean("required_for_liveness"))
+                                         : "null"));
             }
         }
         return rows;
@@ -193,7 +211,9 @@ public class DseViewSchemaTest
                 hidden.add(column.name + (column.isRequiredForLiveness() ? " required" : ""));
         }
         assertThat(hidden).describedAs(view).containsExactlyInAnyOrderElementsOf(expected);
-        assertThat(metadata.version).isEqualTo(expected.isEmpty() && view.startsWith("lt") ? ViewMetadata.Version.V0 : ViewMetadata.Version.V1);
+        assertThat(metadata.version).isEqualTo(expected.isEmpty() && view.startsWith("lt")
+                                               ? ViewMetadata.Version.V0
+                                               : ViewMetadata.Version.V1);
     }
 
     private static ColumnMetadata column(KeyspaceMetadata keyspace, String view, String name)
@@ -209,21 +229,33 @@ public class DseViewSchemaTest
         TableMetadata base = keyspace.tables.getNullable("t1");
         ViewMetadata view = keyspace.views.getNullable("t1_two");
 
-        TableMetadata.Builder withoutV = view.metadata.unbuild().removeRegularOrStaticColumn(ColumnIdentifier.getInterned(".v", true));
-        assertThat(ViewColumns.create(base, view.copy(withoutV.build())).differingColumns()).containsExactly(ColumnIdentifier.getInterned(".v", true));
-        TableMetadata withDotV = base.unbuild().addRegularColumn(ColumnIdentifier.getInterned(".v", true), Int32Type.instance).build();
-        assertThat(ViewColumns.create(withDotV, view).differingColumns()).containsExactly(ColumnIdentifier.getInterned(".v", true));
+        TableMetadata.Builder withoutV = view.metadata.unbuild()
+                                             .removeRegularOrStaticColumn(ColumnIdentifier.getInterned(".v", true));
+        assertThat(ViewColumns.create(base, view.copy(withoutV.build())).differingColumns())
+            .containsExactly(ColumnIdentifier.getInterned(".v", true));
+        TableMetadata withDotV = base.unbuild().addRegularColumn(ColumnIdentifier.getInterned(".v", true),
+                                                                 Int32Type.instance).build();
+        assertThat(ViewColumns.create(withDotV, view).differingColumns())
+            .containsExactly(ColumnIdentifier.getInterned(".v", true));
 
         ViewMetadata keyOnlyLists = keyspace.views.getNullable("t2_keyonly");
-        TableMetadata.Builder blobList = keyOnlyLists.metadata.unbuild().removeRegularOrStaticColumn(ColumnIdentifier.getInterned(".l", true));
-        blobList.addColumn(new ColumnMetadata("v", "t2_keyonly", ColumnIdentifier.getInterned(".l", true), BytesType.instance,
-                                              ColumnMetadata.NO_POSITION, ColumnMetadata.Kind.REGULAR, null).withViewFlags(true, false));
-        assertThat(ViewColumns.create(keyspace.tables.getNullable("t2"), keyOnlyLists.copy(blobList.build())).differingColumns())
-        .containsExactly(ColumnIdentifier.getInterned(".l", true));
+        TableMetadata.Builder blobList =
+            keyOnlyLists.metadata.unbuild().removeRegularOrStaticColumn(ColumnIdentifier.getInterned(".l", true));
+        blobList.addColumn(new ColumnMetadata("v",
+                                              "t2_keyonly",
+                                              ColumnIdentifier.getInterned(".l", true),
+                                              BytesType.instance,
+                                              ColumnMetadata.NO_POSITION,
+                                              ColumnMetadata.Kind.REGULAR,
+                                              null).withViewFlags(true, false));
+        assertThat(ViewColumns.create(keyspace.tables.getNullable("t2"), keyOnlyLists.copy(blobList.build()))
+                              .differingColumns())
+            .containsExactly(ColumnIdentifier.getInterned(".l", true));
 
         // DSE adds no hidden column for a static column added to the base after the view
         ViewMetadata keyOnly = keyspace.views.getNullable("t1_keyonly");
-        TableMetadata.Builder withoutS = keyOnly.metadata.unbuild().removeRegularOrStaticColumn(ColumnIdentifier.getInterned(".s", true));
+        TableMetadata.Builder withoutS = keyOnly.metadata.unbuild()
+                                                .removeRegularOrStaticColumn(ColumnIdentifier.getInterned(".s", true));
         assertThat(ViewColumns.create(base, keyOnly.copy(withoutS.build())).differingColumns()).isEmpty();
     }
 
@@ -231,18 +263,26 @@ public class DseViewSchemaTest
     public void testLoadRefusals() throws IOException
     {
         loadSchemaTables(DseViewsNode.DSE_6_8_66);
-        executeInternal("INSERT INTO system_schema.hidden_columns (keyspace_name, table_name, column_name, clustering_order, column_name_bytes, kind, position, type, required_for_liveness) " +
+        executeInternal("INSERT INTO system_schema.hidden_columns (keyspace_name, table_name, column_name, " +
+                        "clustering_order, column_name_bytes, kind, position, type, required_for_liveness) " +
                         "VALUES ('v', 't1_keyonly', 'k', 'none', 0x6b, 'regular', -1, 'int', false)");
-        assertThatThrownBy(SchemaKeyspace::fetchNonSystemKeyspaces).hasMessageContaining("The hidden column k of materialized view v.t1_keyonly has the name of another of its columns");
-        executeInternal("DELETE FROM system_schema.hidden_columns WHERE keyspace_name = 'v' AND table_name = 't1_keyonly' AND column_name = 'k'");
+        assertThatThrownBy(SchemaKeyspace::fetchNonSystemKeyspaces)
+            .hasMessageContaining("The hidden column k of materialized view v.t1_keyonly " +
+                                  "has the name of another of its columns");
+        executeInternal("DELETE FROM system_schema.hidden_columns " +
+                        "WHERE keyspace_name = 'v' AND table_name = 't1_keyonly' AND column_name = 'k'");
 
-        executeInternal("UPDATE system_schema.hidden_columns SET kind = 'static' WHERE keyspace_name = 'v' AND table_name = 't1_keyonly' AND column_name = '.s'");
-        assertThatThrownBy(SchemaKeyspace::fetchNonSystemKeyspaces).hasMessageContaining("The hidden column .s of materialized view v.t1_keyonly isn't a regular column");
-        executeInternal("UPDATE system_schema.hidden_columns SET kind = 'regular' WHERE keyspace_name = 'v' AND table_name = 't1_keyonly' AND column_name = '.s'");
+        executeInternal("UPDATE system_schema.hidden_columns SET kind = 'static' " +
+                        "WHERE keyspace_name = 'v' AND table_name = 't1_keyonly' AND column_name = '.s'");
+        assertThatThrownBy(SchemaKeyspace::fetchNonSystemKeyspaces)
+            .hasMessageContaining("The hidden column .s of materialized view v.t1_keyonly isn't a regular column");
+        executeInternal("UPDATE system_schema.hidden_columns SET kind = 'regular' " +
+                        "WHERE keyspace_name = 'v' AND table_name = 't1_keyonly' AND column_name = '.s'");
 
         executeInternal("UPDATE system_schema.views SET version = 2 WHERE keyspace_name = 'v' AND view_name = 't1_v'");
-        assertThatThrownBy(SchemaKeyspace::fetchNonSystemKeyspaces).isInstanceOf(ConfigurationException.class)
-                                                                    .hasMessageContaining("Materialized view v.t1_v has version 2");
+        assertThatThrownBy(SchemaKeyspace::fetchNonSystemKeyspaces)
+            .isInstanceOf(ConfigurationException.class)
+            .hasMessageContaining("Materialized view v.t1_v has version 2");
     }
 
     @Test
@@ -259,14 +299,18 @@ public class DseViewSchemaTest
                     continue;
                 CellPath path = column.isComplex() ? CellPath.create(pathValue(column)) : null;
                 update(view, BufferCell.live(column, 1, ByteBufferUtil.EMPTY_BYTE_BUFFER, path)).validate();
-                assertThatThrownBy(() -> update(view, BufferCell.live(column, 1, ByteBufferUtil.bytes(1), path)).validate()).isInstanceOf(MarshalException.class);
+                Cell<?> withValue = BufferCell.live(column, 1, ByteBufferUtil.bytes(1), path);
+                assertThatThrownBy(() -> update(view, withValue).validate()).isInstanceOf(MarshalException.class);
                 if (column.type.isUDT() && column.isComplex())
                 {
-                    CellPath outOfRange = CellPath.create(ByteBufferUtil.bytes((short) ((UserType) column.type).size()));
+                    CellPath outOfRange =
+                        CellPath.create(ByteBufferUtil.bytes((short) ((UserType) column.type).size()));
                     Cell<?> outOfRangeCell = BufferCell.live(column, 1, ByteBufferUtil.EMPTY_BYTE_BUFFER, outOfRange);
-                    assertThatThrownBy(() -> update(view, outOfRangeCell).validate()).isInstanceOf(MarshalException.class)
-                                                                                     .hasMessageContaining("out of range");
-                    assertThatThrownBy(() -> update(view, BufferCell.live(column, 1, ByteBufferUtil.EMPTY_BYTE_BUFFER, null)).validate()).isInstanceOf(MarshalException.class);
+                    assertThatThrownBy(() -> update(view, outOfRangeCell).validate())
+                        .isInstanceOf(MarshalException.class)
+                        .hasMessageContaining("out of range");
+                    Cell<?> withoutPath = BufferCell.live(column, 1, ByteBufferUtil.EMPTY_BYTE_BUFFER, null);
+                    assertThatThrownBy(() -> update(view, withoutPath).validate()).isInstanceOf(MarshalException.class);
                 }
             }
         }
@@ -278,7 +322,9 @@ public class DseViewSchemaTest
         Row.Builder row = BTreeRow.unsortedBuilder();
         row.newRow(Clustering.make(ByteBufferUtil.bytes(1)));
         row.addCell(cell);
-        return PartitionUpdate.singleRowUpdate(view, view.partitioner.decorateKey(ByteBufferUtil.bytes(1)), row.build());
+        return PartitionUpdate.singleRowUpdate(view,
+                                               view.partitioner.decorateKey(ByteBufferUtil.bytes(1)),
+                                               row.build());
     }
 
     private static ByteBuffer pathValue(ColumnMetadata column)
@@ -295,10 +341,13 @@ public class DseViewSchemaTest
     {
         loadSchemaTables(DseViewsNode.DSE_6_8_66);
         KeyspaceMetadata keyspace = SchemaKeyspace.fetchNonSystemKeyspaces().getNullable("v");
-        String dropped = "SELECT * FROM system_schema.dropped_columns WHERE keyspace_name = 'v' AND table_name = 'tg_sel'";
+        String dropped = "SELECT * FROM system_schema.dropped_columns " +
+                         "WHERE keyspace_name = 'v' AND table_name = 'tg_sel'";
         assertThat(executeInternal(dropped).isEmpty()).isFalse();
         KeyspaceMetadata withoutView = keyspace.withSwapped(keyspace.views.without("tg_sel"));
-        for (Mutation mutation : SchemaKeyspace.convertSchemaDiffToMutations(Keyspaces.diff(Keyspaces.of(keyspace), Keyspaces.of(withoutView)), FBUtilities.timestampMicros()))
+        Keyspaces.KeyspacesDiff viewDropped = Keyspaces.diff(Keyspaces.of(keyspace), Keyspaces.of(withoutView));
+        long timestamp = FBUtilities.timestampMicros();
+        for (Mutation mutation : SchemaKeyspace.convertSchemaDiffToMutations(viewDropped, timestamp))
             mutation.apply();
         assertThat(executeInternal(dropped).isEmpty()).isTrue();
     }
@@ -314,21 +363,25 @@ public class DseViewSchemaTest
             Collection<Mutation> before = SchemaKeyspace.convertSchemaToMutations();
 
             KeyspaceMetadata after = dropKeyspace ? null : keyspace.withSwapped(keyspace.views.without("pulled_v"));
-            for (Mutation mutation : SchemaKeyspace.convertSchemaDiffToMutations(Keyspaces.diff(Keyspaces.of(keyspace), after == null ? Keyspaces.none() : Keyspaces.of(after)),
-                                                                                  FBUtilities.timestampMicros()))
+            Keyspaces.KeyspacesDiff diff = Keyspaces.diff(Keyspaces.of(keyspace),
+                                                          after == null ? Keyspaces.none() : Keyspaces.of(after));
+            for (Mutation mutation : SchemaKeyspace.convertSchemaDiffToMutations(diff, FBUtilities.timestampMicros()))
                 mutation.apply();
             UUID version = SchemaKeyspace.calculateSchemaDigest();
             Collection<Mutation> pulled = SchemaKeyspace.convertSchemaToMutations();
 
             SchemaKeyspace.truncate();
             before.forEach(Mutation::apply);
-            assertThat(executeInternal("SELECT * FROM system_schema.hidden_columns WHERE keyspace_name = 'pulled'").isEmpty()).isFalse();
+            String pulledHidden = "SELECT * FROM system_schema.hidden_columns WHERE keyspace_name = 'pulled'";
+            assertThat(executeInternal(pulledHidden).isEmpty()).isFalse();
             try (DataOutputBuffer out = new DataOutputBuffer())
             {
                 SchemaMutationsSerializer.instance.serialize(pulled, out, MessagingService.current_version);
-                SchemaMutationsSerializer.instance.deserialize(new DataInputBuffer(out.getData()), MessagingService.current_version).forEach(Mutation::apply);
+                SchemaMutationsSerializer.instance.deserialize(new DataInputBuffer(out.getData()),
+                                                               MessagingService.current_version)
+                                                  .forEach(Mutation::apply);
             }
-            assertThat(executeInternal("SELECT * FROM system_schema.hidden_columns WHERE keyspace_name = 'pulled'").isEmpty()).isTrue();
+            assertThat(executeInternal(pulledHidden).isEmpty()).isTrue();
             assertThat(SchemaKeyspace.calculateSchemaDigest()).isEqualTo(version);
         }
     }
@@ -341,28 +394,38 @@ public class DseViewSchemaTest
     public void testNoHiddenColumnsUpdatesWithoutDseViews()
     {
         KeyspaceMetadata keyspace = mainlineKeyspace("plain");
-        TableId hiddenColumns = Schema.instance.getTableMetadata(SchemaConstants.SCHEMA_KEYSPACE_NAME, SchemaKeyspaceTables.HIDDEN_COLUMNS).id;
+        TableId hiddenColumns = Schema.instance.getTableMetadata(SchemaConstants.SCHEMA_KEYSPACE_NAME,
+                                                                 SchemaKeyspaceTables.HIDDEN_COLUMNS).id;
         List<Mutation> updates = new ArrayList<>();
         updates.add(SchemaKeyspace.makeCreateKeyspaceMutation(keyspace, FBUtilities.timestampMicros()).build());
         KeyspaceMetadata withoutView = keyspace.withSwapped(keyspace.views.without("plain_v"));
-        updates.addAll(SchemaKeyspace.convertSchemaDiffToMutations(Keyspaces.diff(Keyspaces.of(keyspace), Keyspaces.of(withoutView)), FBUtilities.timestampMicros()));
-        updates.addAll(SchemaKeyspace.convertSchemaDiffToMutations(Keyspaces.diff(Keyspaces.of(keyspace), Keyspaces.none()), FBUtilities.timestampMicros()));
+        Keyspaces.KeyspacesDiff viewDropped = Keyspaces.diff(Keyspaces.of(keyspace), Keyspaces.of(withoutView));
+        Keyspaces.KeyspacesDiff keyspaceDropped = Keyspaces.diff(Keyspaces.of(keyspace), Keyspaces.none());
+        updates.addAll(SchemaKeyspace.convertSchemaDiffToMutations(viewDropped, FBUtilities.timestampMicros()));
+        updates.addAll(SchemaKeyspace.convertSchemaDiffToMutations(keyspaceDropped, FBUtilities.timestampMicros()));
         for (Mutation update : updates)
         {
             assertThat(update.getPartitionUpdate(Schema.instance.getTableMetadata(hiddenColumns))).isNull();
             update.apply();
         }
-        for (StorageCompatibilityMode exportMode : new StorageCompatibilityMode[]{ StorageCompatibilityMode.NONE, StorageCompatibilityMode.HCD_1, StorageCompatibilityMode.CASSANDRA_4 })
+        for (StorageCompatibilityMode exportMode : List.of(StorageCompatibilityMode.NONE,
+                                                           StorageCompatibilityMode.HCD_1,
+                                                           StorageCompatibilityMode.CASSANDRA_4))
         {
             DatabaseDescriptor.setStorageCompatibilityMode(exportMode);
             for (Mutation mutation : SchemaKeyspace.convertSchemaToMutations())
-                assertThat(mutation.getPartitionUpdate(Schema.instance.getTableMetadata(hiddenColumns))).describedAs(exportMode.toString()).isNull();
+                assertThat(mutation.getPartitionUpdate(Schema.instance.getTableMetadata(hiddenColumns)))
+                    .describedAs(exportMode.toString())
+                    .isNull();
         }
 
         // a keyspace with a view of DSE's format has its hidden columns deleted with it
         KeyspaceMetadata dse = dseFormatKeyspace("dse");
-        Collection<Mutation> drop = SchemaKeyspace.convertSchemaDiffToMutations(Keyspaces.diff(Keyspaces.of(dse), Keyspaces.none()), FBUtilities.timestampMicros());
-        assertThat(drop.stream().map(m -> m.getPartitionUpdate(Schema.instance.getTableMetadata(hiddenColumns)))).anyMatch(update -> update != null);
+        Collection<Mutation> drop =
+            SchemaKeyspace.convertSchemaDiffToMutations(Keyspaces.diff(Keyspaces.of(dse), Keyspaces.none()),
+                                                        FBUtilities.timestampMicros());
+        assertThat(drop.stream().map(m -> m.getPartitionUpdate(Schema.instance.getTableMetadata(hiddenColumns))))
+            .anyMatch(update -> update != null);
     }
 
     /**
@@ -392,14 +455,16 @@ public class DseViewSchemaTest
             throw new AssertionError(e);
         }
         ViewMetadata viewMetadata = new ViewMetadata(table.id, table.name, false, where, view);
-        return KeyspaceMetadata.create(name, KeyspaceParams.simple(1), Tables.of(table), Views.builder().put(viewMetadata).build(), Types.none(), UserFunctions.none());
+        return KeyspaceMetadata.create(name, KeyspaceParams.simple(1), Tables.of(table),
+                                       Views.builder().put(viewMetadata).build(), Types.none(), UserFunctions.none());
     }
 
     private static KeyspaceMetadata dseFormatKeyspace(String name)
     {
         KeyspaceMetadata keyspace = mainlineKeyspace(name);
         ViewMetadata view = keyspace.views.getNullable(name + "_v");
-        return keyspace.withSwapped(keyspace.views.withSwapped(DseFormatViews.dseFormat(keyspace.tables.getNullable(view.baseTableName), view)));
+        ViewMetadata dseFormat = DseFormatViews.dseFormat(keyspace.tables.getNullable(view.baseTableName), view);
+        return keyspace.withSwapped(keyspace.views.withSwapped(dseFormat));
     }
 
     /** Replaces the rows of the schema tables of this node by those of the DSE node of the fixture. */
@@ -407,7 +472,8 @@ public class DseViewSchemaTest
     {
         SchemaKeyspace.truncate();
         Keyspace schema = Keyspace.open(SchemaConstants.SCHEMA_KEYSPACE_NAME);
-        try (Stream<Path> directories = Files.list(DseFixtures.viewsNodeDirectory(node).resolve(SchemaConstants.SCHEMA_KEYSPACE_NAME)))
+        Path schemaDirectory = DseFixtures.viewsNodeDirectory(node).resolve(SchemaConstants.SCHEMA_KEYSPACE_NAME);
+        try (Stream<Path> directories = Files.list(schemaDirectory))
         {
             for (Path directory : (Iterable<Path>) directories::iterator)
             {
@@ -415,7 +481,8 @@ public class DseViewSchemaTest
                 if (schema.getMetadata().tables.getNullable(table) == null)
                     continue;
                 ColumnFamilyStore cfs = schema.getColumnFamilyStore(table);
-                List<String> failed = cfs.importNewSSTables(Collections.singleton(directory.toString()), false, false, false, false, false, false, true);
+                List<String> failed = cfs.importNewSSTables(Collections.singleton(directory.toString()), false, false,
+                                                            false, false, false, false, true);
                 assertThat(failed).isEmpty();
             }
         }

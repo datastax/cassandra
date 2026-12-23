@@ -63,11 +63,13 @@ public class ViewPairedReplicaDownTest extends TestBaseImpl
             cluster.get(2).shutdown().get();
             ClusterUtils.awaitRingStatus(cluster.get(1), cluster.get(2), "Down");
             cluster.coordinator(1).execute(withKeyspace("INSERT INTO %s.t (k, v) VALUES (?, ?)"), ONE, k, v);
-            await().atMost(1, MINUTES).until(() -> cluster.get(1).callOnInstance(() -> StorageMetrics.totalHints.getCount()) > 0);
+            await().atMost(1, MINUTES)
+                   .until(() -> cluster.get(1).callOnInstance(() -> StorageMetrics.totalHints.getCount()) > 0);
 
             cluster.get(2).startup();
+            String select = withKeyspace("SELECT k FROM %s.mv WHERE v = ?");
             await().atMost(1, MINUTES)
-                   .untilAsserted(() -> assertRows(cluster.get(2).executeInternal(withKeyspace("SELECT k FROM %s.mv WHERE v = ?"), v), row(k)));
+                   .untilAsserted(() -> assertRows(cluster.get(2).executeInternal(select, v), row(k)));
         }
     }
 
@@ -85,15 +87,18 @@ public class ViewPairedReplicaDownTest extends TestBaseImpl
 
             // node 2 is leaving for node 1, which makes node 3 a pending replica of the view row
             cluster.get(1).acceptsOnInstance((InetSocketAddress endpoint) -> {
-                StorageService.instance.getTokenMetadata().addLeavingEndpoint(InetAddressAndPort.getByAddressOverrideDefaults(endpoint.getAddress(), endpoint.getPort()));
+                StorageService.instance.getTokenMetadata()
+                              .addLeavingEndpoint(InetAddressAndPort.getByAddressOverrideDefaults(endpoint.getAddress(),
+                                                                                                  endpoint.getPort()));
                 PendingRangeCalculatorService.instance.update();
                 PendingRangeCalculatorService.instance.blockUntilFinished();
             }).accept(cluster.get(2).broadcastAddress());
 
             IMessageFilters.Filter missed = cluster.filters().verbs(Verb.MUTATION_REQ.id).from(1).to(2).drop();
             cluster.coordinator(1).execute(withKeyspace("INSERT INTO %s.t (k, v) VALUES (?, ?)"), ONE, k, v);
+            String select = withKeyspace("SELECT k FROM %s.mv WHERE v = ?");
             await().atMost(1, MINUTES)
-                   .untilAsserted(() -> assertRows(cluster.get(3).executeInternal(withKeyspace("SELECT k FROM %s.mv WHERE v = ?"), v), row(k)));
+                   .untilAsserted(() -> assertRows(cluster.get(3).executeInternal(select, v), row(k)));
             missed.off();
             await().atMost(1, MINUTES)
                    .untilAsserted(() -> {
@@ -107,7 +112,8 @@ public class ViewPairedReplicaDownTest extends TestBaseImpl
                                throw new RuntimeException(e);
                            }
                        });
-                       assertRows(cluster.get(2).executeInternal(withKeyspace("SELECT k FROM %s.mv WHERE v = ?"), v), row(k));
+                       assertRows(cluster.get(2).executeInternal(withKeyspace("SELECT k FROM %s.mv WHERE v = ?"), v),
+                                  row(k));
                    });
         }
     }
@@ -121,7 +127,8 @@ public class ViewPairedReplicaDownTest extends TestBaseImpl
                                                         .set("write_request_timeout", "1000ms"))
                                       .start(), 1);
         cluster.schemaChange(withKeyspace("CREATE TABLE %s.t (k int PRIMARY KEY, v int)"));
-        cluster.schemaChange(withKeyspace("CREATE MATERIALIZED VIEW %s.mv AS SELECT * FROM %<s.t WHERE k IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k)"));
+        cluster.schemaChange(withKeyspace("CREATE MATERIALIZED VIEW %s.mv AS SELECT * FROM %<s.t WHERE k IS NOT NULL " +
+                                          "AND v IS NOT NULL PRIMARY KEY (v, k)"));
         return cluster;
     }
 
@@ -129,7 +136,8 @@ public class ViewPairedReplicaDownTest extends TestBaseImpl
     {
         return instance.callOnInstance(() -> {
             int key = 0;
-            while (StorageService.instance.getNaturalReplicasForToken(KEYSPACE, "t", String.valueOf(key)).selfIfPresent() == null)
+            while (StorageService.instance.getNaturalReplicasForToken(KEYSPACE, "t",
+                                                                      String.valueOf(key)).selfIfPresent() == null)
                 key++;
             return key;
         });

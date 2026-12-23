@@ -80,10 +80,14 @@ public final class DseViews
         }
         if (!unsupported.isEmpty())
             throw new StartupException(StartupException.ERR_WRONG_CONFIG,
-                                       DseCompatRefusals.refuse("starting with materialized views", NOT_SUPPORTED, unsupported));
+                                       DseCompatRefusals.refuse("starting with materialized views",
+                                                                NOT_SUPPORTED,
+                                                                unsupported));
         if (!unbuilt.isEmpty())
             throw new StartupException(StartupException.ERR_WRONG_CONFIG,
-                                       DseCompatRefusals.refuse("starting with materialized views", NOT_BUILT, unbuilt));
+                                       DseCompatRefusals.refuse("starting with materialized views",
+                                                                NOT_BUILT,
+                                                                unbuilt));
     }
 
     /**
@@ -142,7 +146,8 @@ public final class DseViews
         return null;
     }
 
-    private static boolean anyElement(WhereClause.ExpressionElement element, Predicate<WhereClause.ExpressionElement> predicate)
+    private static boolean anyElement(WhereClause.ExpressionElement element,
+                                      Predicate<WhereClause.ExpressionElement> predicate)
     {
         if (predicate.test(element))
             return true;

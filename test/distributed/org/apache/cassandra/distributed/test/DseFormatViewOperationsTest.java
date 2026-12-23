@@ -67,7 +67,8 @@ public class DseFormatViewOperationsTest extends TestBaseImpl
             init(cluster, 3);
             cluster.schemaChange(withKeyspace("CREATE TABLE %s.t (k int, c int, v int, a int, PRIMARY KEY (k, c))"));
             cluster.schemaChange(withKeyspace("CREATE MATERIALIZED VIEW %s.t_v AS SELECT k, c, v, a FROM %<s.t " +
-                                              "WHERE k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k, c)"));
+                                              "WHERE k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL " +
+                                              "PRIMARY KEY (v, k, c)"));
             cluster.schemaChange(withKeyspace("CREATE MATERIALIZED VIEW %s.t_keyonly AS SELECT k, c FROM %<s.t " +
                                               "WHERE k IS NOT NULL AND c IS NOT NULL PRIMARY KEY (c, k)"));
             cluster.get(1).runOnInstance(() -> {
@@ -75,7 +76,10 @@ public class DseFormatViewOperationsTest extends TestBaseImpl
                 DseFormatViews.toDseFormat(KEYSPACE, "t_keyonly");
             });
             for (IInvokableInstance node : cluster)
-                Util.spinAssertEquals(true, () -> node.callOnInstance(() -> Schema.instance.getView(KEYSPACE, "t_keyonly").isDseFormat()), 60);
+                Util.spinAssertEquals(true,
+                                      () -> node.callOnInstance(() -> Schema.instance.getView(KEYSPACE, "t_keyonly")
+                                                                                     .isDseFormat()),
+                                      60);
 
             Map<Integer, Object[]> expected = new TreeMap<>();
             write(cluster, expected, 1, 0, 20, ConsistencyLevel.ALL);
@@ -113,17 +117,20 @@ public class DseFormatViewOperationsTest extends TestBaseImpl
     }
 
     /**
-     * Writes the base rows of keys {@code from} to {@code to}, then moves the view key of the first, and records the base
-     * rows in {@code expected}.
+     * Writes the base rows of keys {@code from} to {@code to}, then moves the view key of the first, and records the
+     * base rows in {@code expected}.
      */
-    private static void write(Cluster cluster, Map<Integer, Object[]> expected, int coordinator, int from, int to, ConsistencyLevel consistency)
+    private static void write(Cluster cluster, Map<Integer, Object[]> expected, int coordinator, int from, int to,
+                              ConsistencyLevel consistency)
     {
         for (int k = from; k < to; k++)
         {
-            cluster.coordinator(coordinator).execute(withKeyspace("INSERT INTO %s.t (k, c, v, a) VALUES (?, ?, ?, ?)"), consistency, k, k % 3, k * 10, k);
+            cluster.coordinator(coordinator).execute(withKeyspace("INSERT INTO %s.t (k, c, v, a) VALUES (?, ?, ?, ?)"),
+                                                     consistency, k, k % 3, k * 10, k);
             expected.put(k, new Object[]{ k, k % 3, k * 10, k });
         }
-        cluster.coordinator(coordinator).execute(withKeyspace("UPDATE %s.t SET v = ? WHERE k = ? AND c = ?"), consistency, to * 100, from, from % 3);
+        cluster.coordinator(coordinator).execute(withKeyspace("UPDATE %s.t SET v = ? WHERE k = ? AND c = ?"),
+                                                 consistency, to * 100, from, from % 3);
         expected.put(from, new Object[]{ from, from % 3, to * 100, from });
     }
 
@@ -140,16 +147,24 @@ public class DseFormatViewOperationsTest extends TestBaseImpl
             Object[][] keys = owned(instance, "t_keyonly", 1, expected.values());
             for (int i = 0; i < keys.length; i++)
                 keys[i] = new Object[]{ keys[i][0], keys[i][1] };
-            assertThat(Arrays.asList(instance.executeInternal(withKeyspace("SELECT k, c, v, a FROM %s.t")))).describedAs("node " + node + " t").containsExactlyInAnyOrder(base);
-            await().atMost(1, MINUTES).untilAsserted(() -> assertThat(Arrays.asList(instance.executeInternal(withKeyspace("SELECT k, c, v, a FROM %s.t_v"))))
-                                                           .describedAs("node " + node + " t_v").containsExactlyInAnyOrder(byV));
-            await().atMost(1, MINUTES).untilAsserted(() -> assertThat(Arrays.asList(instance.executeInternal(withKeyspace("SELECT k, c FROM %s.t_keyonly"))))
-                                                           .describedAs("node " + node + " t_keyonly").containsExactlyInAnyOrder(keys));
+            assertThat(Arrays.asList(instance.executeInternal(withKeyspace("SELECT k, c, v, a FROM %s.t"))))
+                .describedAs("node " + node + " t")
+                .containsExactlyInAnyOrder(base);
+            await().atMost(1, MINUTES).untilAsserted(() -> {
+                Object[][] rows = instance.executeInternal(withKeyspace("SELECT k, c, v, a FROM %s.t_v"));
+                assertThat(Arrays.asList(rows)).describedAs("node " + node + " t_v").containsExactlyInAnyOrder(byV);
+            });
+            await().atMost(1, MINUTES).untilAsserted(() -> {
+                Object[][] rows = instance.executeInternal(withKeyspace("SELECT k, c FROM %s.t_keyonly"));
+                assertThat(Arrays.asList(rows)).describedAs("node " + node + " t_keyonly")
+                                               .containsExactlyInAnyOrder(keys);
+            });
         }
     }
 
     // the base rows whose partition of the table, keyed by their int column at partitionKey, the node replicates
-    private static Object[][] owned(IInvokableInstance instance, String table, int partitionKey, Collection<Object[]> rows)
+    private static Object[][] owned(IInvokableInstance instance, String table, int partitionKey,
+                                    Collection<Object[]> rows)
     {
         List<Integer> values = new ArrayList<>();
         for (Object[] row : rows)
@@ -158,7 +173,9 @@ public class DseFormatViewOperationsTest extends TestBaseImpl
             List<Integer> result = new ArrayList<>();
             for (int value : values)
             {
-                if (StorageService.instance.getNaturalReplicasForToken(KEYSPACE, table, String.valueOf(value)).endpoints().contains(FBUtilities.getBroadcastAddressAndPort()))
+                if (StorageService.instance.getNaturalReplicasForToken(KEYSPACE, table, String.valueOf(value))
+                                           .endpoints()
+                                           .contains(FBUtilities.getBroadcastAddressAndPort()))
                     result.add(value);
             }
             return result;

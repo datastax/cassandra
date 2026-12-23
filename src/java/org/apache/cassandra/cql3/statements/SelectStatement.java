@@ -1081,7 +1081,9 @@ public class SelectStatement implements CQLStatement.SingleKeyspaceCqlStatement
     {
         QueryOptions options = QueryOptions.forInternalCalls(Collections.emptyList());
         ClientState state = ClientState.forInternalCalls();
-        ColumnFilter columnFilter = allColumns ? ColumnFilter.all(table) : selection.newSelectors(options).getColumnFilter();
+        ColumnFilter columnFilter = allColumns
+                                    ? ColumnFilter.all(table)
+                                    : selection.newSelectors(options).getColumnFilter();
         ClusteringIndexFilter filter = makeClusteringIndexFilter(options, state, columnFilter);
         RowFilter rowFilter = getRowFilter(options, state, IndexRegistry.EMPTY);
         return SinglePartitionReadCommand.create(table, nowInSec, columnFilter, rowFilter, DataLimits.NONE, key, filter, null);

@@ -84,7 +84,8 @@ public class RepairedDataInfoTest
     @Test
     public void withTrackingAppliesRepairedDataCounter()
     {
-        DataLimits.Counter counter = DataLimits.cqlLimits(15).newCounter(nowInSec, false, false, RowPurger.PURGE_EMPTY_ROWS).onlyCount();
+        DataLimits.Counter counter = DataLimits.cqlLimits(15).newCounter(nowInSec, false, false,
+                                                                         RowPurger.PURGE_EMPTY_ROWS).onlyCount();
         RepairedDataInfo info = new RepairedDataInfo(counter);
         info.prepare(cfs, nowInSec, Integer.MAX_VALUE);
         UnfilteredRowIterator[] partitions = new UnfilteredRowIterator[3];

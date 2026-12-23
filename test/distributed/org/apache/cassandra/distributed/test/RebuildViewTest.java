@@ -20,6 +20,7 @@ import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.Clustering;
+import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.LivenessInfo;
 import org.apache.cassandra.db.Mutation;
@@ -55,14 +56,16 @@ public class RebuildViewTest extends TestBaseImpl
     public void testRebuildView() throws Throwable
     {
         try (Cluster cluster = init(Cluster.build(1)
-                                           .withConfig(c -> c.with(NETWORK, GOSSIP).set("materialized_views_enabled", true))
+                                           .withConfig(c -> c.with(NETWORK, GOSSIP)
+                                                             .set("materialized_views_enabled", true))
                                            .start()))
         {
             IInvokableInstance node = cluster.get(1);
             cluster.schemaChange(withKeyspace("CREATE TABLE %s.t (k int PRIMARY KEY, v int)"));
             cluster.schemaChange(withKeyspace("CREATE TABLE %s.plain (k int PRIMARY KEY)"));
             for (String view : new String[]{ "mv1", "mv2" })
-                cluster.schemaChange(withKeyspace("CREATE MATERIALIZED VIEW %s." + view + " AS SELECT * FROM %<s.t WHERE k IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k)"));
+                cluster.schemaChange(withKeyspace("CREATE MATERIALIZED VIEW %s." + view + " AS SELECT * FROM %<s.t " +
+                                                  "WHERE k IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k)"));
             for (int k = 0; k < 3; k++)
                 cluster.coordinator(1).execute(withKeyspace("INSERT INTO %s.t (k, v) VALUES (?, ?)"), ALL, k, k * 10);
 
@@ -84,15 +87,20 @@ public class RebuildViewTest extends TestBaseImpl
                 TableMetadata mv1 = Schema.instance.getTableMetadata(KEYSPACE, "mv1");
                 Row.Builder row = BTreeRow.unsortedBuilder();
                 row.newRow(Clustering.make(Int32Type.instance.decompose(99)));
-                row.addPrimaryKeyLivenessInfo(LivenessInfo.create(FBUtilities.timestampMicros(), FBUtilities.nowInSeconds()));
-                new Mutation(PartitionUpdate.singleRowUpdate(mv1, mv1.partitioner.decorateKey(Int32Type.instance.decompose(990)), row.build())).apply();
+                row.addPrimaryKeyLivenessInfo(LivenessInfo.create(FBUtilities.timestampMicros(),
+                                                                  FBUtilities.nowInSeconds()));
+                DecoratedKey key = mv1.partitioner.decorateKey(Int32Type.instance.decompose(990));
+                new Mutation(PartitionUpdate.singleRowUpdate(mv1, key, row.build())).apply();
             });
             node.nodetoolResult("rebuild_view", KEYSPACE, "t").asserts().success();
-            await().atMost(1, MINUTES).until(() -> node.callOnInstance(() -> SystemKeyspace.isViewBuilt(KEYSPACE, "mv1") && SystemKeyspace.isViewBuilt(KEYSPACE, "mv2")));
+            await().atMost(1, MINUTES)
+                   .until(() -> node.callOnInstance(() -> SystemKeyspace.isViewBuilt(KEYSPACE, "mv1") &&
+                                                          SystemKeyspace.isViewBuilt(KEYSPACE, "mv2")));
             for (String view : new String[]{ "mv1", "mv2" })
             {
                 for (int k = 0; k < 3; k++)
-                    assertRows(node.executeInternal(withKeyspace("SELECT k FROM %s." + view + " WHERE v = ?"), k * 10), row(k));
+                    assertRows(node.executeInternal(withKeyspace("SELECT k FROM %s." + view + " WHERE v = ?"), k * 10),
+                               row(k));
             }
             assertRows(node.executeInternal(withKeyspace("SELECT k FROM %s.mv1 WHERE v = 990")), row(99));
             // a JMX client's null list of views
@@ -100,20 +108,26 @@ public class RebuildViewTest extends TestBaseImpl
                 .startsWith("Start rebuilding 2 materialized views: ").contains(KEYSPACE + ".mv1", KEYSPACE + ".mv2");
 
             node.nodetoolResult("rebuild_view", KEYSPACE, "nosuch").asserts().failure().errorContains("Unknown table");
-            node.nodetoolResult("rebuild_view", KEYSPACE, "mv1").asserts().failure().errorContains("Expected table name, but got materialized view: mv1");
-            node.nodetoolResult("rebuild_view", KEYSPACE, "t", "nosuch").asserts().failure().errorContains("doesn't have materialized view nosuch");
-            node.nodetoolResult("rebuild_view", KEYSPACE, "plain").asserts().failure().errorContains("No views to rebuild.");
+            node.nodetoolResult("rebuild_view", KEYSPACE, "mv1").asserts().failure()
+                .errorContains("Expected table name, but got materialized view: mv1");
+            node.nodetoolResult("rebuild_view", KEYSPACE, "t", "nosuch").asserts().failure()
+                .errorContains("doesn't have materialized view nosuch");
+            node.nodetoolResult("rebuild_view", KEYSPACE, "plain").asserts().failure()
+                .errorContains("No views to rebuild.");
 
             String mode = node.callOnInstance(() -> DatabaseDescriptor.getStorageCompatibilityMode().name());
             node.runOnInstance(() -> DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8));
             try
             {
                 node.nodetoolResult("rebuild_view", KEYSPACE, "t").asserts().failure()
-                    .errorContains("refuses rebuild_view: it is not available while the upgrade from DSE is in progress");
+                    .errorContains("refuses rebuild_view: " +
+                                   "it is not available while the upgrade from DSE is in progress");
             }
             finally
             {
-                node.runOnInstance(() -> DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.valueOf(mode)));
+                node.runOnInstance(() -> {
+                    DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.valueOf(mode));
+                });
             }
         }
     }

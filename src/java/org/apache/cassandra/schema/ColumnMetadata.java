@@ -383,7 +383,8 @@ public final class ColumnMetadata extends ColumnSpecification implements Selecta
 
     public ColumnMetadata copy()
     {
-        return new ColumnMetadata(ksName, cfName, name, type, position, kind, mask, isDropped, sythenticSourceColumn, isHidden, isRequiredForLiveness);
+        return new ColumnMetadata(ksName, cfName, name, type, position, kind, mask, isDropped, sythenticSourceColumn,
+                                  isHidden, isRequiredForLiveness);
     }
 
     public ColumnMetadata withNewKeyspace(String newKeyspace, Types udts)
@@ -393,17 +394,20 @@ public final class ColumnMetadata extends ColumnSpecification implements Selecta
 
     public ColumnMetadata withNewName(ColumnIdentifier newName)
     {
-        return new ColumnMetadata(ksName, cfName, newName, type, position, kind, mask, isDropped, sythenticSourceColumn, isHidden, isRequiredForLiveness);
+        return new ColumnMetadata(ksName, cfName, newName, type, position, kind, mask, isDropped, sythenticSourceColumn,
+                                  isHidden, isRequiredForLiveness);
     }
 
     public ColumnMetadata withNewType(AbstractType<?> newType)
     {
-        return new ColumnMetadata(ksName, cfName, name, newType, position, kind, mask, isDropped, sythenticSourceColumn, isHidden, isRequiredForLiveness);
+        return new ColumnMetadata(ksName, cfName, name, newType, position, kind, mask, isDropped, sythenticSourceColumn,
+                                  isHidden, isRequiredForLiveness);
     }
 
     public ColumnMetadata withNewMask(@Nullable ColumnMask newMask)
     {
-        return new ColumnMetadata(ksName, cfName, name, type, position, kind, newMask, isDropped, sythenticSourceColumn, isHidden, isRequiredForLiveness);
+        return new ColumnMetadata(ksName, cfName, name, type, position, kind, newMask, isDropped, sythenticSourceColumn,
+                                  isHidden, isRequiredForLiveness);
     }
 
     /**
@@ -412,7 +416,8 @@ public final class ColumnMetadata extends ColumnSpecification implements Selecta
      */
     public ColumnMetadata withViewFlags(boolean hidden, boolean requiredForLiveness)
     {
-        return new ColumnMetadata(ksName, cfName, name, type, position, kind, mask, isDropped, sythenticSourceColumn, hidden, requiredForLiveness);
+        return new ColumnMetadata(ksName, cfName, name, type, position, kind, mask, isDropped, sythenticSourceColumn,
+                                  hidden, requiredForLiveness);
     }
 
     /**
@@ -645,7 +650,9 @@ public final class ColumnMetadata extends ColumnSpecification implements Selecta
         if (cell.isTombstone() || isHidden)
         {
             if (cell.valueSize() > 0)
-                throw new MarshalException(cell.isTombstone() ? "A tombstone should not have a value" : "A cell of a hidden column should not have a value");
+                throw new MarshalException(cell.isTombstone()
+                                           ? "A tombstone should not have a value"
+                                           : "A cell of a hidden column should not have a value");
             if (!cell.isTombstone() && type instanceof TupleType && type.isMultiCell())
                 ((TupleType) type).fieldPosition(cell.path());
             else if (cell.path() != null)

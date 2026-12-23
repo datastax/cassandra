@@ -65,7 +65,8 @@ public final class ViewColumns
             filtered.remove(viewColumn.name);
         this.filteredNonPrimaryKeyColumns = Collections.unmodifiableSet(filtered);
 
-        this.hasLivenessColumns = !regularBaseColumnsInViewPrimaryKey.isEmpty() || !filteredNonPrimaryKeyColumns.isEmpty();
+        this.hasLivenessColumns = !regularBaseColumnsInViewPrimaryKey.isEmpty()
+                                  || !filteredNonPrimaryKeyColumns.isEmpty();
     }
 
     /**
@@ -84,7 +85,9 @@ public final class ViewColumns
     }
 
     // the relations of nested parentheses too
-    private static void addFilteredColumns(WhereClause.ExpressionElement element, Set<ColumnIdentifier> filtered, boolean withIsNot)
+    private static void addFilteredColumns(WhereClause.ExpressionElement element,
+                                           Set<ColumnIdentifier> filtered,
+                                           boolean withIsNot)
     {
         for (Relation relation : element.relations())
         {
@@ -172,9 +175,9 @@ public final class ViewColumns
 
     /**
      * The columns that the view stores, or that DSE derives from its definition and its base table, and that the other
-     * hasn't or has with other flags or another type, other than a missing hidden column of a static base column the view
-     * doesn't select, which DSE doesn't add when the base gets the column after the view, and the hidden columns whose
-     * name a base column has. Empty if there are none.
+     * hasn't or has with other flags or another type, other than a missing hidden column of a static base column the
+     * view doesn't select, which DSE doesn't add when the base gets the column after the view, and the hidden columns
+     * whose name a base column has. Empty if there are none.
      */
     public Set<ColumnIdentifier> differingColumns()
     {
@@ -195,8 +198,9 @@ public final class ViewColumns
         }
         for (ColumnMetadata missing : expected.values())
         {
+            String baseName = missing.name.toString().substring(HIDDEN_COLUMN_PREFIX.length());
             ColumnMetadata baseColumn = missing.isHidden()
-                                        ? base.getColumn(ColumnIdentifier.getInterned(missing.name.toString().substring(HIDDEN_COLUMN_PREFIX.length()), true))
+                                        ? base.getColumn(ColumnIdentifier.getInterned(baseName, true))
                                         : null;
             if (baseColumn == null || !baseColumn.isStatic())
                 differing.add(missing.name);
@@ -216,14 +220,21 @@ public final class ViewColumns
             if (viewColumn.isHidden())
                 continue;
             ColumnMetadata baseColumn = base.getColumn(viewColumn.name);
-            boolean required = baseColumn != null && !viewColumn.isPrimaryKeyColumn() && isFilteredNonPrimaryKey(baseColumn);
+            boolean required = baseColumn != null
+                               && !viewColumn.isPrimaryKeyColumn()
+                               && isFilteredNonPrimaryKey(baseColumn);
             columns.add(viewColumn.withViewFlags(false, required));
         }
         for (ColumnMetadata baseColumn : base.columns())
         {
             if (hasHiddenColumn(baseColumn))
-                columns.add(new ColumnMetadata(view.metadata.keyspace, view.metadata.name, hiddenColumnName(baseColumn.name), baseColumn.type,
-                                               ColumnMetadata.NO_POSITION, ColumnMetadata.Kind.REGULAR, null)
+                columns.add(new ColumnMetadata(view.metadata.keyspace,
+                                               view.metadata.name,
+                                               hiddenColumnName(baseColumn.name),
+                                               baseColumn.type,
+                                               ColumnMetadata.NO_POSITION,
+                                               ColumnMetadata.Kind.REGULAR,
+                                               null)
                             .withViewFlags(true, isRequiredForLiveness(baseColumn)));
         }
         return columns;

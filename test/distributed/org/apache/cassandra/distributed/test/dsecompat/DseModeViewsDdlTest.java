@@ -47,9 +47,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @Category(SlowDseUpgradeTests.class)
 public class DseModeViewsDdlTest extends TestBaseImpl
 {
-    private static final String[] ALL_VIEWS = { "t1_v", "t1_keyonly", "t1_sub", "t1_filt", "t1_filt_sel", "t1_two", "t1_vf",
-                                                "lt_v", "lt_sub", "lt_keyonly", "t2_keyonly", "t2_ti", "tg_sub", "tg_sel",
-                                                "tadd_all", "tadd_sub", "tadd_a" };
+    private static final String[] ALL_VIEWS = { "t1_v", "t1_keyonly", "t1_sub", "t1_filt", "t1_filt_sel", "t1_two",
+                                                "t1_vf", "lt_v", "lt_sub", "lt_keyonly", "t2_keyonly", "t2_ti",
+                                                "tg_sub", "tg_sel", "tadd_all", "tadd_sub", "tadd_a" };
 
     // refused in the DSE modes, as every schema change, and taken once the node runs UPGRADING
     private static final List<String> VIEW_CHANGES = List.of("ALTER TABLE v.tadd ADD m int",
@@ -57,7 +57,10 @@ public class DseModeViewsDdlTest extends TestBaseImpl
                                                              "ALTER MATERIALIZED VIEW v.t1_v WITH comment = 'changed'",
                                                              "ALTER TYPE v.addr ADD zip int",
                                                              "DROP MATERIALIZED VIEW v.rt1_vf",
-                                                             "CREATE MATERIALIZED VIEW v.tadd_new AS SELECT k, c FROM v.tadd WHERE k IS NOT NULL AND c IS NOT NULL PRIMARY KEY (c, k)",
+                                                             "CREATE MATERIALIZED VIEW v.tadd_new AS " +
+                                                             "SELECT k, c FROM v.tadd " +
+                                                             "WHERE k IS NOT NULL AND c IS NOT NULL " +
+                                                             "PRIMARY KEY (c, k)",
                                                              "DROP KEYSPACE v");
 
     @After
@@ -69,8 +72,8 @@ public class DseModeViewsDdlTest extends TestBaseImpl
 
     /**
      * A node in DSE_6_8 on the files of a DSE node with views of both formats reads and compacts the views as DSE does,
-     * and refuses changes of views and of their base tables as every schema change; in UPGRADING it reads them alike and
-     * takes the changes.
+     * and refuses changes of views and of their base tables as every schema change; in UPGRADING it reads them alike
+     * and takes the changes.
      */
     @Test
     public void testDseModes() throws Throwable

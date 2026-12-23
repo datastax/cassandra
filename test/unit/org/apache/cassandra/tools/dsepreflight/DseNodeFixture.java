@@ -337,7 +337,9 @@ final class DseNodeFixture
         write(format, keyspace, table, metadata, updates);
     }
 
-    /** Writes the built markers of {@code views} of {@code keyspace} in {@code system.built_views}, as DSE writes them. */
+    /**
+     * Writes the built markers of {@code views} of {@code keyspace} in {@code system.built_views}, as DSE writes them.
+     */
     void writeBuiltViews(String keyspace, String... views) throws IOException
     {
         Files.createDirectories(data.resolve("system").resolve("built_views-4b3c50a9ea873d7691016dbc9c38494a"));

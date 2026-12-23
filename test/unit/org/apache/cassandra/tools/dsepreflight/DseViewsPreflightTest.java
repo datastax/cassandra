@@ -89,16 +89,21 @@ public class DseViewsPreflightTest
         // views of DSE's format with a hidden column missing, of another type, with another required flag, and a
         // selected column with another required flag
         executeInternal("DELETE FROM " + hidden + "'t1_v' AND column_name = '.v'");
-        executeInternal("UPDATE " + hidden.replace(" WHERE", " SET type = 'text' WHERE") + "'t1_filt' AND column_name = '.a'");
-        executeInternal("UPDATE " + hidden.replace(" WHERE", " SET required_for_liveness = false WHERE") + "'t1_two' AND column_name = '.v'");
+        executeInternal("UPDATE " + hidden.replace(" WHERE", " SET type = 'text' WHERE") +
+                        "'t1_filt' AND column_name = '.a'");
+        executeInternal("UPDATE " + hidden.replace(" WHERE", " SET required_for_liveness = false WHERE") +
+                        "'t1_two' AND column_name = '.v'");
         executeInternal("UPDATE system_schema.columns SET required_for_liveness = false " +
                         "WHERE keyspace_name = 'v' AND table_name = 't1_filt_sel' AND column_name = 'a'");
         // a legacy view with two regular base columns in its primary key
-        executeInternal(views + "'k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL AND a IS NOT NULL'" + view + "'rlt_v'");
-        executeInternal("UPDATE system_schema.columns SET kind = 'clustering', position = 2, clustering_order = 'asc' " +
+        executeInternal(views + "'k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL AND a IS NOT NULL'" + view +
+                        "'rlt_v'");
+        executeInternal("UPDATE system_schema.columns SET kind = 'clustering', position = 2, " +
+                        "clustering_order = 'asc' " +
                         "WHERE keyspace_name = 'v' AND table_name = 'rlt_v' AND column_name = 'a'");
         // filters with LIKE, with OR, and on a column the base table doesn't have
-        executeInternal(views + "'k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL AND v LIKE ''1%'''" + view + "'lt_v'");
+        executeInternal(views + "'k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL AND v LIKE ''1%'''" + view +
+                        "'lt_v'");
         executeInternal(views + "'(k IS NOT NULL OR c IS NOT NULL) AND c IS NOT NULL'" + view + "'rlt_keyonly'");
         executeInternal(views + "'k IS NOT NULL AND c IS NOT NULL AND gone IS NOT NULL'" + view + "'rt1_sub'");
         Util.flush(Keyspace.open(SchemaConstants.SCHEMA_KEYSPACE_NAME));

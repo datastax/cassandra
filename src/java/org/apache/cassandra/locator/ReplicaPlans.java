@@ -485,10 +485,20 @@ public class ReplicaPlans
      */
     public static ReplicaPlan.ForWrite forViewWrite(Keyspace keyspace, ReplicaLayout.ForTokenWrite liveAndDown)
     {
-        return forWrite(keyspace, ConsistencyLevel.ONE, liveAndDown, liveAndDown.filter(IFailureDetector.isReplicaAlive), writeAll, false);
+        return forWrite(keyspace,
+                        ConsistencyLevel.ONE,
+                        liveAndDown,
+                        liveAndDown.filter(IFailureDetector.isReplicaAlive),
+                        writeAll,
+                        false);
     }
 
-    private static ReplicaPlan.ForWrite forWrite(Keyspace keyspace, ConsistencyLevel consistencyLevel, ReplicaLayout.ForTokenWrite liveAndDown, ReplicaLayout.ForTokenWrite live, Selector selector, boolean checkAvailability) throws UnavailableException
+    private static ReplicaPlan.ForWrite forWrite(Keyspace keyspace,
+                                                 ConsistencyLevel consistencyLevel,
+                                                 ReplicaLayout.ForTokenWrite liveAndDown,
+                                                 ReplicaLayout.ForTokenWrite live,
+                                                 Selector selector,
+                                                 boolean checkAvailability) throws UnavailableException
     {
         // used by CNDB to filter out write replicas
         IEndpointSnitch endpointSnitch = DatabaseDescriptor.getEndpointSnitch();
@@ -498,7 +508,10 @@ public class ReplicaPlans
         AbstractReplicationStrategy replicationStrategy = liveAndDown.replicationStrategy();
         EndpointsForToken contacts = selector.select(consistencyLevel, liveAndDown, live);
         if (checkAvailability)
-            assureSufficientLiveReplicasForWrite(replicationStrategy, consistencyLevel, live.all(), liveAndDown.pending());
+            assureSufficientLiveReplicasForWrite(replicationStrategy,
+                                                 consistencyLevel,
+                                                 live.all(),
+                                                 liveAndDown.pending());
         return new ReplicaPlan.ForWrite(keyspace, replicationStrategy, consistencyLevel, liveAndDown.pending(), liveAndDown.all(), live.all(), contacts);
     }
 

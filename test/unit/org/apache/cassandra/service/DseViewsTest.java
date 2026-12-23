@@ -51,13 +51,15 @@ public class DseViewsTest extends ViewAbstractTest
     public void testBuiltMarker() throws Throwable
     {
         createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
-        String view = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, v FROM %s WHERE k IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k)");
+        String view = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, v FROM %s " +
+                                 "WHERE k IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k)");
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_6_8);
         assertThat(refusal()).isNull();
 
         execute("DELETE FROM system.built_views WHERE keyspace_name = ? AND view_name = ?", keyspace(), view);
-        assertThat(refusal()).isEqualTo("storage_compatibility_mode DSE_6_8 refuses starting with materialized views: this node has " +
-                                        "not finished building them; let their builds finish on DSE as the preflight report says; " +
+        assertThat(refusal()).isEqualTo("storage_compatibility_mode DSE_6_8 refuses starting with " +
+                                        "materialized views: this node has not finished building them; " +
+                                        "let their builds finish on DSE as the preflight report says; " +
                                         "found: [materialized view " + keyspace() + '.' + view + ']');
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.UPGRADING);
         assertThat(refusal()).isNull();

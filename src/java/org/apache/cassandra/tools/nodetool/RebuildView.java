@@ -26,16 +26,20 @@ import org.apache.cassandra.tools.NodeTool;
 
 import static com.google.common.base.Preconditions.checkArgument;
 
-@Command(name = "rebuild_view", description = "Build materialized views of a table again from this node's base data, without removing their rows")
+@Command(name = "rebuild_view",
+         description = "Build materialized views of a table again from this node's base data, " +
+                       "without removing their rows")
 public class RebuildView extends NodeTool.NodeToolCmd
 {
-    @Arguments(usage = "<keyspace> <table> [<view>...]", description = "The keyspace and table, then the views to build again (all of the table's by default)")
+    @Arguments(usage = "<keyspace> <table> [<view>...]",
+               description = "The keyspace and table, then the views to build again (all of the table's by default)")
     private List<String> args = new ArrayList<>();
 
     @Override
     public void execute(NodeProbe probe)
     {
         checkArgument(args.size() >= 2, "rebuild_view requires keyspace and table name arguments");
-        probe.output().out.println(probe.rebuildView(args.get(0), args.get(1), new ArrayList<>(args.subList(2, args.size()))));
+        List<String> views = new ArrayList<>(args.subList(2, args.size()));
+        probe.output().out.println(probe.rebuildView(args.get(0), args.get(1), views));
     }
 }

@@ -124,8 +124,9 @@ public class DseModeFilteredViewsTest extends TestBaseImpl
                     moved.add(withWriteKey(statement, writeKey(statement) + offset));
                 replay(cluster, moved);
                 for (String view : FILTERED_VIEWS)
-                    assertThat(rowsOfKeys(namedRows(cluster, "rf" + view), MEMBERSHIP_KEYS, offset)).describedAs(phase + ' ' + view)
-                                                                                                    .containsExactlyInAnyOrderElementsOf(rowsOfKeys(dseRows.get("f" + view), MEMBERSHIP_KEYS, 0));
+                    assertThat(rowsOfKeys(namedRows(cluster, "rf" + view), MEMBERSHIP_KEYS, offset))
+                        .describedAs(phase + ' ' + view)
+                        .containsExactlyInAnyOrderElementsOf(rowsOfKeys(dseRows.get("f" + view), MEMBERSHIP_KEYS, 0));
             }
         }
     }

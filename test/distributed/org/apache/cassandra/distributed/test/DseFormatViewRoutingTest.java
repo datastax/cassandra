@@ -30,6 +30,7 @@ import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.view.DseFormatViews;
 import org.apache.cassandra.db.view.ViewUtils;
 import org.apache.cassandra.dht.IPartitioner;
+import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
@@ -63,11 +64,21 @@ public class DseFormatViewRoutingTest extends TestBaseImpl
         {
             cluster.schemaChange(withKeyspace("CREATE TABLE %s.t (k int, c int, v int, b int, PRIMARY KEY (k, c))"));
             for (String view : new String[]{ "dse_v", "mainline_v" })
-                cluster.schemaChange(String.format("CREATE MATERIALIZED VIEW %1$s.%2$s AS SELECT k, c, v, b FROM %1$s.t " +
-                                                   "WHERE k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, k, c)", KEYSPACE, view));
+                cluster.schemaChange(String.format("CREATE MATERIALIZED VIEW %1$s.%2$s AS " +
+                                                   "SELECT k, c, v, b FROM %1$s.t " +
+                                                   "WHERE k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL " +
+                                                   "PRIMARY KEY (v, k, c)",
+                                                   KEYSPACE,
+                                                   view));
             cluster.get(1).runOnInstance(() -> DseFormatViews.toDseFormat(KEYSPACE, "dse_v"));
             for (IInvokableInstance node : cluster)
-                Util.spinAssertEquals(true, () -> node.callOnInstance(() -> Keyspace.open(KEYSPACE).viewManager.getByName("dse_v").getDefinition().isDseFormat()), 60);
+                Util.spinAssertEquals(true,
+                                      () -> node.callOnInstance(() -> Keyspace.open(KEYSPACE)
+                                                                              .viewManager
+                                                                              .getByName("dse_v")
+                                                                              .getDefinition()
+                                                                              .isDseFormat()),
+                                      60);
 
             // a base key and view keys whose replicas are four different nodes
             int[] keys = disjointKeys(cluster);
@@ -82,7 +93,8 @@ public class DseFormatViewRoutingTest extends TestBaseImpl
             cluster.coordinator(base.get(0)).execute(insert, ConsistencyLevel.ALL, k, 1, viewKey);
             Util.spinAssertEquals(2, () -> countViewRows(cluster, views, "dse_v", viewKey, 1), 60);
             Util.spinAssertEquals(2, () -> countViewRows(cluster, views, "mainline_v", viewKey, 1), 60);
-            IMessageFilters.Filter baseMissed = cluster.filters().verbs(Verb.MUTATION_REQ.id).from(base.get(0)).to(base.get(1)).drop();
+            IMessageFilters.Filter baseMissed = cluster.filters().verbs(Verb.MUTATION_REQ.id).from(base.get(0))
+                                                       .to(base.get(1)).drop();
             cluster.coordinator(base.get(0)).execute(move, ConsistencyLevel.ONE, newKey, k, 1);
             awaitEmptyBatchlog(cluster, base.get(0));
             assertThat(countViewRows(cluster, views, "dse_v", viewKey, 1)).isZero();
@@ -95,20 +107,25 @@ public class DseFormatViewRoutingTest extends TestBaseImpl
             for (int view : views)
                 viewsMissed.add(cluster.filters().verbs(Verb.MUTATION_REQ.id).from(base.get(0)).to(view).drop());
             cluster.coordinator(base.get(0)).execute(insert, ConsistencyLevel.ONE, k, 2, viewKey);
-            cluster.coordinator(base.get(0)).execute(withKeyspace("SELECT * FROM %s.t WHERE k = ? AND c = ?"), ConsistencyLevel.ALL, k, 2);
+            cluster.coordinator(base.get(0))
+                   .execute(withKeyspace("SELECT * FROM %s.t WHERE k = ? AND c = ?"), ConsistencyLevel.ALL, k, 2);
             awaitEmptyBatchlog(cluster, base.get(1));
             assertThat(countViewRows(cluster, views, "dse_v", viewKey, 2)).isEqualTo(2);
             assertThat(countViewRows(cluster, views, "mainline_v", viewKey, 2)).isEqualTo(1);
             baseMissed.off();
             viewsMissed.forEach(IMessageFilters.Filter::off);
 
-            // a base write to one base replica deletes the old entry of dse_v, which the view replica it isn't paired with
-            // misses and the other acknowledges: the base replica's batchlog keeps the deletion and replays it
+            // a base write to one base replica deletes the old entry of dse_v, which the view replica it isn't paired
+            // with misses and the other acknowledges: the base replica's batchlog keeps the deletion and replays it
             cluster.coordinator(base.get(0)).execute(insert, ConsistencyLevel.ALL, k, 3, viewKey);
             Util.spinAssertEquals(2, () -> countViewRows(cluster, views, "dse_v", viewKey, 3), 60);
             int paired = pairedViewReplica(cluster, base.get(0), k, viewKey);
             int unpaired = views.get(0) == paired ? views.get(1) : views.get(0);
-            IMessageFilters.Filter missed = cluster.filters().verbs(Verb.MUTATION_REQ.id).from(base.get(0)).to(unpaired).drop();
+            IMessageFilters.Filter missed = cluster.filters()
+                                                   .verbs(Verb.MUTATION_REQ.id)
+                                                   .from(base.get(0))
+                                                   .to(unpaired)
+                                                   .drop();
             cluster.get(base.get(0)).executeInternal(withKeyspace("DELETE v FROM %s.t WHERE k = ? AND c = ?"), k, 3);
             Util.spinAssertEquals(0, () -> countViewRows(cluster, List.of(paired), "dse_v", viewKey, 3), 30);
             assertThat(countViewRows(cluster, List.of(unpaired), "dse_v", viewKey, 3)).isEqualTo(1);
@@ -132,7 +149,8 @@ public class DseFormatViewRoutingTest extends TestBaseImpl
     // waits until the node's view updates are acknowledged
     private static void awaitEmptyBatchlog(Cluster cluster, int node)
     {
-        await().atMost(1, MINUTES).until(() -> cluster.get(node).executeInternal("SELECT id FROM system.batches").length == 0);
+        await().atMost(1, MINUTES)
+               .until(() -> cluster.get(node).executeInternal("SELECT id FROM system.batches").length == 0);
     }
 
     // the view replicas that have a live row of the view for base row c at viewKey
@@ -141,7 +159,9 @@ public class DseFormatViewRoutingTest extends TestBaseImpl
         int count = 0;
         for (int node : views)
         {
-            if (cluster.get(node).executeInternal(String.format("SELECT * FROM %s.%s WHERE v = %d AND c = %d ALLOW FILTERING", KEYSPACE, view, viewKey, c)).length > 0)
+            String query = String.format("SELECT * FROM %s.%s WHERE v = %d AND c = %d ALLOW FILTERING",
+                                         KEYSPACE, view, viewKey, c);
+            if (cluster.get(node).executeInternal(query).length > 0)
                 count++;
         }
         return count;
@@ -173,7 +193,8 @@ public class DseFormatViewRoutingTest extends TestBaseImpl
     {
         List<InetSocketAddress> addresses = cluster.get(1).callOnInstance(() -> {
             List<InetSocketAddress> result = new ArrayList<>();
-            for (Replica replica : StorageService.instance.getNaturalReplicasForToken(KEYSPACE, "t", String.valueOf(key)))
+            for (Replica replica : StorageService.instance.getNaturalReplicasForToken(KEYSPACE, "t",
+                                                                                      String.valueOf(key)))
                 result.add(new InetSocketAddress(replica.endpoint().getAddress(), replica.endpoint().getPort()));
             return result;
         });
@@ -188,9 +209,10 @@ public class DseFormatViewRoutingTest extends TestBaseImpl
     {
         return node(cluster, cluster.get(baseNode).callOnInstance(() -> {
             IPartitioner partitioner = DatabaseDescriptor.getPartitioner();
+            Token viewToken = partitioner.getToken(Int32Type.instance.decompose(viewKey));
             Replica replica = ViewUtils.getViewNaturalEndpoint(Keyspace.open(KEYSPACE).getReplicationStrategy(),
                                                                partitioner.getToken(Int32Type.instance.decompose(key)),
-                                                               partitioner.getToken(Int32Type.instance.decompose(viewKey))).get();
+                                                               viewToken).get();
             return new InetSocketAddress(replica.endpoint().getAddress(), replica.endpoint().getPort());
         }));
     }

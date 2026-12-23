@@ -88,8 +88,8 @@ public class DseModeViewsTest extends TestBaseImpl
     /**
      * The writes DSE made to the base of its views of DSE 6.7's format and of its legacy views give the same view cells
      * on twin tables, and the writes DSE failed are applied; the view builder gives the cells DSE's built for views
-     * created after the writes. The views DSE wrote and the legacy twins read as DSE read the originals, also in UPGRADING
-     * and NONE, where nodetool verify of every row of the keyspace passes.
+     * created after the writes. The views DSE wrote and the legacy twins read as DSE read the originals, also in
+     * UPGRADING and NONE, where nodetool verify of every row of the keyspace passes.
      */
     private static void testDseFormatViews(DseViewsNode dse, String mode) throws Throwable
     {
@@ -103,7 +103,8 @@ public class DseModeViewsTest extends TestBaseImpl
                                                      "DELETE v FROM v.rt1 USING TIMESTAMP 10 WHERE k = 12 AND c = 1;",
                                                      "DELETE FROM v.rt1 USING TIMESTAMP 20 WHERE k = 14 AND c = 1;",
                                                      "DELETE FROM v.rt1 USING TIMESTAMP 2 WHERE k = 6 AND c = 1;",
-                                                     "UPDATE v.rt1 USING TIMESTAMP 2 SET v = 7 WHERE k = 15 AND c = 1;");
+                                                     "UPDATE v.rt1 USING TIMESTAMP 2 SET v = 7 " +
+                                                     "WHERE k = 15 AND c = 1;");
             replay(cluster, "rt1", failedOnDse);
             assertThat(cells(node, "rt1")).isEqualTo(cells(node, "t1"));
             replay(cluster, "rlt", Collections.emptyList());
@@ -122,7 +123,8 @@ public class DseModeViewsTest extends TestBaseImpl
             for (String view : BUILT_VIEWS)
             {
                 rebuild(node, "rt1" + view);
-                assertThat(cells(node, "rt1" + view)).describedAs(view).isEqualTo(cells(node, "t1_b" + view.substring(1)));
+                assertThat(cells(node, "rt1" + view)).describedAs(view)
+                                                     .isEqualTo(cells(node, "t1_b" + view.substring(1)));
             }
 
             // the writes DSE failed are applied, and the base rows with both v and a are the rows of t1_two

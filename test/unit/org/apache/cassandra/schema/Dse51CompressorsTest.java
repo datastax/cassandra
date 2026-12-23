@@ -104,10 +104,13 @@ public class Dse51CompressorsTest extends CQLTester
                                           .addClusteringColumn("k", Int32Type.instance)
                                           .compression(CompressionParams.zstd())
                                           .build();
-        ViewMetadata viewMetadata = new ViewMetadata(base.id, base.name, true, WhereClause.parse("k IS NOT NULL AND v IS NOT NULL"), view);
+        ViewMetadata viewMetadata = new ViewMetadata(base.id, base.name, true,
+                                                     WhereClause.parse("k IS NOT NULL AND v IS NOT NULL"), view);
         KeyspaceMetadata keyspace = KeyspaceMetadata.create(KEYSPACE, KeyspaceParams.simple(1), Tables.of(base),
-                                                            Views.builder().put(viewMetadata).build(), Types.none(), UserFunctions.none());
-        assertThat(Dse51Compressors.unreadable(List.of(keyspace))).containsExactly(KEYSPACE + ".vview (ZstdCompressor)");
+                                                            Views.builder().put(viewMetadata)
+                                                                 .build(), Types.none(), UserFunctions.none());
+        assertThat(Dse51Compressors.unreadable(List.of(keyspace)))
+            .containsExactly(KEYSPACE + ".vview (ZstdCompressor)");
     }
 
     /**

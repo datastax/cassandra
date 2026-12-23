@@ -334,7 +334,8 @@ public abstract class AlterTableStatement extends AlterSchemaStatement
             {
                 ColumnMetadata viewColumn = viewsBuilder.get(view.name()).metadata.getColumn(name);
                 if (viewColumn != null && viewColumn.isHidden())
-                    throw ire("Cannot add column '%s' to table %s: materialized view %s has a hidden column of that name", name, table, view.name());
+                    throw ire("Cannot add column '%s' to table %s: materialized view %s has a hidden column of that " +
+                              "name", name, table, view.name());
             }
 
             if (table.isCompactTable())
@@ -398,7 +399,8 @@ public abstract class AlterTableStatement extends AlterSchemaStatement
                     else if (view.isDseFormat() && !view.metadata.hasColumnsRequiredForLiveness())
                     {
                         ViewMetadata current = viewsBuilder.get(view.name());
-                        viewsBuilder.put(current.withAddedRegularColumn(hiddenColumn(tableBuilder, current, name, type)));
+                        ColumnMetadata hidden = hiddenColumn(tableBuilder, current, name, type);
+                        viewsBuilder.put(current.withAddedRegularColumn(hidden));
                     }
                 }
             }
@@ -408,17 +410,27 @@ public abstract class AlterTableStatement extends AlterSchemaStatement
          * The hidden column a view in DSE's format whose rows any live cell keeps live gets for a new regular base
          * column, as on DSE, so that a base row live only through the new column keeps its view row.
          */
-        private static ColumnMetadata hiddenColumn(TableMetadata.Builder tableBuilder, ViewMetadata view, ColumnIdentifier name, AbstractType<?> type)
+        private static ColumnMetadata hiddenColumn(TableMetadata.Builder tableBuilder,
+                                                   ViewMetadata view,
+                                                   ColumnIdentifier name,
+                                                   AbstractType<?> type)
         {
             ColumnIdentifier hiddenName = ViewColumns.hiddenColumnName(name);
             if (view.metadata.getColumn(hiddenName) != null)
-                throw ire("Cannot add column '%s': materialized view %s already has a column %s", name, view.name(), hiddenName);
+                throw ire("Cannot add column '%s': materialized view %s already has a column %s",
+                          name, view.name(), hiddenName);
             if (tableBuilder.getColumn(hiddenName) != null)
-                throw ire("Cannot add column '%s': the hidden column %s of materialized view %s would have the name of a base column", name, hiddenName, view.name());
+                throw ire("Cannot add column '%s': the hidden column %s of materialized view %s would have the name " +
+                          "of a base column", name, hiddenName, view.name());
             ColumnMetadata dropped = view.metadata.getDroppedColumn(hiddenName.bytes);
             if (dropped != null && !type.isSerializationCompatibleWith(dropped.type))
-                throw ire("Cannot add a column '%s' of type %s, incompatible with the column %s of type %s previously dropped from materialized view %s",
-                          name, type.asCQL3Type().toSchemaString(), hiddenName, dropped.type.asCQL3Type().toSchemaString(), view.name());
+                throw ire("Cannot add a column '%s' of type %s, incompatible with the column %s of type %s " +
+                          "previously dropped from materialized view %s",
+                          name,
+                          type.asCQL3Type().toSchemaString(),
+                          hiddenName,
+                          dropped.type.asCQL3Type().toSchemaString(),
+                          view.name());
             return ColumnMetadata.regularColumn(view.metadata, hiddenName.bytes, type).withViewFlags(true, false);
         }
 
@@ -495,10 +507,12 @@ public abstract class AlterTableStatement extends AlterSchemaStatement
             {
                 ColumnMetadata viewColumn = View.getPhysicalColumn(view.metadata, currentColumn);
                 if (viewColumn != null && viewColumn.isRequiredForLiveness())
-                    throw ire("Cannot drop column %s from base table %s because it is required on materialized view %s.", currentColumn, table.name, view.name());
+                    throw ire("Cannot drop column %s from base table %s because it is required on " +
+                              "materialized view %s.", currentColumn, table.name, view.name());
                 // the view's filter would no longer prepare
                 if (ViewColumns.isNamedInFilter(view, column))
-                    throw ire("Cannot drop column %s from base table %s because the filter of materialized view %s names it.", currentColumn, table.name, view.name());
+                    throw ire("Cannot drop column %s from base table %s because the filter of materialized view %s " +
+                              "names it.", currentColumn, table.name, view.name());
                 if (viewColumn != null)
                 {
                     ViewMetadata current = viewsBuilder.get(view.name());
@@ -579,7 +593,8 @@ public abstract class AlterTableStatement extends AlterSchemaStatement
             {
                 ColumnMetadata viewColumn = view.metadata.getColumn(newName);
                 if (viewColumn != null && viewColumn.isHidden())
-                    throw ire("Cannot rename column %s to %s in table '%s'; materialized view %s has a hidden column with that name",
+                    throw ire("Cannot rename column %s to %s in table '%s'; materialized view %s has a hidden column " +
+                              "with that name",
                               oldName,
                               newName,
                               table,

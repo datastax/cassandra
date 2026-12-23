@@ -211,9 +211,12 @@ public class TableMetadata implements SchemaElement
         clusteringColumns = ImmutableList.copyOf(builder.clusteringColumns);
         regularAndStaticColumns = RegularAndStaticColumns.builder().addAll(builder.regularAndStaticColumns).build();
         hiddenAndRequiredColumns = RegularAndStaticColumns.builder()
-                                                          .addAll(Iterables.filter(regularAndStaticColumns, c -> c.isHidden() || c.isRequiredForLiveness()))
+                                                          .addAll(Iterables.filter(regularAndStaticColumns,
+                                                                                   c -> c.isHidden()
+                                                                                        || c.isRequiredForLiveness()))
                                                           .build();
-        int requiredColumns = Iterables.size(Iterables.filter(regularAndStaticColumns, ColumnMetadata::isRequiredForLiveness));
+        int requiredColumns = Iterables.size(Iterables.filter(regularAndStaticColumns,
+                                                              ColumnMetadata::isRequiredForLiveness));
         requiredColumnsPurger = requiredColumns == 0 ? null : RowPurger.requiredColumns(requiredColumns);
         columns = ImmutableMap.copyOf(builder.columns);
 

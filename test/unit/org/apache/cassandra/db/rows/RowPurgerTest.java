@@ -73,7 +73,8 @@ public class RowPurgerTest
     public static Collection<Object[]> implementations()
     {
         return Arrays.asList(new Object[]{ "BTreeRow", (Function<Row, Row>) row -> row },
-                             new Object[]{ "TrieBackedRow", (Function<Row, Row>) row -> TrieBackedRow.from(twoRequired, row) });
+                             new Object[]{ "TrieBackedRow",
+                                           (Function<Row, Row>) row -> TrieBackedRow.from(twoRequired, row) });
     }
 
     @BeforeClass
@@ -87,10 +88,13 @@ public class RowPurgerTest
                                                      .addClusteringColumn("k", Int32Type.instance)
                                                      .addRegularColumn("a", Int32Type.instance)
                                                      .addRegularColumn("b", Int32Type.instance)
-                                                     .addRegularColumn("l", ListType.getInstance(Int32Type.instance, true));
+                                                     .addRegularColumn("l",
+                                                                       ListType.getInstance(Int32Type.instance, true));
         builder.addColumn(ColumnMetadata.regularColumn("ks", "mv", ".v", Int32Type.instance).withViewFlags(true, true));
         view = builder.build();
-        twoRequired = builder.addColumn(ColumnMetadata.regularColumn("ks", "mv", ".w", Int32Type.instance).withViewFlags(true, true)).build();
+        ColumnMetadata hiddenW = ColumnMetadata.regularColumn("ks", "mv", ".w", Int32Type.instance)
+                                               .withViewFlags(true, true);
+        twoRequired = builder.addColumn(hiddenW).build();
         hiddenV = view.getColumn(ByteBufferUtil.bytes(".v"));
         a = view.getColumn(ByteBufferUtil.bytes("a"));
         b = view.getColumn(ByteBufferUtil.bytes("b"));
@@ -106,15 +110,21 @@ public class RowPurgerTest
     @Test
     public void testHasLiveData()
     {
-        assertThat(row(LivenessInfo.create(1, NOW), DeletionTime.LIVE, live(a, 1)).hasLiveData(NOW, REQUIRED)).isFalse();
-        assertThat(row(LivenessInfo.create(1, NOW), DeletionTime.LIVE, live(hiddenV, 1)).hasLiveData(NOW, REQUIRED)).isTrue();
+        assertThat(row(LivenessInfo.create(1, NOW), DeletionTime.LIVE,
+                       live(a, 1)).hasLiveData(NOW, REQUIRED)).isFalse();
+        assertThat(row(LivenessInfo.create(1, NOW), DeletionTime.LIVE,
+                       live(hiddenV, 1)).hasLiveData(NOW, REQUIRED)).isTrue();
         assertThat(row(LivenessInfo.EMPTY, DeletionTime.LIVE, live(hiddenV, 1)).hasLiveData(NOW, REQUIRED)).isTrue();
-        assertThat(row(LivenessInfo.create(1, NOW), DeletionTime.LIVE, tombstone(hiddenV, 2, NOW), live(a, 1)).hasLiveData(NOW, REQUIRED)).isFalse();
-        assertThat(row(LivenessInfo.create(1, NOW), DeletionTime.LIVE, expiring(hiddenV, 1, NOW - 10), live(a, 1)).hasLiveData(NOW, REQUIRED)).isFalse();
+        assertThat(row(LivenessInfo.create(1, NOW), DeletionTime.LIVE, tombstone(hiddenV, 2, NOW),
+                       live(a, 1)).hasLiveData(NOW, REQUIRED)).isFalse();
+        assertThat(row(LivenessInfo.create(1, NOW), DeletionTime.LIVE, expiring(hiddenV, 1, NOW - 10),
+                       live(a, 1)).hasLiveData(NOW, REQUIRED)).isFalse();
         // the rows of a view whose hidden columns aren't required live through any live cell
-        assertThat(row(LivenessInfo.EMPTY, DeletionTime.LIVE, live(hiddenV, 1)).hasLiveData(NOW, RowPurger.PURGE_EMPTY_ROWS)).isTrue();
+        assertThat(row(LivenessInfo.EMPTY, DeletionTime.LIVE,
+                       live(hiddenV, 1)).hasLiveData(NOW, RowPurger.PURGE_EMPTY_ROWS)).isTrue();
         // the view's metadata selects the rule of its required column
-        assertThat(row(LivenessInfo.create(1, NOW), DeletionTime.LIVE, live(a, 1)).hasLiveData(NOW, view.rowPurger())).isFalse();
+        assertThat(row(LivenessInfo.create(1, NOW), DeletionTime.LIVE,
+                       live(a, 1)).hasLiveData(NOW, view.rowPurger())).isFalse();
     }
 
     @Test
@@ -132,7 +142,8 @@ public class RowPurgerTest
         }
 
         // with the required cell: kept without what is purgeable
-        Row withRequired = row(LivenessInfo.EMPTY, DeletionTime.LIVE, live(hiddenV, 1), tombstone(a, 2, NOW - 1000), live(b, 1));
+        Row withRequired = row(LivenessInfo.EMPTY, DeletionTime.LIVE, live(hiddenV, 1), tombstone(a, 2, NOW - 1000),
+                               live(b, 1));
         for (StorageCompatibilityMode mode : MODES)
         {
             Row purged = purge(withRequired, GC_BEFORE, mode);
@@ -142,31 +153,46 @@ public class RowPurgerTest
 
         // the fragments a read repair writes without the required cell, once a purge changes them: DSE drops them
         // whole, NONE keeps them while they hold a deletion
-        assertKeptOutsideDseModes(row(LivenessInfo.EMPTY, DeletionTime.LIVE, tombstone(a, 2, NOW - 10), expiring(b, 3, NOW - 5)), a);
-        assertThat(assertKeptOutsideDseModes(row(LivenessInfo.EMPTY, DeletionTime.build(3, NOW - 10), expiring(b, 4, NOW - 5)), b).deletion().isLive()).isFalse();
-        Row complex = assertKeptOutsideDseModes(row(LivenessInfo.EMPTY, DeletionTime.LIVE, DeletionTime.build(3, NOW - 10), expiring(b, 3, NOW - 5)), b);
+        assertKeptOutsideDseModes(row(LivenessInfo.EMPTY, DeletionTime.LIVE, tombstone(a, 2, NOW - 10),
+                                      expiring(b, 3, NOW - 5)),
+                                  a);
+        Row deleted = assertKeptOutsideDseModes(row(LivenessInfo.EMPTY, DeletionTime.build(3, NOW - 10),
+                                                    expiring(b, 4, NOW - 5)),
+                                                b);
+        assertThat(deleted.deletion().isLive()).isFalse();
+        Row complex = assertKeptOutsideDseModes(row(LivenessInfo.EMPTY, DeletionTime.LIVE,
+                                                    DeletionTime.build(3, NOW - 10), expiring(b, 3, NOW - 5)),
+                                                b);
         assertThat(((ComplexColumnData) complex.getColumnData(l)).complexDeletion().isLive()).isFalse();
         assertKeptOutsideDseModes(row(LivenessInfo.EMPTY, DeletionTime.LIVE, expiring(b, 3, NOW - 5)), b);
         // a live cell, and a cell that expired long enough ago to be purged: nothing tells the row is dead
-        assertKeptOutsideDseModes(row(LivenessInfo.EMPTY, DeletionTime.LIVE, live(a, 20), expiring(b, 1, NOW - 1000)), a);
+        assertKeptOutsideDseModes(row(LivenessInfo.EMPTY, DeletionTime.LIVE, live(a, 20), expiring(b, 1, NOW - 1000)),
+                                  a);
 
         // an old view entry whose required tombstone is purged: dropped by both, unless a deletion is left
         Row oldEntry = row(LivenessInfo.EMPTY, DeletionTime.LIVE, tombstone(hiddenV, 5, NOW - 1000), live(b, 1));
         assertThat(purge(oldEntry, GC_BEFORE, DSE)).isNull();
         assertThat(purge(oldEntry, GC_BEFORE, NONE)).isNull();
-        assertKeptOutsideDseModes(row(LivenessInfo.EMPTY, DeletionTime.LIVE, tombstone(hiddenV, 5, NOW - 1000), tombstone(a, 50, NOW - 10)), a);
-        // and keeps its required tombstone with it, so that a later purge of the other deletion drops the live cells too
-        Row oldEntryWithLiveCell = row(LivenessInfo.EMPTY, DeletionTime.LIVE, tombstone(hiddenV, 5, NOW - 1000), tombstone(a, 50, NOW - 10), live(b, 1));
+        assertKeptOutsideDseModes(row(LivenessInfo.EMPTY, DeletionTime.LIVE, tombstone(hiddenV, 5, NOW - 1000),
+                                      tombstone(a, 50, NOW - 10)),
+                                  a);
+        // and keeps its required tombstone with it, so that a later purge of the other deletion drops the live cells
+        // too
+        Row oldEntryWithLiveCell = row(LivenessInfo.EMPTY, DeletionTime.LIVE, tombstone(hiddenV, 5, NOW - 1000),
+                                       tombstone(a, 50, NOW - 10), live(b, 1));
         Row kept = purge(oldEntryWithLiveCell, GC_BEFORE, NONE);
         assertThat(kept.getCell(hiddenV)).isNotNull();
         assertThat(purge(kept, (timestamp, localDeletionTime) -> localDeletionTime < NOW, NONE)).isNull();
         // a row deletion or a complex deletion keeps it too
-        Row deletedEntry = row(LivenessInfo.EMPTY, DeletionTime.build(3, NOW - 10), tombstone(hiddenV, 5, NOW - 1000), live(b, 4));
+        Row deletedEntry = row(LivenessInfo.EMPTY, DeletionTime.build(3, NOW - 10), tombstone(hiddenV, 5, NOW - 1000),
+                               live(b, 4));
         assertThat(purge(deletedEntry, GC_BEFORE, NONE).getCell(hiddenV)).isNotNull();
-        Row complexDeletedEntry = row(LivenessInfo.EMPTY, DeletionTime.LIVE, DeletionTime.build(3, NOW - 10), tombstone(hiddenV, 5, NOW - 1000), live(b, 4));
+        Row complexDeletedEntry = row(LivenessInfo.EMPTY, DeletionTime.LIVE, DeletionTime.build(3, NOW - 10),
+                                      tombstone(hiddenV, 5, NOW - 1000), live(b, 4));
         assertThat(purge(complexDeletedEntry, GC_BEFORE, NONE).getCell(hiddenV)).isNotNull();
         // an expired row marker isn't a deletion
-        Row expiredMarker = row(LivenessInfo.expiring(1, 10, NOW - 15), DeletionTime.LIVE, tombstone(hiddenV, 5, NOW - 1000), live(b, 1));
+        Row expiredMarker = row(LivenessInfo.expiring(1, 10, NOW - 15), DeletionTime.LIVE,
+                                tombstone(hiddenV, 5, NOW - 1000), live(b, 1));
         assertThat(purge(expiredMarker, GC_BEFORE, NONE)).isNull();
 
         // reads purge complete rows: rows without live data are dropped
@@ -190,15 +216,18 @@ public class RowPurgerTest
     {
         RowPurger two = RowPurger.requiredColumns(2);
         ColumnMetadata w = twoRequired.getColumn(ByteBufferUtil.bytes(".w"));
-        Row fragment = row(LivenessInfo.EMPTY, DeletionTime.LIVE, live(w, 1), tombstone(a, 2, NOW - 10), expiring(b, 3, NOW - 5));
+        Row fragment = row(LivenessInfo.EMPTY, DeletionTime.LIVE, live(w, 1), tombstone(a, 2, NOW - 10),
+                           expiring(b, 3, NOW - 5));
         assertThat(purge(fragment, GC_BEFORE, DSE, two)).isNull();
         assertThat(purge(fragment, GC_BEFORE, NONE, two).getCell(a).isTombstone()).isTrue();
 
         // one of the two required cells purged: dropped unless a deletion is left, which keeps the required tombstone
-        Row oneRemoved = row(LivenessInfo.EMPTY, DeletionTime.LIVE, tombstone(hiddenV, 5, NOW - 1000), live(w, 1), live(a, 1));
+        Row oneRemoved = row(LivenessInfo.EMPTY, DeletionTime.LIVE, tombstone(hiddenV, 5, NOW - 1000), live(w, 1),
+                             live(a, 1));
         assertThat(purge(oneRemoved, GC_BEFORE, DSE, two)).isNull();
         assertThat(purge(oneRemoved, GC_BEFORE, NONE, two)).isNull();
-        Row oneRemovedWithDeletion = row(LivenessInfo.EMPTY, DeletionTime.LIVE, tombstone(hiddenV, 5, NOW - 1000), live(w, 1), tombstone(a, 50, NOW - 10));
+        Row oneRemovedWithDeletion = row(LivenessInfo.EMPTY, DeletionTime.LIVE, tombstone(hiddenV, 5, NOW - 1000),
+                                         live(w, 1), tombstone(a, 50, NOW - 10));
         assertThat(purge(oneRemovedWithDeletion, GC_BEFORE, DSE, two)).isNull();
         assertThat(purge(oneRemovedWithDeletion, GC_BEFORE, NONE, two).getCell(hiddenV)).isNotNull();
     }
@@ -247,7 +276,8 @@ public class RowPurgerTest
 
     private static Cell<?> live(ColumnMetadata column, long timestamp)
     {
-        return BufferCell.live(column, timestamp, column.isHidden() ? ByteBufferUtil.EMPTY_BYTE_BUFFER : ByteBufferUtil.bytes(1));
+        return BufferCell.live(column, timestamp,
+                               column.isHidden() ? ByteBufferUtil.EMPTY_BYTE_BUFFER : ByteBufferUtil.bytes(1));
     }
 
     private static Cell<?> tombstone(ColumnMetadata column, long timestamp, long localDeletionTime)
@@ -258,6 +288,7 @@ public class RowPurgerTest
     // expired at localDeletionTime
     private static Cell<?> expiring(ColumnMetadata column, long timestamp, long localDeletionTime)
     {
-        return new BufferCell(column, timestamp, 10, localDeletionTime, column.isHidden() ? ByteBufferUtil.EMPTY_BYTE_BUFFER : ByteBufferUtil.bytes(1), null);
+        return new BufferCell(column, timestamp, 10, localDeletionTime,
+                              column.isHidden() ? ByteBufferUtil.EMPTY_BYTE_BUFFER : ByteBufferUtil.bytes(1), null);
     }
 }

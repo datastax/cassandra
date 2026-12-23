@@ -201,12 +201,23 @@ public class TableViews extends AbstractCollection<View>
              UnfilteredRowIterator existings = UnfilteredPartitionIterators.getOnlyElement(command.executeLocally(orderGroup), command);
              UnfilteredRowIterator updates = update.unfilteredIterator())
         {
-            mutations = Iterators.getOnlyElement(generateViewUpdates(views, updates, existings, nowInSec, false, writeOptions.usePairedViewReplication, allReplicaMutations));
+            mutations = Iterators.getOnlyElement(generateViewUpdates(views,
+                                                                     updates,
+                                                                     existings,
+                                                                     nowInSec,
+                                                                     false,
+                                                                     writeOptions.usePairedViewReplication,
+                                                                     allReplicaMutations));
         }
         Keyspace.openAndGetStore(update.metadata()).metric.viewReadTime.update(nanoTime() - start, TimeUnit.NANOSECONDS);
 
         if (!mutations.isEmpty() || !allReplicaMutations.isEmpty())
-            StorageProxy.mutateMV(update.partitionKey().getKey(), mutations, allReplicaMutations, writeOptions, baseComplete, requestTime);
+            StorageProxy.mutateMV(update.partitionKey().getKey(),
+                                  mutations,
+                                  allReplicaMutations,
+                                  writeOptions,
+                                  baseComplete,
+                                  requestTime);
     }
 
 
@@ -252,7 +263,11 @@ public class TableViews extends AbstractCollection<View>
 
         List<ViewUpdateGenerator> generators = new ArrayList<>(views.size());
         for (View view : views)
-            generators.add(new ViewUpdateGenerator(view, updates.partitionKey(), nowInSec, allReplicaMutations != null, usePairedViewReplication));
+            generators.add(new ViewUpdateGenerator(view,
+                                                   updates.partitionKey(),
+                                                   nowInSec,
+                                                   allReplicaMutations != null,
+                                                   usePairedViewReplication));
 
         DeletionTracker existingsDeletion = new DeletionTracker(existings.partitionLevelDeletion());
         DeletionTracker updatesDeletion = new DeletionTracker(updates.partitionLevelDeletion());
@@ -415,7 +430,9 @@ public class TableViews extends AbstractCollection<View>
                 {
                     if (generator.hasAllReplicaUpdates())
                     {
-                        allReplicaMutations.addAll(buildMutations(baseTableMetadata.get(), generators, ViewUpdateGenerator::generateAllReplicaUpdates));
+                        allReplicaMutations.addAll(buildMutations(baseTableMetadata.get(),
+                                                                  generators,
+                                                                  ViewUpdateGenerator::generateAllReplicaUpdates));
                         break;
                     }
                 }
@@ -521,7 +538,8 @@ public class TableViews extends AbstractCollection<View>
         // since unselected columns also affect view liveness, we need to query all base columns if base and view have same key columns.
         // If we have more than one view, we should merge the queried columns by each views but to keep it simple we just
         // include everything. We could change that in the future.
-        ColumnFilter queriedColumns = views.size() == 1 && metadata.rowPurger() == RowPurger.PURGE_ROWS_WITH_EMPTY_PRIMARY_KEY
+        ColumnFilter queriedColumns = views.size() == 1
+                                      && metadata.rowPurger() == RowPurger.PURGE_ROWS_WITH_EMPTY_PRIMARY_KEY
                                     ? Iterables.getOnlyElement(views).getSelectStatement().queriedColumns()
                                     : ColumnFilter.all(metadata);
         // Note that the views could have restrictions on regular columns, but even if that's the case we shouldn't apply those
@@ -584,7 +602,9 @@ public class TableViews extends AbstractCollection<View>
      */
     private Collection<Mutation> buildMutations(TableMetadata baseTableMetadata, List<ViewUpdateGenerator> generators)
     {
-        Collection<Mutation> mutations = buildMutations(baseTableMetadata, generators, ViewUpdateGenerator::generateViewUpdates);
+        Collection<Mutation> mutations = buildMutations(baseTableMetadata,
+                                                        generators,
+                                                        ViewUpdateGenerator::generateViewUpdates);
         for (ViewUpdateGenerator generator : generators)
             generator.clear();
         return mutations;

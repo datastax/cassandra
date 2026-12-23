@@ -98,8 +98,8 @@ public interface RowPurger
             return live == requiredColumns;
         }
 
-        // outside the DSE modes, PURGE_ALL, which reads use on complete rows, drops a row without live data: a row a read
-        // repair wrote without its required cells isn't read as live once the rest of its row is gone
+        // outside the DSE modes, PURGE_ALL, which reads use on complete rows, drops a row without live data: a row a
+        // read repair wrote without its required cells isn't read as live once the rest of its row is gone
         @Override
         public boolean shouldPurgeRow(DeletionPurger purger, Row row, long nowInSec)
         {
@@ -123,7 +123,9 @@ public interface RowPurger
 
         private static boolean hasDeletions(Row row)
         {
-            return !row.deletion().isLive() || row.hasComplexDeletion() || Iterables.any(row.cells(), Cell::isTombstone);
+            return !row.deletion().isLive()
+                   || row.hasComplexDeletion()
+                   || Iterables.any(row.cells(), Cell::isTombstone);
         }
 
         private static int requiredColumnData(Row row)

@@ -152,7 +152,8 @@ public class ViewSchemaTest extends ViewAbstractTest
     public void testBuildAfterAddColumn() throws Throwable
     {
         createTable("CREATE TABLE %s (k int, c int, v int, PRIMARY KEY (k, c))");
-        String view = createView("CREATE MATERIALIZED VIEW %s AS SELECT * FROM %s WHERE k IS NOT NULL AND c IS NOT NULL PRIMARY KEY (c, k)");
+        String view = createView("CREATE MATERIALIZED VIEW %s AS SELECT * FROM %s " +
+                                 "WHERE k IS NOT NULL AND c IS NOT NULL PRIMARY KEY (c, k)");
         execute("INSERT INTO %s (k, c, v) VALUES (1, 1, 1) USING TIMESTAMP 10");
         alterTable("ALTER TABLE %s ADD n int");
         execute("UPDATE %s USING TIMESTAMP 5 SET n = 2 WHERE k = 1 AND c = 1");

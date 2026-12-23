@@ -901,7 +901,10 @@ public final class SchemaKeyspace
      * @param dseFormatView whether the table is a view in DSE's format, whose hidden columns are written to
      * hidden_columns, and every column with required_for_liveness, as DSE writes them
      */
-    private static void addColumnToSchemaMutation(TableMetadata table, boolean dseFormatView, ColumnMetadata column, Mutation.SimpleBuilder builder)
+    private static void addColumnToSchemaMutation(TableMetadata table,
+                                                  boolean dseFormatView,
+                                                  ColumnMetadata column,
+                                                  Mutation.SimpleBuilder builder)
     {
         AbstractType<?> type = column.type.unwrap();
 
@@ -910,7 +913,8 @@ public final class SchemaKeyspace
                                                  .add("column_name_bytes", column.name.bytes)
                                                  .add("kind", column.kind.toString().toLowerCase())
                                                  .add("position", column.position())
-                                                 .add("clustering_order", column.clusteringOrder().toString().toLowerCase())
+                                                 .add("clustering_order",
+                                                      column.clusteringOrder().toString().toLowerCase())
                                                  .add("type", type.asCQL3Type().toSchemaString());
         if (dseFormatView)
             columnBuilder.add("required_for_liveness", column.isRequiredForLiveness());
@@ -1054,7 +1058,8 @@ public final class SchemaKeyspace
             addColumnToSchemaMutation(after.metadata, after.isDseFormat(), after.metadata.getColumn(name), builder);
 
         // columns dropped with a base column, from a view in DSE's format
-        MapDifference<ByteBuffer, DroppedColumn> droppedColumnDiff = Maps.difference(before.metadata.droppedColumns, after.metadata.droppedColumns);
+        MapDifference<ByteBuffer, DroppedColumn> droppedColumnDiff = Maps.difference(before.metadata.droppedColumns,
+                                                                                     after.metadata.droppedColumns);
         for (DroppedColumn column : droppedColumnDiff.entriesOnlyOnRight().values())
             addDroppedColumnToSchemaMutation(after.metadata, column, builder);
         for (ByteBuffer name : droppedColumnDiff.entriesDiffering().keySet())
@@ -1303,14 +1308,19 @@ public final class SchemaKeyspace
     /**
      * The hidden columns of a view in DSE's format, from DSE's hidden_columns.
      */
-    private static List<ColumnMetadata> fetchHiddenColumns(String keyspace, String view, Types types, UserFunctions functions)
+    private static List<ColumnMetadata> fetchHiddenColumns(String keyspace,
+                                                           String view,
+                                                           Types types,
+                                                           UserFunctions functions)
     {
-        String query = format("SELECT * FROM %s.%s WHERE keyspace_name = ? AND table_name = ?", SchemaConstants.SCHEMA_KEYSPACE_NAME, HIDDEN_COLUMNS);
+        String query = format("SELECT * FROM %s.%s WHERE keyspace_name = ? AND table_name = ?",
+                              SchemaConstants.SCHEMA_KEYSPACE_NAME, HIDDEN_COLUMNS);
         List<ColumnMetadata> columns = new ArrayList<>();
         for (UntypedResultSet.Row row : query(query, keyspace, view))
         {
             if (!"regular".equalsIgnoreCase(row.getString("kind")))
-                throw new ConfigurationException(format("The hidden column %s of materialized view %s.%s isn't a regular column",
+                throw new ConfigurationException(format("The hidden column %s of materialized view %s.%s isn't a " +
+                                                        "regular column",
                                                         row.getString("column_name"), keyspace, view));
             columns.add(createColumnFromRow(row, types, functions, false, true));
         }
@@ -1323,7 +1333,11 @@ public final class SchemaKeyspace
         return createColumnFromRow(row, types, functions, isCounterTable, false);
     }
 
-    private static ColumnMetadata createColumnFromRow(UntypedResultSet.Row row, Types types, UserFunctions functions, boolean isCounterTable, boolean hidden)
+    private static ColumnMetadata createColumnFromRow(UntypedResultSet.Row row,
+                                                      Types types,
+                                                      UserFunctions functions,
+                                                      boolean isCounterTable,
+                                                      boolean hidden)
     {
         String keyspace = row.getString("keyspace_name");
         String table = row.getString("table_name");
@@ -1350,7 +1364,8 @@ public final class SchemaKeyspace
 
         boolean requiredForLiveness = row.has("required_for_liveness") && row.getBoolean("required_for_liveness");
         if (hidden)
-            return new ColumnMetadata(keyspace, table, name, type, position, kind, null).withViewFlags(true, requiredForLiveness);
+            return new ColumnMetadata(keyspace, table, name, type, position, kind, null)
+                   .withViewFlags(true, requiredForLiveness);
 
         ColumnMask mask = null;
         String query = format("SELECT * FROM %s.%s WHERE keyspace_name = ? AND table_name = ? AND column_name = ?",
@@ -1501,7 +1516,8 @@ public final class SchemaKeyspace
         for (ColumnMetadata hidden : fetchHiddenColumns(keyspaceName, viewName, types, functions))
         {
             if (!names.add(hidden.name))
-                throw new ConfigurationException(format("The hidden column %s of materialized view %s.%s has the name of another of its columns",
+                throw new ConfigurationException(format("The hidden column %s of materialized view %s.%s has the " +
+                                                        "name of another of its columns",
                                                         hidden.name, keyspaceName, viewName));
             columns.add(hidden);
         }
@@ -1535,7 +1551,8 @@ public final class SchemaKeyspace
             return ViewMetadata.Version.V0;
         int version = row.getInt("version");
         if (version < 0 || version >= ViewMetadata.Version.values().length)
-            throw new ConfigurationException(format("Materialized view %s.%s has version %d, which this release doesn't know", keyspaceName, viewName, version));
+            throw new ConfigurationException(format("Materialized view %s.%s has version %d, which this release " +
+                                                    "doesn't know", keyspaceName, viewName, version));
         return ViewMetadata.Version.values()[version];
     }
 

@@ -625,8 +625,8 @@ final class SchemaInspector
             if (SchemaConstants.isSystemKeyspace(keyspace.getKey()))
                 continue;
             for (Map.Entry<String, UntypedResultSet.Row> entry : keyspace.getValue().entrySet())
-                checkTableParams(keyspace.getKey(), entry.getKey(), entry.getValue(), tiered, encrypted, unloadableClasses,
-                                 unloadableTables);
+                checkTableParams(keyspace.getKey(), entry.getKey(), entry.getValue(), tiered, encrypted,
+                                 unloadableClasses, unloadableTables);
         }
         if (!tiered.isEmpty())
             findings.add(blocking("TIERED_STORAGE",
@@ -989,7 +989,8 @@ final class SchemaInspector
         }
         catch (Exception | AssertionError | FSError e)
         {
-            findings.add(blocking(VIEW_BUILD, "cannot read system." + SystemKeyspace.BUILT_VIEWS + " (" + message(e) + ')'));
+            findings.add(blocking(VIEW_BUILD,
+                                  "cannot read system." + SystemKeyspace.BUILT_VIEWS + " (" + message(e) + ')'));
             return null;
         }
     }
@@ -1362,8 +1363,8 @@ final class SchemaInspector
                                   DseAccessControlCheck.RLAC_EXTENSION_KEY + "): " + list(restricted)));
         if (!otherExtensions.isEmpty())
             findings.add(info("TABLE_EXTENSIONS",
-                              "tables and views with schema extensions other than " + DseAccessControlCheck.RLAC_EXTENSION_KEY +
-                              ": " + list(otherExtensions)));
+                              "tables and views with schema extensions other than " +
+                              DseAccessControlCheck.RLAC_EXTENSION_KEY + ": " + list(otherExtensions)));
     }
 
     /** The message of an error, or the error itself without one, its names shown as {@link #safe} shows them. */

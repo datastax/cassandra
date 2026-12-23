@@ -167,14 +167,17 @@ public class DseAccessControlCheckTest extends CQLTester
                                           .addPartitionKeyColumn("tenant", UTF8Type.instance)
                                           .addClusteringColumn("v", Int32Type.instance)
                                           .addClusteringColumn("k", Int32Type.instance)
-                                          .extensions(Map.of(DseAccessControlCheck.RLAC_EXTENSION_KEY, ByteBufferUtil.bytes("tenant")))
+                                          .extensions(Map.of(DseAccessControlCheck.RLAC_EXTENSION_KEY,
+                                                             ByteBufferUtil.bytes("tenant")))
                                           .build();
         WhereClause where = WhereClause.parse("tenant IS NOT NULL AND k IS NOT NULL AND v IS NOT NULL");
         // the view's build records its status in system_distributed, which a test node has without the network
         if (Schema.instance.getKeyspaceMetadata(SchemaConstants.DISTRIBUTED_KEYSPACE_NAME) == null)
             SchemaTestUtil.addOrUpdateKeyspace(SystemDistributedKeyspace.metadata(), true);
         SchemaTestUtil.addOrUpdateKeyspace(KeyspaceMetadata.create(keyspace, KeyspaceParams.simple(1), Tables.of(base),
-                                                                   Views.builder().put(new ViewMetadata(base.id, base.name, false, where, view)).build(),
+                                                                   Views.builder()
+                                                                        .put(new ViewMetadata(base.id, base.name, false,
+                                                                                              where, view)).build(),
                                                                    Types.none(), UserFunctions.none()),
                                            true);
         try

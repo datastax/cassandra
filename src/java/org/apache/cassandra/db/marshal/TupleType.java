@@ -135,7 +135,8 @@ public class TupleType extends MultiCellCapableType<ByteBuffer>
         nameComparator().validate(position);
         short fieldPosition = nameComparator().getSerializer().deserialize(position);
         if (fieldPosition < 0 || fieldPosition >= size())
-            throw new MarshalException(String.format("Field position %d is out of range for %s", fieldPosition, asCQL3Type()));
+            throw new MarshalException(String.format("Field position %d is out of range for %s",
+                                                     fieldPosition, asCQL3Type()));
         return fieldPosition;
     }
 

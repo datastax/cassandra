@@ -118,7 +118,8 @@ final class DseViewsFixture
 
     static List<String> namedRows(Cluster cluster, String view)
     {
-        SimpleQueryResult result = cluster.coordinator(1).executeWithResult("SELECT * FROM v." + view, ConsistencyLevel.ONE);
+        SimpleQueryResult result = cluster.coordinator(1)
+                                          .executeWithResult("SELECT * FROM v." + view, ConsistencyLevel.ONE);
         String[] names = result.names().toArray(new String[0]);
         List<String> rows = new ArrayList<>();
         for (Object[] row : result.toObjectArrays())
@@ -159,11 +160,13 @@ final class DseViewsFixture
         return node.callOnInstance(() -> {
             ColumnFamilyStore cfs = Keyspace.open("v").getColumnFamilyStore(table);
             TableMetadata metadata = cfs.metadata();
-            List<ISSTableScanner> scanners = cfs.getLiveSSTables().stream().map(SSTableReader::getScanner).collect(Collectors.toList());
+            List<ISSTableScanner> scanners = cfs.getLiveSSTables().stream().map(SSTableReader::getScanner)
+                                                .collect(Collectors.toList());
             List<String> lines = new ArrayList<>();
             if (scanners.isEmpty())
                 return lines;
-            try (UnfilteredPartitionIterator partitions = UnfilteredPartitionIterators.merge(scanners, UnfilteredPartitionIterators.MergeListener.NOOP))
+            UnfilteredPartitionIterators.MergeListener listener = UnfilteredPartitionIterators.MergeListener.NOOP;
+            try (UnfilteredPartitionIterator partitions = UnfilteredPartitionIterators.merge(scanners, listener))
             {
                 while (partitions.hasNext())
                 {
@@ -171,14 +174,16 @@ final class DseViewsFixture
                     {
                         String key = metadata.partitionKeyType.getString(partition.partitionKey().getKey());
                         if (!partition.partitionLevelDeletion().isLive())
-                            lines.add(key + " partition deletion@" + partition.partitionLevelDeletion().markedForDeleteAt());
+                            lines.add(key + " partition deletion@" +
+                                      partition.partitionLevelDeletion().markedForDeleteAt());
                         if (!partition.staticRow().isEmpty())
                             lines.add(key + ' ' + describe(metadata, partition.staticRow()));
                         while (partition.hasNext())
                         {
                             Unfiltered unfiltered = partition.next();
                             lines.add(key + ' ' + (unfiltered.isRow() ? describe(metadata, (Row) unfiltered)
-                                                                      : describe(metadata, (RangeTombstoneMarker) unfiltered)));
+                                                                      : describe(metadata,
+                                                                                 (RangeTombstoneMarker) unfiltered)));
                         }
                     }
                 }
@@ -200,7 +205,9 @@ final class DseViewsFixture
                                                    .set("cluster_name", "dse_fixture")
                                                    .set("storage_compatibility_mode", mode)
                                                    .set("materialized_views_enabled", true)
-                                                   .set("sstable", ImmutableMap.of("selected_format", mode.equals("DSE_5_1") ? "big" : "bti")))
+                                                   .set("sstable",
+                                                        ImmutableMap.of("selected_format",
+                                                                        mode.equals("DSE_5_1") ? "big" : "bti")))
                                  .createWithoutStarting();
         install(cluster.get(1), dse);
         return cluster;
@@ -211,11 +218,14 @@ final class DseViewsFixture
     {
         Path fixture = DseFixtures.viewsNodeDirectory(dse);
         Path data = Paths.get(((String[]) node.config().get("data_file_directories"))[0]);
-        for (String keyspace : new String[]{ SchemaConstants.SCHEMA_KEYSPACE_NAME, SchemaConstants.SYSTEM_KEYSPACE_NAME, "v" })
+        for (String keyspace : new String[]{ SchemaConstants.SCHEMA_KEYSPACE_NAME,
+                                             SchemaConstants.SYSTEM_KEYSPACE_NAME,
+                                             "v" })
             FileUtils.copyDirectory(fixture.resolve(keyspace).toFile(), data.resolve(keyspace).toFile());
         // DSE 5.1 keeps its node metadata in system.local and system.peers
         if (Files.exists(fixture.resolve("nodes")))
-            FileUtils.copyDirectory(fixture.resolve("nodes").toFile(), new File((String) node.config().get("metadata_directory"), "nodes"));
+            FileUtils.copyDirectory(fixture.resolve("nodes").toFile(),
+                                    new File((String) node.config().get("metadata_directory"), "nodes"));
     }
 
 
@@ -272,15 +282,23 @@ final class DseViewsFixture
         if (row.primaryKeyLivenessInfo().isEmpty())
             builder.append('-');
         else
-            builder.append(row.primaryKeyLivenessInfo().timestamp()).append(row.primaryKeyLivenessInfo().isExpiring() ? " ttl=" + row.primaryKeyLivenessInfo().ttl() : "");
-        builder.append(" deletion=").append(row.deletion().isLive() ? "-" : row.deletion().time().markedForDeleteAt() + (row.deletion().isShadowable() ? " shadowable" : ""));
+            builder.append(row.primaryKeyLivenessInfo().timestamp())
+                   .append(row.primaryKeyLivenessInfo().isExpiring()
+                           ? " ttl=" + row.primaryKeyLivenessInfo().ttl()
+                           : "");
+        builder.append(" deletion=")
+               .append(row.deletion().isLive()
+                       ? "-"
+                       : row.deletion().time().markedForDeleteAt() +
+                         (row.deletion().isShadowable() ? " shadowable" : ""));
         for (ColumnData data : row)
         {
             if (data.column().isComplex())
             {
                 ComplexColumnData complex = (ComplexColumnData) data;
                 if (!complex.complexDeletion().isLive())
-                    builder.append(' ').append(data.column().name).append(" deleted@").append(complex.complexDeletion().markedForDeleteAt());
+                    builder.append(' ').append(data.column().name).append(" deleted@")
+                           .append(complex.complexDeletion().markedForDeleteAt());
                 for (Cell<?> cell : complex)
                     builder.append(' ').append(describe(cell));
             }
@@ -297,17 +315,22 @@ final class DseViewsFixture
     {
         String bound = marker.clustering().toString(metadata) + ' ' + marker.kind();
         if (marker.isBoundary())
-            return bound + " close@" + marker.closeDeletionTime(false).markedForDeleteAt() + " open@" + marker.openDeletionTime(false).markedForDeleteAt();
-        return bound + (marker.isOpen(false) ? " open@" + marker.openDeletionTime(false).markedForDeleteAt() : " close@" + marker.closeDeletionTime(false).markedForDeleteAt());
+            return bound + " close@" + marker.closeDeletionTime(false).markedForDeleteAt() +
+                   " open@" + marker.openDeletionTime(false).markedForDeleteAt();
+        return bound + (marker.isOpen(false)
+                        ? " open@" + marker.openDeletionTime(false).markedForDeleteAt()
+                        : " close@" + marker.closeDeletionTime(false).markedForDeleteAt());
     }
 
 
     static String describe(Cell<?> cell)
     {
-        String name = cell.column().name + (cell.path() == null ? "" : "[" + ByteBufferUtil.bytesToHex(cell.path().get(0)) + ']');
+        String name =
+            cell.column().name + (cell.path() == null ? "" : "[" + ByteBufferUtil.bytesToHex(cell.path().get(0)) + ']');
         if (cell.isTombstone())
             return name + '@' + cell.timestamp() + " deleted";
-        return name + '@' + cell.timestamp() + (cell.isExpiring() ? " ttl=" + cell.ttl() : "") + " = " + ByteBufferUtil.bytesToHex(cell.buffer());
+        return name + '@' + cell.timestamp() + (cell.isExpiring() ? " ttl=" + cell.ttl() : "") + " = " +
+               ByteBufferUtil.bytesToHex(cell.buffer());
     }
 
 }

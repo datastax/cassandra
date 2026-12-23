@@ -107,7 +107,11 @@ public class ViewUpdateGenerator
      * {@code pairedViewReplication}.
      * @param pairedViewReplication whether the base write sends the view's other updates to the paired view replica.
      */
-    public ViewUpdateGenerator(View view, DecoratedKey basePartitionKey, long nowInSec, boolean allReplicaDelivery, boolean pairedViewReplication)
+    public ViewUpdateGenerator(View view,
+                               DecoratedKey basePartitionKey,
+                               long nowInSec,
+                               boolean allReplicaDelivery,
+                               boolean pairedViewReplication)
     {
         this.view = view;
         this.nowInSec = nowInSec;
@@ -251,7 +255,8 @@ public class ViewUpdateGenerator
         if (dseFormat)
             return dseFormatUpdateAction(existingBaseRow, mergedBaseRow);
 
-        assert view.baseNonPKColumnsInViewPK.size() <= 1 : "We currently only support one base non-PK column in the view PK";
+        assert view.baseNonPKColumnsInViewPK.size() <= 1
+               : "We currently only support one base non-PK column in the view PK";
 
         ColumnMetadata baseColumn = view.baseNonPKColumnsInViewPK.get(0);
         assert !baseColumn.isComplex() : "A complex column couldn't be part of the view PK";
@@ -324,7 +329,9 @@ public class ViewUpdateGenerator
             return;
 
         startNewUpdate(baseRow);
-        currentViewEntryBuilder.addPrimaryKeyLivenessInfo(dseFormat ? baseRow.primaryKeyLivenessInfo() : computeLivenessInfoForEntry(baseRow));
+        currentViewEntryBuilder.addPrimaryKeyLivenessInfo(dseFormat
+                                                          ? baseRow.primaryKeyLivenessInfo()
+                                                          : computeLivenessInfoForEntry(baseRow));
         currentViewEntryBuilder.addRowDeletion(baseRow.deletion());
 
         for (ColumnData data : baseRow)
@@ -369,7 +376,9 @@ public class ViewUpdateGenerator
         // In theory, it may be the PK liveness and row deletion hasn't been change by the update
         // and we could condition the 2 additions below. In practice though, it's as fast (if not
         // faster) to compute those info than to check if they have changed so we keep it simple.
-        LivenessInfo liveness = dseFormat ? mergedBaseRow.primaryKeyLivenessInfo() : computeLivenessInfoForEntry(mergedBaseRow);
+        LivenessInfo liveness = dseFormat
+                                ? mergedBaseRow.primaryKeyLivenessInfo()
+                                : computeLivenessInfoForEntry(mergedBaseRow);
         currentViewEntryBuilder.addPrimaryKeyLivenessInfo(liveness);
         currentViewEntryBuilder.addRowDeletion(mergedBaseRow.deletion());
 
@@ -475,7 +484,8 @@ public class ViewUpdateGenerator
     private Cell<?> maybeAsTombstone(ColumnMetadata baseColumn, Cell<?> existing, Cell<?> merged)
     {
         ViewColumns columns = view.columns();
-        if ((columns.isRegularBaseColumnInViewPrimaryKey(baseColumn) && keyValueChanged(baseColumn, existing.buffer(), merged.buffer(), false))
+        if ((columns.isRegularBaseColumnInViewPrimaryKey(baseColumn)
+             && keyValueChanged(baseColumn, existing.buffer(), merged.buffer(), false))
             || (columns.isFilteredNonPrimaryKey(baseColumn) && !satisfiesViewFilter(merged)))
             return BufferCell.tombstone(existing.column(), existing.timestamp(), nowInSec, existing.path());
         return merged;
@@ -513,7 +523,7 @@ public class ViewUpdateGenerator
         return true;
     }
 
-    // the view column a cell of the base column goes to, if any: for a view in DSE's format its hidden column if it has one
+    // the view column a cell of the base column goes to, if any: in a view of DSE's format its hidden column, if any
     private ColumnMetadata viewColumn(ColumnMetadata baseColumn)
     {
         return dseFormat ? View.getPhysicalColumn(viewMetadata, baseColumn) : view.getViewColumn(baseColumn);
@@ -609,7 +619,9 @@ public class ViewUpdateGenerator
                  * TODO This is a dirty overload of LivenessInfo and we should modify
                  * the storage engine to properly support this on CASSANDRA-13826.
                  */
-                LivenessInfo info = LivenessInfo.withExpirationTime(timestamp, LivenessInfo.EXPIRED_LIVENESS_TTL, nowInSec);
+                LivenessInfo info = LivenessInfo.withExpirationTime(timestamp,
+                                                                    LivenessInfo.EXPIRED_LIVENESS_TTL,
+                                                                    nowInSec);
                 currentViewEntryBuilder.addPrimaryKeyLivenessInfo(info);
             }
         }

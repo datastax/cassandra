@@ -85,12 +85,16 @@ public class DseModeViewsStartTest extends TestBaseImpl
                 Path data = Paths.get(((String[]) node.config().get("data_file_directories"))[0]);
                 Path schema = data.resolve(SchemaConstants.SCHEMA_KEYSPACE_NAME);
                 FileUtils.deleteDirectory(schema.toFile());
-                FileUtils.copyDirectory(fixture.resolve(SchemaConstants.SCHEMA_KEYSPACE_NAME).toFile(), schema.toFile());
+                FileUtils.copyDirectory(fixture.resolve(SchemaConstants.SCHEMA_KEYSPACE_NAME).toFile(),
+                                        schema.toFile());
                 try (Stream<Path> tables = Files.list(fixture.resolve(SchemaConstants.SYSTEM_KEYSPACE_NAME)))
                 {
-                    Path builtViews = tables.filter(table -> table.getFileName().toString().startsWith(SystemKeyspace.BUILT_VIEWS + '-'))
+                    String prefix = SystemKeyspace.BUILT_VIEWS + '-';
+                    Path builtViews = tables.filter(table -> table.getFileName().toString().startsWith(prefix))
                                             .findFirst().get();
-                    FileUtils.copyDirectory(builtViews.toFile(), data.resolve(SchemaConstants.SYSTEM_KEYSPACE_NAME).resolve(builtViews.getFileName()).toFile());
+                    FileUtils.copyDirectory(builtViews.toFile(),
+                                            data.resolve(SchemaConstants.SYSTEM_KEYSPACE_NAME)
+                                                .resolve(builtViews.getFileName()).toFile());
                 }
                 node.config().set("materialized_views_enabled", true);
             }
@@ -112,8 +116,11 @@ public class DseModeViewsStartTest extends TestBaseImpl
 
     private static UUID assertAgreement(Cluster cluster)
     {
-        Util.spinAssertEquals(true, () -> cluster.get(1).callOnInstance(() -> org.apache.cassandra.schema.Schema.instance.getVersion())
-                                                 .equals(cluster.get(2).callOnInstance(() -> org.apache.cassandra.schema.Schema.instance.getVersion())), 60);
+        Util.spinAssertEquals(true, () -> {
+            UUID first = cluster.get(1).callOnInstance(() -> org.apache.cassandra.schema.Schema.instance.getVersion());
+            UUID second = cluster.get(2).callOnInstance(() -> org.apache.cassandra.schema.Schema.instance.getVersion());
+            return first.equals(second);
+        }, 60);
         return cluster.get(1).callOnInstance(() -> org.apache.cassandra.schema.Schema.instance.getVersion());
     }
 
@@ -130,7 +137,9 @@ public class DseModeViewsStartTest extends TestBaseImpl
             IInvokableInstance node = cluster.get(1);
             node.startup();
             for (String base : new String[]{ "rlt", "rt1" })
-                cluster.coordinator(1).execute("INSERT INTO v." + base + " (k, c, v, a, b) VALUES (1, 1, 2, 3, 4) USING TIMESTAMP 10", ConsistencyLevel.ONE);
+                cluster.coordinator(1).execute("INSERT INTO v." + base + " (k, c, v, a, b) VALUES (1, 1, 2, 3, 4) " +
+                                               "USING TIMESTAMP 10",
+                                               ConsistencyLevel.ONE);
             waitForViewMutations(node);
             // the replay skips the commit log records of the views written before their truncation
             node.runOnInstance(() -> {
@@ -152,7 +161,9 @@ public class DseModeViewsStartTest extends TestBaseImpl
             expected.put("SELECT c, k, a FROM v.rlt_sub", new Object[][]{ row(1, 1, 3) });
             expected.put("SELECT k, c, a FROM v.rt1_sub", new Object[][]{ row(1, 1, 3) });
             expected.put("SELECT k, c, v, a FROM v.rt1_two", new Object[][]{ row(1, 1, 2, 3) });
-            await().atMost(1, MINUTES).untilAsserted(() -> expected.forEach((query, rows) -> assertRows(node.executeInternal(query), rows)));
+            await().atMost(1, MINUTES)
+                   .untilAsserted(() -> expected.forEach((query, rows) -> assertRows(node.executeInternal(query),
+                                                                                     rows)));
         }
     }
 
@@ -168,41 +179,53 @@ public class DseModeViewsStartTest extends TestBaseImpl
             IInvokableInstance node = cluster.get(1);
             node.startup();
             // a view with a leftover row of a build in progress beside its built marker is built
-            node.executeInternal("INSERT INTO system.view_builds_in_progress (keyspace_name, view_name, start_token, end_token, last_token, keys_built) " +
+            node.executeInternal("INSERT INTO system.view_builds_in_progress (keyspace_name, view_name, start_token, " +
+                                 "end_token, last_token, keys_built) " +
                                  "VALUES ('v', 'lt_keyonly', '0', '10', '5', 1)");
             node.flush(SchemaConstants.SYSTEM_KEYSPACE_NAME);
             restart(node, "DSE_6_8");
             // a legacy view DSE creates and this release doesn't maintain
-            node.executeInternal("UPDATE system_schema.views SET where_clause = 'k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL AND a IS NOT NULL' " +
+            node.executeInternal("UPDATE system_schema.views SET where_clause = 'k IS NOT NULL AND c IS NOT NULL " +
+                                 "AND v IS NOT NULL AND a IS NOT NULL' " +
                                  "WHERE keyspace_name = 'v' AND view_name = 'rlt_v'");
-            node.executeInternal("UPDATE system_schema.columns SET kind = 'clustering', position = 2, clustering_order = 'asc' " +
+            node.executeInternal("UPDATE system_schema.columns SET kind = 'clustering', position = 2, " +
+                                 "clustering_order = 'asc' " +
                                  "WHERE keyspace_name = 'v' AND table_name = 'rlt_v' AND column_name = 'a'");
             // views of both formats that filter with LIKE, which DSE takes with a SASI index, also nested
-            node.executeInternal("UPDATE system_schema.views SET where_clause = 'k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL AND v LIKE ''1%''' " +
+            node.executeInternal("UPDATE system_schema.views SET where_clause = 'k IS NOT NULL AND c IS NOT NULL " +
+                                 "AND v IS NOT NULL AND v LIKE ''1%''' " +
                                  "WHERE keyspace_name = 'v' AND view_name = 'lt_v'");
-            node.executeInternal("UPDATE system_schema.views SET where_clause = 'k IS NOT NULL AND c IS NOT NULL AND (v = ''0'' OR (v IS NOT NULL AND v LIKE ''1%''))' " +
+            node.executeInternal("UPDATE system_schema.views SET where_clause = 'k IS NOT NULL AND c IS NOT NULL " +
+                                 "AND (v = ''0'' OR (v IS NOT NULL AND v LIKE ''1%''))' " +
                                  "WHERE keyspace_name = 'v' AND view_name = 't1_v'");
             // views of both formats that filter with OR, which DSE evaluates as AND
-            node.executeInternal("UPDATE system_schema.views SET where_clause = '(k IS NOT NULL OR c IS NOT NULL) AND c IS NOT NULL' " +
+            node.executeInternal("UPDATE system_schema.views " +
+                                 "SET where_clause = '(k IS NOT NULL OR c IS NOT NULL) AND c IS NOT NULL' " +
                                  "WHERE keyspace_name = 'v' AND view_name = 'rlt_keyonly'");
-            node.executeInternal("UPDATE system_schema.views SET where_clause = 'k IS NOT NULL AND (c IS NOT NULL OR v IS NOT NULL)' " +
+            node.executeInternal("UPDATE system_schema.views " +
+                                 "SET where_clause = 'k IS NOT NULL AND (c IS NOT NULL OR v IS NOT NULL)' " +
                                  "WHERE keyspace_name = 'v' AND view_name = 't1_keyonly'");
             // a view whose filter names a column a drop on DSE took from its base table
-            node.executeInternal("UPDATE system_schema.views SET where_clause = 'k IS NOT NULL AND c IS NOT NULL AND gone IS NOT NULL' " +
+            node.executeInternal("UPDATE system_schema.views " +
+                                 "SET where_clause = 'k IS NOT NULL AND c IS NOT NULL AND gone IS NOT NULL' " +
                                  "WHERE keyspace_name = 'v' AND view_name = 'rt1_sub'");
             node.flush(SchemaConstants.SCHEMA_KEYSPACE_NAME);
             node.flush(SchemaConstants.SYSTEM_KEYSPACE_NAME);
             node.shutdown().get();
             assertThatThrownBy(node::startup)
-                                             .hasMessageContainingAll("storage_compatibility_mode DSE_6_8 refuses starting with materialized views: " +
+                                             .hasMessageContainingAll("storage_compatibility_mode DSE_6_8 refuses " +
+                                                                      "starting with materialized views: " +
                                                                       "this software does not support them",
-                                                                      "materialized view v.rlt_v has more than one regular base column in its primary key",
+                                                                      "materialized view v.rlt_v has more than one " +
+                                                                      "regular base column in its primary key",
                                                                       "materialized view v.lt_v filters with LIKE",
                                                                       "materialized view v.t1_v filters with LIKE",
                                                                       "materialized view v.rlt_keyonly filters with OR",
                                                                       "materialized view v.t1_keyonly filters with OR",
-                                                                      "materialized view v.rt1_sub filters on column gone, which its base table doesn't have");
-            // the refused instance isn't shut down, and its leak detector would run later on keyspaces never initialized
+                                                                      "materialized view v.rt1_sub filters on column " +
+                                                                      "gone, which its base table doesn't have");
+            // the refused instance isn't shut down, and its leak detector would run later on keyspaces never
+            // initialized
             node.runOnInstance(() -> {
                 try
                 {

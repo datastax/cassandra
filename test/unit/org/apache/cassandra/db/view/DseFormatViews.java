@@ -50,6 +50,7 @@ public final class DseFormatViews
                                               .addColumns(ViewColumns.create(base, view).expectedColumns())
                                               .droppedColumns(view.metadata.droppedColumns)
                                               .build();
-        return new ViewMetadata(view.baseTableId, view.baseTableName, view.includeAllColumns, view.whereClause, metadata, ViewMetadata.Version.V1);
+        return new ViewMetadata(view.baseTableId, view.baseTableName, view.includeAllColumns, view.whereClause,
+                                metadata, ViewMetadata.Version.V1);
     }
 }

@@ -1563,14 +1563,26 @@ public class StorageProxy implements StorageProxyMBean
                         ReplicaLayout.ForTokenWrite liveAndDown = ReplicaLayout.forTokenWrite(replicationStrategy,
                                                                                               EndpointsForToken.of(tk, pairedEndpoint.get()),
                                                                                               pendingReplicas);
-                        wrappers.add(wrapViewBatchResponseHandler(mutation, liveAndDown, baseComplete, cleanup, requestTime, metrics));
+                        wrappers.add(wrapViewBatchResponseHandler(mutation,
+                                                                  liveAndDown,
+                                                                  baseComplete,
+                                                                  cleanup,
+                                                                  requestTime,
+                                                                  metrics));
                     }
                 }
 
                 for (Mutation mutation : allReplicaMutations)
                 {
-                    ReplicaLayout.ForTokenWrite liveAndDown = ReplicaLayout.forTokenWriteLiveAndDown(Keyspace.open(mutation.getKeyspaceName()), mutation.key().getToken());
-                    wrappers.add(wrapViewBatchResponseHandler(mutation, liveAndDown, baseComplete, cleanup, requestTime, metrics));
+                    ReplicaLayout.ForTokenWrite liveAndDown =
+                        ReplicaLayout.forTokenWriteLiveAndDown(Keyspace.open(mutation.getKeyspaceName()),
+                                                               mutation.key().getToken());
+                    wrappers.add(wrapViewBatchResponseHandler(mutation,
+                                                              liveAndDown,
+                                                              baseComplete,
+                                                              cleanup,
+                                                              requestTime,
+                                                              metrics));
                 }
 
                 // Apply to local batchlog memtable in this thread

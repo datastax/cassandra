@@ -321,7 +321,7 @@ public abstract class Cells
 
     public static <V> String valueString(Cell<V> cell, AbstractType<?> type)
     {
-        // the cells of DSE's hidden columns have empty values, which many types can't print; tools see them without the schema
+        // DSE's hidden cells have empty values, which many types can't print; tools see them without the schema
         if (cell.valueSize() == 0)
             return "";
         return type.getString(cell.value(), cell.accessor());
