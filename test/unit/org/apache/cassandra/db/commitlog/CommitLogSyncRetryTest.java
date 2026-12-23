@@ -20,6 +20,7 @@ package org.apache.cassandra.db.commitlog;
 
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -46,7 +47,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Tests that a commit log segment sync retried after a failed write or flush syncs and closes the segment correctly.
+ * Tests that a commit log segment sync retried after a failed write or flush syncs and closes the segment correctly,
+ * and when a segment syncs its directory.
  */
 @RunWith(BMUnitRunner.class)
 @BMRules(rules = { @BMRule(name = "Acquire Semaphore before sync",
@@ -68,6 +70,8 @@ public class CommitLogSyncRetryTest
     private static final Semaphore allowSync = new Semaphore(1);
     static final AtomicBoolean failWrite = new AtomicBoolean();
     static final AtomicBoolean failFlush = new AtomicBoolean();
+    static final AtomicInteger segmentDirectorySyncs = new AtomicInteger();
+    static final AtomicInteger directorySyncsAtFirstFlush = new AtomicInteger(-1);
 
     private static TableMetadata metadata;
     private static Mutation mutation;
@@ -142,6 +146,43 @@ public class CommitLogSyncRetryTest
 
             segment.sync(true);
             assertThat(segment.buffer).isNull();
+            manager.discard(segment, true);
+        }
+        finally
+        {
+            allowSync.release();
+        }
+    }
+
+    @Test
+    @BMRules(rules = { @BMRule(name = "count directory syncs of segments",
+                               targetClass = "SyncUtil",
+                               targetMethod = "trySyncDir",
+                               condition = "callerMatches(\".*CommitLogSegment[.].*\", true, true)",
+                               action = "org.apache.cassandra.db.commitlog.CommitLogSyncRetryTest.segmentDirectorySyncs.incrementAndGet()"),
+                       @BMRule(name = "record directory syncs at the first flush",
+                               targetClass = "CommitLogSegment",
+                               targetMethod = "sync(boolean)",
+                               targetLocation = "AT INVOKE flush",
+                               action = "org.apache.cassandra.db.commitlog.CommitLogSyncRetryTest.directorySyncsAtFirstFlush.compareAndSet(-1, org.apache.cassandra.db.commitlog.CommitLogSyncRetryTest.segmentDirectorySyncs.get())") })
+    public void testDirectorySyncedOnFirstFlush() throws Exception
+    {
+        allowSync.acquire();
+        try
+        {
+            AbstractCommitLogSegmentManager manager = CommitLog.instance.getSegmentManager();
+            CommitLogSegment segment = manager.createSegment();
+            segment.allocate(mutation, 100).markWritten();
+            segment.sync(false);
+            assertThat(segmentDirectorySyncs.get()).isZero();
+
+            segment.sync(true);
+            assertThat(segmentDirectorySyncs.get()).isOne();
+            assertThat(directorySyncsAtFirstFlush.get()).as("directory synced before the data").isOne();
+
+            segment.allocate(mutation, 100).markWritten();
+            segment.sync(true);
+            assertThat(segmentDirectorySyncs.get()).isOne();
             manager.discard(segment, true);
         }
         finally
