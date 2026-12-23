@@ -56,7 +56,7 @@ public abstract class GetCellForKeyTestBase extends CQLTester
     private static final long FUTURE = Long.MAX_VALUE / 2; // after the drop of w below
 
     @Test
-    public void testGetCellForKeyMatchesGetRow() throws Throwable
+    public void testGetCellForKeyMatchesGetRow()
     {
         // sharded memtables require Cassandra 5.0+, so they are skipped in compatibility mode
         StorageCompatibilityMode mode = DatabaseDescriptor.getStorageCompatibilityMode();
@@ -66,7 +66,7 @@ public abstract class GetCellForKeyTestBase extends CQLTester
                 check(memtable);
     }
 
-    private void check(String memtableName) throws Throwable
+    private void check(String memtableName)
     {
         createTable("CREATE TABLE %s (pk int, ck int, s int static, v int, w text, PRIMARY KEY (pk, ck))" +
                     " WITH memtable = '" + memtableName + "'");

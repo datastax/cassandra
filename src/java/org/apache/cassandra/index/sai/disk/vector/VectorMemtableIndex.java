@@ -422,7 +422,7 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
     {
         columnQueryMetrics.onBruteForceNodesReranked(keys.size());
         // Use a sorting iterator because we often don't need to consume the entire iterator
-        var scorer = graph.scorerFor(queryVector, indexContext.getIndexWriterConfig().getSimilarityFunction());
+        CassandraOnHeapGraph.VectorScorer scorer = graph.scorerFor(queryVector, indexContext.getIndexWriterConfig().getSimilarityFunction());
         return SortingIterator.createCloseable(Comparator.naturalOrder(),
                                                keys,
                                                key ->
@@ -438,10 +438,10 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
                                             float threshold,
                                             Collection<PrimaryKeyWithSortKey> collector)
     {
-        var scorer = graph.scorerFor(queryVector, indexContext.getIndexWriterConfig().getSimilarityFunction());
+        CassandraOnHeapGraph.VectorScorer scorer = graph.scorerFor(queryVector, indexContext.getIndexWriterConfig().getSimilarityFunction());
         for (var key : keys)
         {
-            var scored = scoreKey(scorer, key, threshold);
+            PrimaryKeyWithScore scored = scoreKey(scorer, key, threshold);
             if (scored != null)
                 collector.add(scored);
         }
@@ -452,7 +452,7 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
         var vector = graph.vectorForKey(key);
         if (vector == null)
             return null;
-        var score = scorer.similarityTo(vector);
+        float score = scorer.similarityTo(vector);
         if (score < threshold)
             return null;
         return new PrimaryKeyWithScore(indexContext, memtable, key, score);

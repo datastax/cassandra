@@ -36,6 +36,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.function.IntUnaryOperator;
+import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -473,7 +474,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
         VectorFloat<?> existing = null;
         if (memtableVectors != null)
         {
-            var lookup = new MemtableVector(vector, memtable);
+            MemtableVector lookup = new MemtableVector(vector, memtable);
             existing = existingKey(lookup);
             stored = existing != null ? existing : lookup;
         }
@@ -627,7 +628,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
     /** The postings map's key already held for a vector with the same floats, or null. */
     private VectorFloat<?> existingKey(VectorFloat<?> vector)
     {
-        var map = (ConcurrentSkipListMap<VectorFloat<?>, VectorPostings<T>>) postingsMap;
+        ConcurrentSkipListMap<VectorFloat<?>, VectorPostings<T>> map = (ConcurrentSkipListMap<VectorFloat<?>, VectorPostings<T>>) postingsMap;
         VectorFloat<?> key = mapKey(vector);
         VectorFloat<?> candidate = map.ceilingKey(key);
         return candidate != null && map.comparator().compare(candidate, key) == 0 ? candidate : null;
@@ -676,7 +677,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
         var graphAccessManager = searchers.get();
         var searcher = graphAccessManager.get();
         searcher.usePruning(usePruning);
-        var view = builder().getGraph().getView();
+        ImmutableGraphIndex.View view = builder().getGraph().getView();
         searcher.setView(view);
         if (view.entryNode() == null)
         {
@@ -755,7 +756,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
 
     public SegmentMetadata.ComponentMetadataMap flush(IndexComponents.ForWrite perIndexComponents) throws IOException
     {
-        var builder = builder();
+        GraphIndexBuilder builder = builder();
         // decided now, for the version being written and the current flags; a version without NVQ gets full precision
         boolean writeNvq = writesNvq(perIndexComponents.version());
         int nInProgress = builder.insertsInProgress();
@@ -970,7 +971,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
         if (nvq != null)
         {
             // a memtable index's stored vectors are read into a scratch vector per writer thread to encode, not copied
-            var vectors = memtableVectors != null ? memtableVectors.sharedView().threadLocalSupplier() : null;
+            Supplier<RandomAccessVectorValues> vectors = memtableVectors != null ? memtableVectors.sharedView().threadLocalSupplier() : null;
             features.put(FeatureId.NVQ_VECTORS, nodeId -> new NVQ.State(nvq.encode((vectors != null ? vectors.get() : vectorValues).getVector(nodeId))));
         }
         else
