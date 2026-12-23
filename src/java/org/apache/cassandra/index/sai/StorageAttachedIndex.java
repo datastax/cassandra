@@ -50,6 +50,7 @@ import org.apache.cassandra.cql3.CQL3Type;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.CassandraWriteContext;
+import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.DeletionTime;
@@ -919,6 +920,10 @@ public class StorageAttachedIndex implements Index
         private final DecoratedKey key;
         private final Memtable mt;
         private final WriteContext writeContext;
+        // Accumulates the clusterings of the vector rows until finish(). The memtable has stored their cells by then.
+        // We use the clusterings to look up the stored vectors in the memtable, so the index reads each vector from
+        // its cell and releases its own copy. Null until the first such row.
+        private List<Clustering<?>> vectorRows;
 
         UpdateIndexer(DecoratedKey key, Memtable mt, WriteContext writeContext)
         {
@@ -930,13 +935,31 @@ public class StorageAttachedIndex implements Index
         @Override
         public void insertRow(Row row)
         {
+            addVectorRow(row);
             indexContext.index(key, row, mt, CassandraWriteContext.fromContext(writeContext).getGroup());
         }
 
         @Override
         public void updateRow(Row oldRow, Row newRow)
         {
+            addVectorRow(newRow);
             indexContext.update(key, oldRow, newRow, mt, CassandraWriteContext.fromContext(writeContext).getGroup());
+        }
+
+        private void addVectorRow(Row row)
+        {
+            if (!indexContext.isVector() || row.getCell(indexContext.getDefinition()) == null)
+                return;
+            if (vectorRows == null)
+                vectorRows = new ArrayList<>(1);
+            vectorRows.add(row.clustering());
+        }
+
+        @Override
+        public void finish()
+        {
+            if (vectorRows != null)
+                indexContext.attachStoredCells(key, vectorRows, mt);
         }
 
         @Override

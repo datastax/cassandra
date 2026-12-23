@@ -233,6 +233,12 @@ public class StorageAttachedIndexGroup implements Index.Group, INotificationCons
         return indexers.isEmpty() ? null : new StorageAttachedIndex.IndexerAdapter()
         {
             @Override
+            public void finish()
+            {
+                forEach(Index.Indexer::finish);
+            }
+
+            @Override
             public void insertRow(Row row)
             {
                 forEach(indexer -> indexer.insertRow(row));
@@ -369,9 +375,22 @@ public class StorageAttachedIndexGroup implements Index.Group, INotificationCons
         }
         else if (notification instanceof MemtableDiscardedNotification)
         {
+            // every index stops reading the memtable before its memory is freed, even if another index fails to
             Memtable discarded = ((MemtableDiscardedNotification) notification).memtable;
-            indices.forEach(index -> index.getIndexContext().discardMemtable(discarded));
+            Throwable failure = null;
+            for (StorageAttachedIndex index : indices)
+            {
+                try
+                {
+                    index.getIndexContext().discardMemtable(discarded);
+                }
+                catch (Throwable t)
+                {
+                    failure = Throwables.merge(failure, t);
+                }
+            }
             memtableVersions.remove(discarded);
+            Throwables.maybeFail(failure);
         }
     }
 

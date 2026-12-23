@@ -36,12 +36,20 @@ public class PrimaryKeyWithScore extends PrimaryKeyWithSortKey
     public final boolean isScoreApproximate;
 
     /**
-     * Constructs a new {@link PrimaryKeyWithScore} for a memtable source. Memtables always have exact scores, so
-     * we do not parameterize the isScoreApproximate flag.
+     * Constructs a new {@link PrimaryKeyWithScore} for a memtable source whose score is exact.
      */
     public PrimaryKeyWithScore(IndexContext context, Memtable source, PrimaryKey primaryKey, float indexScore)
     {
-        this(context, (Object) source, primaryKey, indexScore, false);
+        this(context, source, primaryKey, indexScore, false);
+    }
+
+    /**
+     * Constructs a new {@link PrimaryKeyWithScore} for a memtable source. A vector memtable index that does not rerank
+     * has approximate scores, which are recalculated from the live data when the row is read, as for sstables.
+     */
+    public PrimaryKeyWithScore(IndexContext context, Memtable source, PrimaryKey primaryKey, float indexScore, boolean isScoreApproximate)
+    {
+        this(context, (Object) source, primaryKey, indexScore, isScoreApproximate);
     }
 
     /**

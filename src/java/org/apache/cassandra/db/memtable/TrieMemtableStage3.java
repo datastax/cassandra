@@ -17,6 +17,7 @@
  */
 package org.apache.cassandra.db.memtable;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -27,6 +28,7 @@ import java.util.function.Predicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.DataRange;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.PartitionPosition;
@@ -39,6 +41,7 @@ import org.apache.cassandra.db.partitions.TrieBackedPartitionStage3;
 import org.apache.cassandra.db.partitions.TriePartitionUpdateStage3;
 import org.apache.cassandra.db.partitions.TriePartitionUpdaterStage3;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
+import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.ColumnData;
 import org.apache.cassandra.db.rows.EncodingStats;
 import org.apache.cassandra.db.rows.Row;
@@ -58,6 +61,7 @@ import org.apache.cassandra.index.transactions.UpdateTransaction;
 import org.apache.cassandra.io.sstable.SSTableReadsListener;
 import org.apache.cassandra.metrics.TableMetrics;
 import org.apache.cassandra.metrics.TrieMemtableMetricsView;
+import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.TableMetadataRef;
 import org.apache.cassandra.utils.ObjectSizes;
@@ -176,6 +180,33 @@ public class TrieMemtableStage3 extends AbstractTrieMemtable
         int shardIndex = boundaries.getShardForKey(key);
         DeletionAwareTrie<Object, TrieTombstoneMarker> trie = shards[shardIndex].data.tailTrie(key);
         return createPartition(metadata(), allocator.ensureOnHeap(), key, trie);
+    }
+
+    /**
+     * Cells are cloned into this memtable's allocator when written and never modified after, and their memory is not
+     * released before the memtable is discarded, so they can be read in place until then.
+     */
+    @Override
+    public ByteBuffer unsafeGetStoredCellValue(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
+    {
+        Object row = storedRowData(partitionKey, clustering);
+        return row instanceof TrieBackedPartitionStage3.RowData
+               ? ((TrieBackedPartitionStage3.RowData) row).storedValue(column)
+               : null;
+    }
+
+    /**
+     * The cell {@link #getPartition}'s {@code getRow} returns, without building the partition or the row: the stored
+     * cell, since that {@code getRow} attaches the applicable deletion to the row without filtering its cells. Unlike
+     * that {@code getRow}, the cell is copied to heap, as for the other memtables.
+     */
+    @Override
+    public Cell<?> getCellForKey(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
+    {
+        Object row = storedRowData(partitionKey, clustering);
+        return row instanceof TrieBackedPartitionStage3.RowData
+               ? allocator.ensureOnHeap().applyToCell(((TrieBackedPartitionStage3.RowData) row).storedCell(column))
+               : null;
     }
 
     private static TrieBackedPartitionStage3 createPartition(TableMetadata metadata, EnsureOnHeap ensureOnHeap, DecoratedKey key, DeletionAwareTrie<Object, TrieTombstoneMarker> trie)
