@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1 to HCD 2.0 (version 1.23)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 5.1 to HCD 2.0 (version 1.24)
 
-> **Version 1.23, not for production.** It is the operator's text for the upgrade from DSE 5.1; the upgrade from DSE
+> **Version 1.24, not for production.** It is the operator's text for the upgrade from DSE 5.1; the upgrade from DSE
 > 6.8 or 6.9 is [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md), which this file follows in its structure and cites where a step is
 > the same.
 
@@ -42,10 +42,10 @@ segments of version 110, is the node's point of no return. A later rolling resta
 1. **Prepare the cluster, on DSE 5.1** (section 1, "Security first", appendices B and C): DSE 5.1 on every node, on a
    Java 8 build that reads file times to the millisecond; `system_auth` and `dse_security` with replicas in every data
    center; the few materialized views HCD 2.0 does not maintain dropped (the others are kept), then `nodetool
-   upgradesstables` so that every sstable is at `me`, and
-   `nodetool scrub --reinsert-overflowed-ttl`; remove what HCD 2.0 does not support (DSE features outside DSE core,
-   row-level access control, SASI indexes, `COMPACT STORAGE`, `DateTieredCompactionStrategy`, compressors DSE 5.1 has
-   and HCD 2.0 does not); Thrift off and its clients moved; one native port; drivers and `cqlsh` on native protocol V4.
+   upgradesstables` so that every sstable is at `me`, and `nodetool scrub --reinsert-overflowed-ttl`; remove what HCD
+   2.0 does not support (DSE features outside DSE core, row-level access control, SASI indexes, `COMPACT STORAGE`,
+   `DateTieredCompactionStrategy`, compressors DSE 5.1 has and HCD 2.0 does not); Thrift off and its clients moved; one
+   native port; drivers and `cqlsh` on native protocol V4.
 2. **Run the preflight on every DSE 5.1 node** until every node and the aggregate are `READY`; record the schema
    version; run the full repair right before the first node (section 1, items 0 and 6).
 3. **Upgrade the nodes one at a time** (section 3), one data center at a time, the seeds last in each: stage HCD 2.0 and
@@ -207,9 +207,8 @@ off (section 1 item 3) there is no Thrift port to close.
   5.1 node reaches the other DSE 5.1 nodes only (the upgraded nodes ignore it, and count it in `nodetool compatstatus`
   as `schema push (ignored)`); a repair started on a DSE 5.1 node fails at once but leaves its session on the DSE 5.1
   replicas until the node that started it restarts. A materialized view created that way is not known to the upgraded
-  nodes, and a custom
-  index of a class HCD 2.0 cannot load, SASI among them, makes its start fail when the keyspace is opened. If it
-  happens: upgrade no further node and report to the upgrade owner.
+  nodes, and a custom index of a class HCD 2.0 cannot load, SASI among them, makes its start fail when the keyspace is
+  opened. If it happens: upgrade no further node and report to the upgrade owner.
 * **Serial reads under contention** coordinated by an upgraded node can fail with a `WriteTimeout` (write type `CAS`),
   as [RUNBOOK-DSE6.md section 0](RUNBOOK-DSE6.md#s0) says for DSE 6: applications handle it as a `ReadTimeout` of a
   serial read; it stays after the switch to `UPGRADING` while `paxos_variant` is `v1`.
@@ -255,8 +254,7 @@ only once each team has confirmed its section 3.7 (P7).
 and before any other restart of this section, except those of an upgrade within DSE 5.1 in step 0).
 
 **Step 2.** Item 2, first part: repair any leftover row beside a view (section 6), drop the materialized views of item
-2, then
-`nodetool upgradesstables` on every node, until every sstable is at `me`, then `nodetool scrub
+2, then `nodetool upgradesstables` on every node, until every sstable is at `me`, then `nodetool scrub
 --reinsert-overflowed-ttl` on every node.
 
 **Step 3.** The rest of item 2, items 1, 1b, 3 and 4 and appendix B: remove or change on DSE 5.1 what this software does
@@ -1086,10 +1084,9 @@ FROM system_schema.tables WHERE keyspace_name = '<keyspace>' AND table_name = '<
 `system_schema.columns`, which the view uses, unless a `DROP MATERIALIZED VIEW` already ran on that node: then delete
 them too), drain and restart the node, check one schema version with `nodetool describecluster`, then, if the view is
 still restricted to rows, drop it (`DROP MATERIALIZED VIEW`, which also removes its `rows/` grants), unless one already
-ran. Never
-`nodetool resetlocalschema`, and no `DROP MATERIALIZED VIEW` of the view while the row is there (it fails on that node
-and leaves the row without columns). In the mixed phase, no schema change is made: upgrade no further node and report to
-the upgrade owner.
+ran. Never `nodetool resetlocalschema`, and no `DROP MATERIALIZED VIEW` of the view while the row is there (it fails on
+that node and leaves the row without columns). In the mixed phase, no schema change is made: upgrade no further node and
+report to the upgrade owner.
 
 <a id="s6-node-down"></a>**A node already down:**
    * refused at start with `MissingColumns` or `No partition columns found` (a `DROP MATERIALIZED VIEW` ran while the
@@ -1244,9 +1241,9 @@ of the table's MBean). Do not use it in `DSE_5_1`: with a compressor DSE 5.1 doe
   ran always has that table: stop the node and report it.
 * `storage_compatibility_mode DSE_5_1 refuses starting with DSE features: this software does not support them; remove
   them on DSE as the preflight report says; found: [keyspace <keyspace>, graph keyspace <keyspace>, search index
-  <keyspace>.<table>.<index>, directory <data directory>/solr.data, …]`: roll the
-  node back (section 4), remove them on DSE 5.1 (section 1 items 1b and 2) and upgrade it again; the schema changes
-  among them are made only while no other node runs HCD 2.0 (in the mixed phase, upgrade no further node and report).
+  <keyspace>.<table>.<index>, directory <data directory>/solr.data, …]`: roll the node back (section 4), remove them on
+  DSE 5.1 (section 1 items 1b and 2) and upgrade it again; the schema changes among them are made only while no other
+  node runs HCD 2.0 (in the mixed phase, upgrade no further node and report).
 * `storage_compatibility_mode DSE_5_1 refuses starting with materialized views: …`: as [RUNBOOK-DSE6.md appendix
   A.4](RUNBOOK-DSE6.md#a4) says, with section 1 item 2 of this runbook.
 * A start that fails when a keyspace is opened with `Unable to find Index class '<class>'` (a custom index of a class

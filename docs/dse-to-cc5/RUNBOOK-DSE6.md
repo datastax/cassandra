@@ -215,19 +215,28 @@ timed-out request may have run, so retry it only if it is idempotent ([CLIENTS.m
   node knows a DSE peer). Regular repairs cover views as tables (section 5). What differs from DSE:
   * From `UPGRADING` on, three defects of DSE in views of its 6.7 format are fixed: a compaction no longer drops a
     fragment a view read repair wrote, once a TTL in it has passed (on DSE, and in the DSE 6 mode, a deleted value can
-    come back, or an update be lost, on that node until the view is repaired); a view row whose key column is set to an
-    empty value over its deleted or expired value gets all its cells (on DSE its other columns can read as null or as
-    older values); and a view row whose key column is set again to an equal value written differently, as a `decimal`
-    `1.0` set to `1.00`, stays if the column is a clustering column (on DSE it is gone until the base row is written
-    again) and moves to the new value's partition if it is a partition key column (on DSE it stays in the old value's
-    partition). During F2, nodes still in the DSE 6 mode and nodes in `UPGRADING` can return different rows of such
-    data, also from the same replicas, and keep different cells of such a row; a read repair (above `ONE`, between the
-    replicas it contacts) and F3 settle the cells, but cannot bring back a view row that every view replica missed, as
-    on DSE.
+    come back, or an update be lost, on that node until the view is repaired); a view row whose key column is set over
+    its deleted or expired value, to an empty value or, while the expired cell is not yet compacted away, to the same
+    value, gets all its cells (on DSE its other columns can read as null or as older values: with the same value, only
+    on the base replicas that have not compacted the expired cell yet); and a view row whose key column is set again to
+    an equal value written differently, as a `decimal` `1.0` set to `1.00`, stays if the column is a clustering column
+    (on DSE it is gone until the base row is written again) and moves to the new value's partition if it is a partition
+    key column (on DSE it stays in the old value's partition). During F2, nodes still in the DSE 6 mode and nodes in
+    `UPGRADING` can return different rows of such data, also from the same replicas, and keep different cells of such a
+    row; a read repair (above `ONE`, between the replicas it contacts) and F3 settle the cells, but cannot bring back a
+    view row that every view replica missed, as on DSE.
+  * As on DSE, a node in the DSE 6 mode drops a row of a view of DSE's 6.7 format that lacks its required cells, with
+    the deletions it holds, when it reads the row as well as in a compaction; a node in `UPGRADING` keeps such a row
+    while it holds a deletion. During F2 the two answer such a row differently: read repair and repair send it again
+    at every read or repair that meets it, until every node runs `UPGRADING`. Keep F2 short.
   * Views of DSE's 6.7 format keep DSE's delivery: the deletions of old view entries, and the view updates of base
-    writes from read repair, hints, commit log replay, streaming and the replay of a batch on the base replica that
-    replays it, go to every replica of the view. Legacy views get paired delivery in every mode: their updates go to the
-    paired view replica, where DSE 6 also sends the deletions of their old entries to every view replica.
+    writes without paired view replication (read repair, the replay of hints, of the commit log and of a batch on the
+    base replica that replays it, and repair and rebuild streaming), go to every replica of the view, pending ones
+    included, in every data center, also in `NONE`. Legacy views keep paired delivery, unchanged: their updates go to
+    the paired view replica, where DSE 6 also sends the deletions of their old entries to every view replica.
+  * Once the cluster keeps views of DSE's 6.7 format, every node runs an HCD 2.0 release that keeps them, also a node
+    that replaces another, a new node or a downgrade: an HCD 2.0 release whose DSE 6 mode refuses to start with
+    materialized views loads them as legacy views in `UPGRADING` and `NONE`.
   * `SELECT *`, `DESCRIBE` and the drivers' schema metadata do not show the hidden columns, and a hidden column is an
     undefined column in a query, as on DSE. A view of DSE's 6.7 format created again from its `DESCRIBE` output is an
     HCD 2.0 view, into which the sstables of the old view cannot be loaded; `sstableloader` does not load the sstables
@@ -472,10 +481,9 @@ item 0's inspection again on every DSE node, for the sstables the repair streame
 
 <a id="s1-item0"></a>**0. Run the preflight inspection on every DSE node** (after any schema change of items 6 and 7).
 Unpack the HCD 2.0 tarball anywhere on the node (for example `/tmp/hcd`) without installing it, with a supported Java
-for the tool where DSE's Java is not one (section 3, "Staging, before 3a"). On a running node first run
-`nodetool flush system_schema && nodetool flush system_auth && nodetool flush system built_views` (one keyspace per
-command): the tool reads the sstables,
-not what DSE has not flushed. Then, as root or as the DSE user:
+for the tool where DSE's Java is not one (section 3, "Staging, before 3a"). On a running node first run `nodetool flush
+system_schema && nodetool flush system_auth && nodetool flush system built_views` (one keyspace per command): the tool
+reads the sstables, not what DSE has not flushed. Then, as root or as the DSE user:
    ```
    /tmp/hcd/tools/bin/dsepreflight --json /tmp/preflight-<broadcast address>.json
    ```
@@ -568,8 +576,15 @@ view:
      node, which delivers a batch once it is old enough (twice the write request timeout by default; `nodetool
      replaybatchlog` delivers those due), and until no node's hints directory holds a hints file other than a
      `-Statistics.hints` file;
-   - if any write to the base table failed, repair it on every node (`nodetool repair --full <keyspace> <table>`), with
-     its NodeSync flag off (item 6).
+   - if any write to the base table failed, turn its NodeSync flag off first, as item 6 does, then repair it on every
+     node (`nodetool repair --full <keyspace> <table>`).
+
+The preflight report also names, with its reason (`MATERIALIZED_VIEW`), a view of DSE's 6.7 format (`version` 1) whose
+rows in `system_schema.hidden_columns`, or whose `required_for_liveness` flags, are not those DSE derives from its
+definition and its base table (`doesn't have the columns DSE derives for it: …`), and a view whose schema DSE left
+inconsistent (`has no base table of id <id>`, `has no column in system_schema.columns`, `has a filter HCD 2.0 cannot
+read (…)`, `has the format version <n>, which HCD 2.0 does not know`): drop these too, with `DROP MATERIALIZED VIEW
+<keyspace>.<view>`.
 
 An application that needs a dropped view creates it again once every node runs `UPGRADING` (section 0, "Materialized
 views are kept", for HCD 2.0's rules). A view restricted to rows: "Security first". Then let every view finish building
@@ -642,8 +657,10 @@ authentication is on):
      ```
      cqlsh <node> -e "PAGING OFF; SELECT keyspace_name, view_name, nodesync FROM system_schema.views;" \
        > nodesync-views-before.txt
-     nsoff keyspaces.txt nodesync-views-before.txt | sed 's/^ALTER TABLE/ALTER MATERIALIZED VIEW/' > nodesync-views-off.cql
-     cqlsh <node> -f nodesync-views-off.cql > nodesync-views-off-output.txt 2>&1; grep -c '^nodesync-views-off\.cql:[0-9]*:' nodesync-views-off-output.txt
+     nsoff keyspaces.txt nodesync-views-before.txt | sed 's/^ALTER TABLE/ALTER MATERIALIZED VIEW/' \
+       > nodesync-views-off.cql
+     cqlsh <node> -f nodesync-views-off.cql > nodesync-views-off-output.txt 2>&1
+     grep -c '^nodesync-views-off\.cql:[0-9]*:' nodesync-views-off-output.txt
      cqlsh <node> -e "PAGING OFF; SELECT keyspace_name, view_name, nodesync FROM system_schema.views;" \
        > nodesync-views-after.txt
      nsoff keyspaces.txt nodesync-views-after.txt | wc -l; grep -c "'enabled': 'false'" nodesync-views-after.txt
@@ -2166,10 +2183,9 @@ grant what is needed once every node runs `UPGRADING`.
   remove them on DSE as the preflight report says; found: [materialized view <ks>.<view> <reason>, …]`, the reason being
   `filters with LIKE`, `filters with OR`, `has more than one regular base column in its primary key`, `filters on column
   <column>, which its base table doesn't have`, `has no base table of id <id>` or `doesn't have the columns DSE derives
-  for it: …` — a view of section 1 item 2, or one whose schema DSE
-  left inconsistent (as is a start that fails to load the schema with `Materialized view <ks>.<view> has version <n>,
-  which this release doesn't know`): roll the node back (section 4), drop the view on DSE as section 1 item 2 says, run
-  section 1 item 0 again and upgrade the node again.
+  for it: …` — a view of section 1 item 2, or one whose schema DSE left inconsistent (as is a start that fails to load
+  the schema with `Materialized view <ks>.<view> has version <n>, which this release doesn't know`): roll the node back
+  (section 4), drop the view on DSE as section 1 item 2 says, run section 1 item 0 again and upgrade the node again.
 * `storage_compatibility_mode <mode> refuses starting with materialized views: this node has not finished building
   them; let their builds finish on DSE as the preflight report says; found: [materialized view <ks>.<view>, …]` — the
   node has no built marker of these views in `system.built_views`: roll the node back (section 4), let the builds finish
@@ -2204,8 +2220,8 @@ counted under `<operation>`. Refused on a node in the DSE 6 mode, and on a node 
 (`compatstatus` `DSE peers` not 0), with that node's mode in the text:
 * `repair`, `decommission`, `move`, `removenode`, `rebuild`, `bootstrap resume`, `join` (a node that has not completed
   its bootstrap), `import`, `refresh`, `resetlocalschema`, `rebuild_view`, `changing paxos_variant to <variant>` (a v2
-  variant) — wait for the switch to `UPGRADING` (section 1 item 5); for a node gone for good, section 6, "A node lost for good during
-  the upgrade" (`nodetool assassinate`, never `removenode`).
+  variant) — wait for the switch to `UPGRADING` (section 1 item 5); for a node gone for good, section 6, "A node lost
+  for good during the upgrade" (`nodetool assassinate`, never `removenode`).
 * `bulk load` — logged at WARN by the receiving node, `<tag> Refusing the stream #<plan> from <peer>:
   storage_compatibility_mode <mode> refuses bulk load: …`; the sender (`sstableloader`) sees the stream fail. The load
   may already have reached the DSE nodes: treat it as partial and run it again, whole, once every node runs `UPGRADING`.

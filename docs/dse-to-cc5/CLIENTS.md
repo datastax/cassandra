@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Client applications: the in-place upgrade from DSE 5.1, 6.8 and 6.9 to HCD 2.0 (version 1.12)
+# <a id="header"></a>Client applications: the in-place upgrade from DSE 5.1, 6.8 and 6.9 to HCD 2.0 (version 1.13)
 
-> **Version 1.12, not for production.** For the teams that develop and run the applications of a cluster that is
+> **Version 1.13, not for production.** For the teams that develop and run the applications of a cluster that is
 > upgraded in place from DataStax Enterprise (DSE) 5.1, 6.8 or 6.9 to HCD 2.0: what to change before the upgrade,
 > what the applications see while it runs, and what changes after it. The cluster's operator follows a runbook of their
 > own and asks each application team to confirm, before the first node is upgraded, that everything under "Before the
@@ -156,9 +156,9 @@ The operator changes these on DSE before the upgrade; the applications must be r
 
 * **Materialized views** are kept, but for the few HCD 2.0 does not maintain, which are dropped: a view that filters
   with `LIKE` or `OR`, or on a column its base table no longer has, and, from DSE 6.8 or 6.9, a view of DSE's legacy
-  format with more than one regular base column in its primary key, which DSE cannot maintain either. The base tables keep their data; such a view can be created again
-  once every node runs `UPGRADING`, under HCD 2.0's rules (section 5.1). A view restricted to rows (row-level access
-  control) is unrestricted or, from DSE 5.1, dropped (section 3.5).
+  format with more than one regular base column in its primary key, which DSE cannot maintain either. The base tables
+  keep their data; such a view can be created again once every node runs `UPGRADING`, under HCD 2.0's rules (section
+  5.1). A view restricted to rows (row-level access control) is unrestricted or, from DSE 5.1, dropped (section 3.5).
 * **`COMPACT STORAGE` tables** lose it (`ALTER TABLE … DROP COMPACT STORAGE`). The data stays, but CQL then shows the
   columns `COMPACT STORAGE` hid (such as `column1` and `value`) and may show regular columns as static: adapt the
   application to the table's new columns first, or ask the operator to move the data to a new table instead.
