@@ -16,9 +16,14 @@
 
 package org.apache.cassandra.index.sai.cql;
 
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -26,15 +31,24 @@ import org.junit.runners.Parameterized;
 
 import io.github.jbellis.jvector.quantization.AsymmetricHashing;
 import org.apache.cassandra.config.CassandraRelevantProperties;
+import org.apache.cassandra.cql3.UntypedResultSet;
+import org.apache.cassandra.db.marshal.FloatType;
+import org.apache.cassandra.db.marshal.VectorType;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.SAIUtil;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.index.sai.disk.format.IndexComponentType;
+import org.apache.cassandra.index.sai.disk.format.IndexComponents;
+import org.apache.cassandra.index.sai.disk.format.IndexDescriptor;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.v2.V2VectorIndexSearcher;
 import org.apache.cassandra.index.sai.disk.vector.CassandraOnHeapGraph;
+import org.apache.cassandra.index.sai.disk.vector.CompactionGraph;
 import org.apache.cassandra.index.sai.disk.vector.JVectorVersionUtil;
 import org.apache.cassandra.index.sai.disk.vector.VectorCompression;
+import org.apache.cassandra.io.sstable.Descriptor;
+import org.apache.cassandra.io.sstable.SequenceBasedSSTableId;
+import org.apache.cassandra.io.util.File;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -339,6 +353,75 @@ public class VectorAshTest extends VectorTester.VersionedWithChecksums
             }
         assertEquals(1, segments);
         assertThat(fractionFindingThemselves(vectors)).isGreaterThanOrEqualTo(0.9);
+    }
+
+    @Test
+    public void ashIndexBuildWithFewVectors()
+    {
+        // The rows of the partition are in clustering order: every one of the first 200 has a vector, some of them
+        // repeated, and then only one in 50 has.
+        createTable("CREATE TABLE %s (p int, c int, v int, vec vector<float, 64>, PRIMARY KEY(p, c))");
+        disableCompaction();
+        Map<Integer, float[]> vectors = new TreeMap<>();
+        for (int c = 0; c < 5000; c++)
+        {
+            execute("INSERT INTO %s (p, c, v) VALUES (0, ?, ?)", c, c);
+            if (c >= 200 && c % 50 != 0)
+                continue;
+            float[] v = c < 200 && c % 10 == 9 ? vectors.get(c - 1) : centeredVector(64);
+            normalize(v);
+            vectors.put(c, v);
+            execute("INSERT INTO %s (p, c, vec) VALUES (0, ?, ?)", c, vector(v));
+        }
+        flush();
+        createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex'");
+        createIndex("CREATE CUSTOM INDEX ON %s(vec) USING 'StorageAttachedIndex' " +
+                    "WITH OPTIONS = {'quantization' : 'ash', 'similarity_function' : 'dot_product'}");
+
+        int found = 0;
+        for (Map.Entry<Integer, float[]> entry : vectors.entrySet())
+        {
+            // from rows to vectors
+            assertRows(execute("SELECT c FROM %s WHERE v = ? ORDER BY vec ANN OF ? LIMIT 1", entry.getKey(), vector(entry.getValue())),
+                       row(entry.getKey()));
+            // from vectors to rows
+            for (UntypedResultSet.Row row : execute("SELECT c FROM %s ORDER BY vec ANN OF ? LIMIT 10", vector(entry.getValue())))
+                if (row.getInt("c") == entry.getKey())
+                    found++;
+        }
+        assertThat((double) found / vectors.size()).isGreaterThanOrEqualTo(0.9);
+    }
+
+    @Test
+    public void ashCompactionGraphCountsItsCodes() throws IOException
+    {
+        createTable("CREATE TABLE %s (pk int, vec vector<float, 64>, PRIMARY KEY(pk))");
+        createIndex("CREATE CUSTOM INDEX ON %s(vec) USING 'StorageAttachedIndex' " +
+                    "WITH OPTIONS = {'quantization' : 'ash', 'similarity_function' : 'dot_product'}");
+        IndexContext context = ((StorageAttachedIndex) getCurrentColumnFamilyStore().indexManager.listIndexes().iterator().next()).getIndexContext();
+        Descriptor descriptor = new Descriptor(new File(Files.createTempDirectory("VectorAshTest")), KEYSPACE, currentTable(), new SequenceBasedSSTableId(1));
+        IndexComponents.ForWrite components = IndexDescriptor.empty(descriptor).newPerIndexComponentsForWrite(context);
+        try (CompactionGraph graph = new CompactionGraph(components, null, false, 1000, true))
+        {
+            // all rows have vectors so far, so row ids are the ordinals: the rows that repeat a vector leave holes, whose
+            // codes, of at least a bit per dimension, count
+            ByteBuffer repeated = VectorType.getInstance(FloatType.instance, 64).decomposeAsFloat(centeredVector(64));
+            long first = graph.maybeAddVector(repeated.duplicate(), 0).bytesUsed;
+            for (int row = 1; row < 1000; row++)
+                graph.maybeAddVector(repeated.duplicate(), row);
+            assertThat(addRandomVector(graph, 1000)).isGreaterThanOrEqualTo(first + 999 * 64 / Byte.SIZE);
+
+            // rows without vectors leave none
+            assertEquals(first, addRandomVector(graph, 100_000));
+            assertEquals(first, addRandomVector(graph, 200_000));
+            graph.flush();
+            assertThat(graph.ramBytesUsed()).isLessThan(1 << 20);
+        }
+    }
+
+    private static long addRandomVector(CompactionGraph graph, int row) throws IOException
+    {
+        return graph.maybeAddVector(VectorType.getInstance(FloatType.instance, 64).decomposeAsFloat(centeredVector(64)), row).bytesUsed;
     }
 
     @Test

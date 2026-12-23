@@ -1023,11 +1023,6 @@ public class CassandraOnHeapGraph<T> implements Accountable
     }
 
     /**
-     * Return the best previous CompressedVectors for this column that matches the `matcher` predicate.
-     * "Best" means the most recent one that hits the row count target of {@link ProductQuantization#MAX_PQ_TRAINING_SET_SIZE},
-     * or the one with the most rows if none are larger than that.
-     */
-    /**
      * Whether the index writes ASH codes in place of PQ: it has ASH quantization, which never changes. New SSTables of
      * its table are in a version with ASH (see {@link Version#forTable}), but rebuilding the index of an SSTable with
      * components below {@link Version#ASH_EARLIEST} fails rather than writing PQ.
@@ -1126,6 +1121,11 @@ public class CassandraOnHeapGraph<T> implements Accountable
         return CompactionGraph.trainAsh(vectorValues, context, similarityFunction);
     }
 
+    /**
+     * Return the best previous CompressedVectors for this column that matches the `matcher` predicate.
+     * "Best" means the most recent one that hits the row count target of {@link ProductQuantization#MAX_PQ_TRAINING_SET_SIZE},
+     * or the one with the most rows if none are larger than that.
+     */
     public static PqInfo getPqIfPresent(IndexContext indexContext, Function<VectorCompression, Boolean> matcher)
     {
         // Retrieve the first compressed vectors for a segment with at least MAX_PQ_TRAINING_SET_SIZE rows

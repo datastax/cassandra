@@ -147,8 +147,9 @@ public class CompactionGraph implements Closeable, Accountable
     private int lastRowId = -1;
     private int rowsAdded = 0;
     private int maxOrdinal = -1; // Inclusive
-    // if `useSyntheticOrdinals` is true then we use `nextOrdinal` to avoid holes, otherwise use rowId as source of ordinals
-    private final boolean useSyntheticOrdinals;
+    // if `useSyntheticOrdinals` is true then we use `nextOrdinal` to avoid holes, otherwise use rowId as source of ordinals.
+    // An ASH build switches to synthetic ordinals at the first row without a vector.
+    private boolean useSyntheticOrdinals;
     private int nextOrdinal = 0;
 
     // protects the fine-tuning changes (done in maybeAddVector) from addGraphNode threads
@@ -170,6 +171,8 @@ public class CompactionGraph implements Closeable, Accountable
     // the number of ordinals in ashOrdinals, so size() costs nothing (it is called for every row)
     private int ashNodeCount;
     private final long ashBytesPerNode;
+    // the part of ashBytesPerNode that is allocated for holes in the ordinals too
+    private final int ashBytesPerCode;
     private ASHVectors ashVectors;
     private GraphIndexBuilder builder;
 
@@ -227,7 +230,6 @@ public class CompactionGraph implements Closeable, Accountable
                                          .entries(postingsEntriesAllocated)
                                          .createPersistedTo(postingsFile.toJavaIOFile());
 
-        boolean ashCompressor = compressor instanceof AsymmetricHashing || (compressor == null && CassandraOnHeapGraph.writesAshCodes(context, version));
         // Formatted so that the full resolution vector is written at the ordinal * vector dimension offset
         vectorsByOrdinalTmpFile = perIndexComponents.tmpFileFor("vectors_by_ordinal");
         onDiskVectorValuesWriter = new OnDiskVectorValuesWriter(vectorsByOrdinalTmpFile, dimension);
@@ -243,6 +245,7 @@ public class CompactionGraph implements Closeable, Accountable
             ash = null;
             ashOrdinals = null;
             ashBytesPerNode = 0;
+            ashBytesPerCode = 0;
             compressedVectors = new MutablePQVectors((ProductQuantization) compressor);
             compressedVectorsBytes = new CompressedPQVectorsBytesTracker(compressedVectors);
             builder = newGraphBuilder(BuildScoreProvider.pqBuildScoreProvider(similarityFunction, compressedVectors));
@@ -255,7 +258,8 @@ public class CompactionGraph implements Closeable, Accountable
             ashOrdinals = new BitSet();
             // a node's code, plus its base-layer neighbors (ids and scores, with overflow), which the graph
             // allocates at flush
-            ashBytesPerNode = (CassandraOnHeapGraph.ashEncodedBits(indexConfig, dimension) + Byte.SIZE - 1) / Byte.SIZE
+            ashBytesPerCode = (CassandraOnHeapGraph.ashEncodedBits(indexConfig, dimension) + Byte.SIZE - 1) / Byte.SIZE;
+            ashBytesPerNode = ashBytesPerCode
                               + (long) (indexConfig.getAnnMaxDegree() * indexConfig.getNeighborhoodOverflow(1.2f)) * (Integer.BYTES + Float.BYTES);
         }
         else
@@ -474,7 +478,16 @@ public class CompactionGraph implements Closeable, Accountable
 
         // if we don't see sequential rowids, it means the skipped row(s) have null vectors
         if (segmentRowId != lastRowId + 1)
+        {
             postingsStructure = Structure.ZERO_OR_ONE_TO_MANY;
+            // The segment now needs explicit mappings between rows and ordinals, so row ids as ordinals would only
+            // leave holes, each with an ASH code. The graph is not built yet, so the ordinals can change source here.
+            if (ashEnabled && !useSyntheticOrdinals)
+            {
+                useSyntheticOrdinals = true;
+                nextOrdinal = maxOrdinal + 1;
+            }
+        }
         lastRowId = segmentRowId;
         rowsAdded++;
 
@@ -493,6 +506,7 @@ public class CompactionGraph implements Closeable, Accountable
                 // this all runs on the same compaction thread, so we don't need to worry about concurrency
                 int ordinal = useSyntheticOrdinals ? nextOrdinal++ : segmentRowId;
                 assert ordinal > maxOrdinal : "Unexpected ordinal " + ordinal + " previous max " + maxOrdinal;
+                int holes = ordinal - maxOrdinal - 1;
                 maxOrdinal = ordinal;
                 CompactionVectorPostings postings = new CompactionVectorPostings(ordinal, segmentRowId);
                 Data<CompactionVectorPostings> data = postingsQueryContext.wrapValueAsData(postings);
@@ -570,7 +584,8 @@ public class CompactionGraph implements Closeable, Accountable
                     ashNodeCount++;
                     if (checkUnitLength && unitVectors && !(Math.abs(VectorUtil.dotProduct(vector, vector) - 1.0f) < 0.01))
                         unitVectors = false;
-                    return new InsertionResult(bytesUsed + postings.ramBytesUsed() + ashBytesPerNode);
+                    // as with PQ, rows that repeat a vector can leave holes, which get codes too
+                    return new InsertionResult(bytesUsed + postings.ramBytesUsed() + ashBytesPerNode + (long) holes * ashBytesPerCode);
                 }
 
                 // Fill in any holes in the pqVectors (setZero has the side effect of increasing the count)
@@ -624,7 +639,8 @@ public class CompactionGraph implements Closeable, Accountable
 
         int nInProgress = builder.insertsInProgress();
         assert nInProgress == 0 : String.format("Attempting to write graph while %d inserts are in progress", nInProgress);
-        assert !useSyntheticOrdinals || nextOrdinal == builder.getGraph().size() : String.format("nextOrdinal %d != graph size %d -- ordinals should be sequential",
+        // an ASH build may have used row ids first, see useSyntheticOrdinals
+        assert !useSyntheticOrdinals || ashEnabled || nextOrdinal == builder.getGraph().size() : String.format("nextOrdinal %d != graph size %d -- ordinals should be sequential",
                                                                                                  nextOrdinal, builder.getGraph().size());
         assert codes().count() == builder.getGraph().getIdUpperBound() : String.format("Largest vector id %d != largest graph id %d",
                                                                                        codes().count(), builder.getGraph().getIdUpperBound());
@@ -818,7 +834,7 @@ public class CompactionGraph implements Closeable, Accountable
     public long ramBytesUsed()
     {
         if (builder == null)
-            return ashBytesPerNode * ashNodeCount;
+            return ashBytesPerNode * ashNodeCount + (long) ashBytesPerCode * (maxOrdinal + 1 - ashNodeCount);
         return codes().ramBytesUsed() + builder.getGraph().ramBytesUsed();
     }
 
