@@ -97,6 +97,7 @@ import static org.junit.Assert.assertTrue;
 public class VectorStreamingIndexTest extends VectorTester
 {
     private static final int DIMENSION = 16;
+    private static final int SHARED_VECTOR_DIMENSION = 4096;
 
     @Parameterized.Parameter
     public String streamingIndex;
@@ -1589,6 +1590,62 @@ public class VectorStreamingIndexTest extends VectorTester
 
         flush();
         Util.spinAssertEquals(label, 0L, () -> allocator.onHeap().getReclaiming(), 10, TimeUnit.SECONDS);
+    }
+
+    /**
+     * A vector that a second write finds and attaches to its own cell before the write that added the vector charged for
+     * it is charged and released as when the writes follow each other.
+     */
+    @Test
+    public void testConcurrentWritesOfSameVectorChargeIndexHeap() throws Throwable
+    {
+        // a skip-list memtable has no shard lock, which would hold the second write back
+        Assume.assumeTrue(streamingIndex.equals("aint8_rerank_fp32-skiplist"));
+        long expected = chargeOfTwoWritesOfSameVector(false);
+        long charged = chargeOfTwoWritesOfSameVector(true);
+        assertEquals(expected, charged, SHARED_VECTOR_DIMENSION * Float.BYTES / 2.0);
+    }
+
+    /** The heap charged to the memtable for two rows with the same vector, whose writes overlap or not. */
+    private long chargeOfTwoWritesOfSameVector(boolean overlapping) throws Throwable
+    {
+        String table = createTable("CREATE TABLE %s (pk int PRIMARY KEY, v vector<float, " + SHARED_VECTOR_DIMENSION + ">) " +
+                                   "WITH memtable = '" + memtable + "'");
+        createVectorIndex("%s", "v", Map.of("similarity_function", "euclidean"), false);
+        float[] shared = new float[SHARED_VECTOR_DIMENSION];
+        for (int d = 0; d < shared.length; d++)
+            shared[d] = (float) random.nextGaussian();
+        // creates the memtable index, whose first write charges more
+        execute("INSERT INTO %s (pk, v) VALUES (0, ?)", vector(new float[SHARED_VECTOR_DIMENSION]));
+        var allocator = ((AbstractAllocatorMemtable) getCurrentColumnFamilyStore().getCurrentMemtable()).getAllocator();
+        long owned = allocator.onHeap().owns();
+        String insert = "INSERT INTO " + KEYSPACE + '.' + table + " (pk, v) VALUES (?, ?)";
+        // pauses the first write once the second can find its vector, before it is charged
+        Injections.Barrier adding = Injections.newBarrier("pause_adding", 2, false)
+                                              .add(InvokePointBuilder.newInvokePoint().onClass(MemtableVectorValues.class).onMethod("add").atEntry())
+                                              .build();
+        if (overlapping)
+            Injections.inject(adding);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try
+        {
+            Future<?> first = executor.submit(() -> execute(insert, 1, vector(shared)));
+            if (overlapping)
+                waitForAssert(() -> assertEquals(1, adding.getCount()));
+            else
+                first.get(1, TimeUnit.MINUTES);
+            execute(insert, 2, vector(shared));
+            assertEquals(!overlapping, first.isDone());
+            adding.countDown();
+            first.get(1, TimeUnit.MINUTES);
+        }
+        finally
+        {
+            adding.countDown();
+            executor.shutdownNow();
+        }
+        assertCopies();
+        return allocator.onHeap().owns() - owned;
     }
 
     /**
