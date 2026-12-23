@@ -106,6 +106,15 @@ public class VectorAshTest extends VectorTester.VersionedWithChecksums
         return models;
     }
 
+    /** As {@link #assertCodesOnlyInAshComponent(IndexContext)}, for files of a version other than the selected one. */
+    private void assertCodesOnlyInAshComponent(IndexContext context, Version filesVersion)
+    {
+        Version selected = SAIUtil.currentVersion();
+        SAIUtil.setCurrentVersion(filesVersion);
+        assertCodesOnlyInAshComponent(context);
+        SAIUtil.setCurrentVersion(selected);
+    }
+
     private void assertCodesOnlyInAshComponent(IndexContext context)
     {
         var files = indexFiles();
@@ -408,10 +417,10 @@ public class VectorAshTest extends VectorTester.VersionedWithChecksums
     }
 
     @Test
-    public void ashIndexNeverWritesPqAfterReturningToGa()
+    public void ashIndexKeepsWritingAshAfterReturningToGa()
     {
-        // A node that wrote ASH segments on ha and is set back to ga still searches them, since each segment keeps its
-        // own version, but writing the index fails rather than writing PQ, until the version is ha again
+        // A node that wrote ASH segments on ha and is set back to ga keeps flushing, compacting and searching the table
+        // in the version of its segments, since ga can't write its ASH index
         createTable("CREATE TABLE %s (pk int, vec vector<float, 64>, PRIMARY KEY(pk))");
         createIndex("CREATE CUSTOM INDEX ON %s(vec) USING 'StorageAttachedIndex' " +
                     "WITH OPTIONS = {'quantization' : 'ash', 'similarity_function' : 'dot_product'}");
@@ -439,13 +448,34 @@ public class VectorAshTest extends VectorTester.VersionedWithChecksums
             execute("INSERT INTO %s (pk, vec) VALUES (?, ?)", i, vector(v));
         }
         assertThat(fractionFindingThemselves(vectors)).isGreaterThanOrEqualTo(0.9);
-        assertThatThrownBy(this::flush).hasStackTraceContaining(StorageAttachedIndex.ashUnsupportedByCurrentVersionError(Version.GA));
-        assertThat(componentFiles(indexFiles(), IndexComponentType.PQ, context)).isEmpty();
-
-        SAIUtil.setCurrentVersion(current);
         flush();
-        assertCodesOnlyInAshComponent(context);
+        verifySAIVersionInUse(current);
+        assertCodesOnlyInAshComponent(context, current);
+
+        compact();
+        simulateNodeRestart();
+        verifySAIVersionInUse(current);
+        assertCodesOnlyInAshComponent(context, current);
         assertThat(fractionFindingThemselves(vectors)).isGreaterThanOrEqualTo(0.9);
+    }
+
+    @Test
+    public void onlyTablesWithAshIndexesLeaveGa()
+    {
+        // on ga, a table with an ASH index is written in a version with ASH even before it has any segment, while a
+        // table with a PQ index stays on ga
+        String ashTable = createTable(SMALL_TABLE);
+        createIndex(SMALL_ASH_INDEX);
+        String pqTable = createTable(SMALL_TABLE);
+        createIndex("CREATE CUSTOM INDEX ON %s(vec) USING 'StorageAttachedIndex'");
+        SAIUtil.setCurrentVersion(Version.GA);
+        for (String table : List.of(ashTable, pqTable))
+        {
+            execute("INSERT INTO " + KEYSPACE + '.' + table + " (p, c, v, vec) VALUES (1, 0, 1, [1, 0, 0, 0, 0, 0, 0, 0])");
+            flush(KEYSPACE, table);
+        }
+        verifySAIVersionInUse(KEYSPACE, ashTable, Version.LATEST);
+        verifySAIVersionInUse(KEYSPACE, pqTable, Version.GA);
     }
 
     @Test

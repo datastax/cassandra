@@ -40,6 +40,7 @@ import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.index.TargetParser;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
+import org.apache.cassandra.index.sai.disk.v1.IndexWriterConfig;
 import org.apache.cassandra.index.sai.disk.v1.V1OnDiskFormat;
 import org.apache.cassandra.index.sai.disk.v2.V2OnDiskFormat;
 import org.apache.cassandra.index.sai.disk.v3.V3OnDiskFormat;
@@ -187,7 +188,8 @@ public class Version implements Comparable<Version>
                 continue;
 
             Pair<ColumnMetadata, IndexTarget.Type> target = TargetParser.parse(table, index);
-            if (!canWrite(TypeUtil.cellValueType(target.left, target.right)))
+            IndexWriterConfig.Quantization quantization = IndexWriterConfig.parseQuantization(index.options.get(IndexWriterConfig.QUANTIZATION), index.name);
+            if (!canWrite(TypeUtil.cellValueType(target.left, target.right), quantization))
                 return "vector index " + index.name;
         }
         for (StorageAttachedIndex index : indexes)
@@ -203,15 +205,17 @@ public class Version implements Comparable<Version>
      */
     public boolean canWrite(IndexContext context)
     {
-        return canWrite(context.getValidator());
+        return canWrite(context.getValidator(), context.getIndexWriterConfig().getQuantization());
     }
 
     /**
-     * @return whether this version can write an index of values of the provided type
+     * @return whether this version can write an index of values of the provided type, with the provided quantization if
+     * they are vectors
      */
-    private boolean canWrite(AbstractType<?> indexedType)
+    private boolean canWrite(AbstractType<?> indexedType, IndexWriterConfig.Quantization quantization)
     {
-        return !indexedType.isVector() || onOrAfter(JVECTOR_EARLIEST);
+        return !indexedType.isVector() ||
+               onOrAfter(quantization == IndexWriterConfig.Quantization.ASH ? ASH_EARLIEST : JVECTOR_EARLIEST);
     }
 
     /**

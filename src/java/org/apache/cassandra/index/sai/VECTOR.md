@@ -56,8 +56,9 @@ SSTables is upgraded; see NEWS.txt.
 
 With `quantization: 'ash'`, each code takes `quantized_dims × bits_per_dim` bits plus a small header, and queries rerank
 24 + 2 × `LIMIT` candidates from flushed segments unless `rerank_k` is set. With `cassandra.sai.vector.enable_fused`,
-ASH codes are fused into the graph, as PQ codes are. An ASH index always writes ASH codes, never PQ, so keep SAI version
-`ha` or later selected while it exists, including after a rollback to the previous release.
+ASH codes are fused into the graph, as PQ codes are. An ASH index always writes ASH codes, never PQ. Creating one
+requires SAI version `ha` or later to be selected; from then on, its table is written in `ha` or later, even if an older
+version is selected. Releases without `ha` can't read it.
 
 ### Example Usage
 

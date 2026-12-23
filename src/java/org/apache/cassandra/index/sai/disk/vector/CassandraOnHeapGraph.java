@@ -1028,15 +1028,16 @@ public class CassandraOnHeapGraph<T> implements Accountable
      * or the one with the most rows if none are larger than that.
      */
     /**
-     * Whether the index writes ASH codes in place of PQ: it has ASH quantization, which never changes. Writing an ASH
-     * index with a version below {@link Version#ASH_EARLIEST} fails rather than writing PQ.
+     * Whether the index writes ASH codes in place of PQ: it has ASH quantization, which never changes. New SSTables of
+     * its table are in a version with ASH (see {@link Version#forTable}), but rebuilding the index of an SSTable with
+     * components below {@link Version#ASH_EARLIEST} fails rather than writing PQ.
      */
     public static boolean writesAshCodes(IndexContext context, Version version)
     {
         if (!context.isVector() || context.getIndexWriterConfig().getQuantization() != IndexWriterConfig.Quantization.ASH)
             return false;
         if (!version.onOrAfter(Version.ASH_EARLIEST))
-            throw new IllegalStateException(context.logMessage(StorageAttachedIndex.ashUnsupportedByCurrentVersionError(version)));
+            throw new IllegalStateException(context.logMessage(StorageAttachedIndex.ashUnsupportedByExistingVersionError(version)));
         return true;
     }
 

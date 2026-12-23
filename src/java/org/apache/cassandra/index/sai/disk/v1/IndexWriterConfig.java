@@ -496,7 +496,7 @@ public class IndexWriterConfig
      * not given.
      */
     /** The {@code quantization} option's value, or the default if it is not set. */
-    private static Quantization parseQuantization(String value, String indexName)
+    public static Quantization parseQuantization(String value, String indexName)
     {
         if (value != null)
         {

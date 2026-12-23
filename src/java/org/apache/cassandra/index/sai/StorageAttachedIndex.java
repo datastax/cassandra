@@ -515,15 +515,10 @@ public class StorageAttachedIndex implements Index
                 throw new FeatureNeedsIndexRebuildException(vectorUnsupportedByExistingVersionError(minVersion));
             }
 
-            // an ASH index needs ASH in every version it writes and reads; it never falls back to PQ
-            if (indexContext.getIndexWriterConfig().getQuantization() == IndexWriterConfig.Quantization.ASH)
-            {
-                Version currentVersion = indexGroup.version();
-                if (!currentVersion.onOrAfter(Version.ASH_EARLIEST))
-                    throw new FeatureNeedsIndexRebuildException(ashUnsupportedByCurrentVersionError(currentVersion));
-                if (minVersion != null && !minVersion.onOrAfter(Version.ASH_EARLIEST))
-                    throw new FeatureNeedsIndexRebuildException(ashUnsupportedByExistingVersionError(minVersion));
-            }
+            // an ASH index never falls back to PQ, so it can't be built over components of a version without ASH
+            if (indexContext.getIndexWriterConfig().getQuantization() == IndexWriterConfig.Quantization.ASH
+                && minVersion != null && !minVersion.onOrAfter(Version.ASH_EARLIEST))
+                throw new FeatureNeedsIndexRebuildException(ashUnsupportedByExistingVersionError(minVersion));
         }
 
         // stop in-progress compaction tasks to prevent compacted sstables not being indexed.
