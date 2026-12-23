@@ -41,8 +41,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * A node in DSE_6_8 or DSE_6_9 on the files of a DSE node with views of both formats reads and compacts them as DSE
- * does and refuses their schema changes, as every schema change in the mode; out of the mode it takes them.
+ * A node in DSE_6_8 on the files of a DSE 6.8 node with views of both formats reads and compacts them as DSE does and
+ * refuses their schema changes, as every schema change in the mode; out of the mode it takes them.
  */
 @Category(SlowDseUpgradeTests.class)
 public class DseModeViewsDdlTest extends TestBaseImpl

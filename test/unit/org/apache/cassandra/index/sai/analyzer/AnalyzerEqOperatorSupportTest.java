@@ -24,6 +24,7 @@ import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.conditions.ColumnCondition;
 import org.apache.cassandra.cql3.restrictions.SingleColumnRestriction;
 import org.apache.cassandra.cql3.restrictions.StatementRestrictions;
+import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.service.ClientWarn;
@@ -463,8 +464,7 @@ public class AnalyzerEqOperatorSupportTest extends SAITester
     {
         boolean enabled = DatabaseDescriptor.getMaterializedViewsEnabled();
         DatabaseDescriptor.setMaterializedViewsEnabled(true);
-        MV_ALLOW_FILTERING_NONKEY_COLUMNS_UNSAFE.setBoolean(true);
-        try
+        try (WithProperties properties = new WithProperties().set(MV_ALLOW_FILTERING_NONKEY_COLUMNS_UNSAFE, true))
         {
             // the index before the views, with a row the view builder adds
             execute("INSERT INTO %s (k, v) VALUES (1, 'Quick fox')");
@@ -491,7 +491,6 @@ public class AnalyzerEqOperatorSupportTest extends SAITester
         }
         finally
         {
-            MV_ALLOW_FILTERING_NONKEY_COLUMNS_UNSAFE.setBoolean(false);
             DatabaseDescriptor.setMaterializedViewsEnabled(enabled);
         }
     }
@@ -534,8 +533,7 @@ public class AnalyzerEqOperatorSupportTest extends SAITester
     {
         boolean enabled = DatabaseDescriptor.getMaterializedViewsEnabled();
         DatabaseDescriptor.setMaterializedViewsEnabled(true);
-        MV_ALLOW_FILTERING_NONKEY_COLUMNS_UNSAFE.setBoolean(true);
-        try
+        try (WithProperties properties = new WithProperties().set(MV_ALLOW_FILTERING_NONKEY_COLUMNS_UNSAFE, true))
         {
             createTable("CREATE TABLE %s (k int, b int, c text, v text, PRIMARY KEY (k, b, c))");
             createIndex("CREATE CUSTOM INDEX ON %s(c) USING 'StorageAttachedIndex' WITH OPTIONS = {'index_analyzer': 'english'}");
@@ -555,7 +553,6 @@ public class AnalyzerEqOperatorSupportTest extends SAITester
         }
         finally
         {
-            MV_ALLOW_FILTERING_NONKEY_COLUMNS_UNSAFE.setBoolean(false);
             DatabaseDescriptor.setMaterializedViewsEnabled(enabled);
         }
     }
