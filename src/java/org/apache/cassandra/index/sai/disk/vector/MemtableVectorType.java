@@ -96,7 +96,8 @@ public enum MemtableVectorType
         return type == FP32 && !canScoreInPlace() ? FP32_COPY : type;
     }
 
-    private static boolean canScoreInPlace()
+    /** Whether the memtable's stored vectors can be scored where they are: only in native memory, on JDK 22 or later. */
+    static boolean canScoreInPlace()
     {
         return VectorUtil.supportsInPlaceScoring()
                && DatabaseDescriptor.getMemtableAllocationType().toBufferType() == BufferType.OFF_HEAP;

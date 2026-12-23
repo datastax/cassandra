@@ -16,6 +16,7 @@
 
 package org.apache.cassandra.index.sai.cql;
 
+import java.lang.management.ManagementFactory;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -1347,6 +1348,42 @@ public class VectorStreamingIndexTest extends VectorTester
         }
         assertTrue(metrics.annGraphSearches.getCount() - searches >= queries);
         assertTrue(streamingIndex + " recall " + recall / queries, recall / queries > 0.85);
+    }
+
+    /**
+     * Searching a cold index over cells on the heap, which can't be scored in place, doesn't copy each vector it scores
+     * to a new one.
+     */
+    @Test
+    public void testColdSearchOfHeapCellsAllocatesNoVectors()
+    {
+        Assume.assumeTrue(streamingIndex.equals("aint8_rerank_fp32-cold-trie"));
+        Assume.assumeTrue(DatabaseDescriptor.getMemtableAllocationType().toBufferType() == BufferType.ON_HEAP);
+        int dimension = 4096;
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, v vector<float, " + dimension + ">) WITH memtable = '" + memtable + "'");
+        createVectorIndex("%s", "v", Map.of("similarity_function", "cosine"), false);
+        float[] v = new float[dimension];
+        for (int pk = 0; pk < 500; pk++)
+        {
+            for (int d = 0; d < dimension; d++)
+                v[d] = (float) random.nextGaussian();
+            execute("INSERT INTO %s (pk, v) VALUES (?, ?)", pk, vector(v));
+        }
+        var metrics = vectorMetrics();
+        // executeInternal searches on this thread
+        var threads = (com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean();
+        Assume.assumeTrue(threads.isThreadAllocatedMemorySupported() && threads.isThreadAllocatedMemoryEnabled());
+        long visited = 0, allocated = 0;
+        for (int q = 0; q < 10; q++)
+        {
+            visited = metrics.annNodesVisited.getCount();
+            allocated = threads.getThreadAllocatedBytes(Thread.currentThread().getId());
+            assertEquals(1, executeInternal("SELECT pk FROM %s ORDER BY v ANN OF ? LIMIT 1", vector(v)).size());
+            allocated = threads.getThreadAllocatedBytes(Thread.currentThread().getId()) - allocated;
+            visited = metrics.annNodesVisited.getCount() - visited;
+        }
+        assertTrue("visited " + visited, visited > 50);
+        assertTrue("allocated " + allocated + " bytes for " + visited + " nodes", allocated < visited * dimension * Float.BYTES / 2);
     }
 
     /**

@@ -253,9 +253,9 @@ public class CassandraOnHeapGraph<T> implements Accountable
             builder = null;
             Function<BuildScoreProvider, GraphIndexBuilder> builders =
                 scores -> new GraphIndexBuilder(scores, dimension, maxDegree, beamWidth, overflow, alpha, hierarchy);
-            // a value-shared view saves a new vector per read of a stored cell, but JVector copies more from it than
-            // that where the provider scores in place
-            boolean sharedView = !VectorUtil.supportsInPlaceScoring();
+            // a value-shared view saves a new vector per read of a stored cell; where cells are scored in place, which
+            // reads no vector, JVector copies more from it than from the vectors themselves
+            boolean sharedView = !MemtableVectorType.canScoreInPlace();
             RandomAccessVectorValues streamingVectors = sharedView ? memtableVectors.sharedView() : memtableVectors;
             switch (vectorType)
             {
