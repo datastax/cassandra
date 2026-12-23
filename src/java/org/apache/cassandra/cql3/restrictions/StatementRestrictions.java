@@ -462,6 +462,10 @@ public class StatementRestrictions
                 {
                     Restriction restriction = relation.toRestriction(table, boundNames, indexRegistry, indexHints);
 
+                    // a view's filter is prepared without indexes, which LIKE and : need
+                    if (forView && (relation.isLIKE() || relation.operator() == Operator.ANALYZER_MATCHES))
+                        throw invalidRequest("%s is not supported in the filter of a materialized view", relation);
+
                     if (relation.isLIKE() && (!type.allowUseOfSecondaryIndices() || !restriction.hasSupportingIndex(indexRegistry, indexHints)))
                     {
                         if (getColumnsWithUnsupportedIndexRestrictions(table, indexHints, ImmutableList.of(restriction)).isEmpty())
@@ -697,7 +701,11 @@ public class StatementRestrictions
                     if (vectorColumn.isPresent())
                     {
                         var vc = vectorColumn.get();
-                        var hasIndex = indexRegistry.listNotExcludedIndexes(indexHints).stream().anyMatch(i -> i.dependsOn(vc));
+                        // a view's filter is prepared without indexes
+                        var hasIndex = indexRegistry != null
+                                       && indexRegistry.listNotExcludedIndexes(indexHints)
+                                                       .stream()
+                                                       .anyMatch(i -> i.dependsOn(vc));
                         var isBoundedANN = nonPrimaryKeyRestrictions.restrictions().stream().anyMatch(SingleRestriction::isBoundedAnn);
                         var isIndexBasedOrdering = nonPrimaryKeyRestrictions.restrictions().stream().anyMatch(SingleRestriction::isIndexBasedOrdering);
                         if (hasIndex)

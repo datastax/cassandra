@@ -37,8 +37,10 @@ import org.apache.cassandra.db.SchemaCQLHelper;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.schema.ColumnMetadata;
+import org.apache.cassandra.schema.KeyspaceMetadata;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.schema.ViewMetadata;
 import org.apache.cassandra.serializers.SimpleDateSerializer;
 import org.apache.cassandra.serializers.TimeSerializer;
 import org.apache.cassandra.utils.ByteBufferUtil;
@@ -160,6 +162,33 @@ public class ViewSchemaTest extends ViewAbstractTest
         Keyspace.open(keyspace()).viewManager.getByName(view).build();
         waitForViewBuild(view);
         assertRows(execute("SELECT k, c, v, n FROM " + keyspace() + '.' + view), row(1, 1, 1, 2));
+    }
+
+    /**
+     * A view's filter with LIKE or :, which need an index, is refused at CREATE MATERIALIZED VIEW, and when the view
+     * comes from the schema base writes fail with that error.
+     */
+    @Test
+    public void testViewFilterNeedingAnIndex() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int, c int, v text, PRIMARY KEY (k, c))");
+        for (String filter : new String[]{ "v LIKE 'a%%'", "v : 'a'" })
+            assertInvalidMessage("is not supported in the filter of a materialized view",
+                                 "CREATE MATERIALIZED VIEW " + keyspace() + ".filtered AS SELECT k, c, v FROM %s " +
+                                 "WHERE k IS NOT NULL AND c IS NOT NULL AND " + filter + " PRIMARY KEY (c, k)");
+        String view = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, c, v FROM %s " +
+                                 "WHERE k IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL PRIMARY KEY (c, k)");
+        WhereClause like = WhereClause.parse("k IS NOT NULL AND c IS NOT NULL AND v LIKE 'a%'");
+        Schema.instance.transform(schema -> {
+            KeyspaceMetadata keyspace = schema.getNullable(keyspace());
+            ViewMetadata current = keyspace.views.getNullable(view);
+            ViewMetadata liked = new ViewMetadata(current.baseTableId, current.baseTableName, false, like,
+                                                  current.metadata);
+            return schema.withAddedOrUpdated(keyspace.withSwapped(keyspace.views.withSwapped(liked)));
+        });
+        Assertions.assertThatThrownBy(() -> execute("INSERT INTO %s (k, c, v) VALUES (1, 1, 'abc')"))
+                  .isInstanceOf(InvalidRequestException.class)
+                  .hasMessageContaining("v LIKE 'a%' is not supported in the filter of a materialized view");
     }
 
     /**
