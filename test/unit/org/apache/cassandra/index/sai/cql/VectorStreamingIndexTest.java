@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -35,6 +36,7 @@ import java.util.stream.Collectors;
 import io.github.jbellis.jvector.graph.GraphIndexBuilder;
 import io.github.jbellis.jvector.graph.StreamingAffineInt8Index;
 import io.github.jbellis.jvector.graph.StreamingIndex;
+import io.github.jbellis.jvector.vector.VectorUtil;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
 import org.apache.lucene.util.SloppyMath;
 import org.junit.After;
@@ -62,6 +64,7 @@ import org.apache.cassandra.index.sai.disk.vector.VectorMemtableIndex;
 import org.apache.cassandra.index.sai.metrics.ColumnQueryMetrics;
 import org.apache.cassandra.inject.Injections;
 import org.apache.cassandra.inject.InvokePointBuilder;
+import org.apache.cassandra.io.compress.BufferType;
 import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.ObjectSizes;
@@ -79,11 +82,10 @@ import static org.junit.Assert.assertTrue;
  * Memtable vector indexes return the right rows through every change a memtable allows: inserts, upserts, every
  * kind of delete, vectors shared by several rows and deleted then added back, flushes (including of a memtable whose
  * index is still cold, or whose rows are all deleted) and truncation, with searches running while memtables flush and
- * are discarded. Each case runs with today's full-precision memtable index, with the Affine INT8 (AINT8) streaming
- * index, which builds its graph with 8-bit codes and reranks with the full-precision vectors that the memtable stores.
+ * are discarded. The cases cover each {@link org.apache.cassandra.index.sai.disk.vector.MemtableVectorType}.
  * <p>
  * Every search asks for the whole live graph ({@code rerank_k} at least the number of distinct vectors, brute force
- * off), so its results must be the exact nearest rows of a model of the table.
+ * off), so its results must be the exact nearest rows of a model of the table, nearest first.
  */
 @RunWith(Parameterized.class)
 public class VectorStreamingIndexTest extends VectorTester
@@ -92,9 +94,9 @@ public class VectorStreamingIndexTest extends VectorTester
 
     @Parameterized.Parameter
     public String streamingIndex;
-    /** The memtable_index.quantization setting: fp or aint8. */
+    /** The memtable_index.vector_type setting. */
     @Parameterized.Parameter(1)
-    public String kind;
+    public String vectorType;
     @Parameterized.Parameter(2)
     public int coldStartVectors;
     @Parameterized.Parameter(3)
@@ -103,13 +105,16 @@ public class VectorStreamingIndexTest extends VectorTester
     @Parameterized.Parameters(name = "{0}")
     public static Collection<Object[]> data()
     {
-        return List.of(new Object[]{ "fp-trie", "fp", 1024, "trie" },
+        return List.of(new Object[]{ "fp32_copy-trie", "fp32_copy", 1024, "trie" },
+                       new Object[]{ "fp32-trie", "fp32", 1024, "trie" },
+                       new Object[]{ "fp32-skiplist", "fp32", 1024, "skiplist" },
                        new Object[]{ "aint8-trie", "aint8", 16, "trie" },
-                       new Object[]{ "aint8-cold-trie", "aint8", 100_000, "trie" },
-                       new Object[]{ "aint8-skiplist", "aint8", 16, "skiplist" },
-                       new Object[]{ "aint8-trie_stage2", "aint8", 16, "trie_stage2" },
-                       new Object[]{ "aint8-trie_stage3", "aint8", 16, "trie_stage3" },
-                       new Object[]{ "aint8-trie_stage1", "aint8", 16, "trie_stage1" });
+                       new Object[]{ "aint8_rerank_fp32-trie", "aint8_rerank_fp32", 16, "trie" },
+                       new Object[]{ "aint8_rerank_fp32-cold-trie", "aint8_rerank_fp32", 100_000, "trie" },
+                       new Object[]{ "aint8_rerank_fp32-skiplist", "aint8_rerank_fp32", 16, "skiplist" },
+                       new Object[]{ "aint8_rerank_fp32-trie_stage2", "aint8_rerank_fp32", 16, "trie_stage2" },
+                       new Object[]{ "aint8_rerank_fp32-trie_stage3", "aint8_rerank_fp32", 16, "trie_stage3" },
+                       new Object[]{ "aint8_rerank_fp32-trie_stage1", "aint8_rerank_fp32", 16, "trie_stage1" });
     }
 
     private final Random random = new Random(42);
@@ -118,7 +123,7 @@ public class VectorStreamingIndexTest extends VectorTester
     /** A shared offset, so vectors are far from zero and AINT8's centering matters. */
     private final float[] offset = new float[DIMENSION];
 
-    private String previousQuantization;
+    private String previousVectorType;
     private int previousColdStart;
     private boolean previousEnableNvq;
     private boolean previousFlushEnableNvq;
@@ -155,11 +160,11 @@ public class VectorStreamingIndexTest extends VectorTester
     @Before
     public void setUpStreamingIndex()
     {
-        previousQuantization = CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_QUANTIZATION.getString();
+        previousVectorType = CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_VECTOR_TYPE.getString();
         previousColdStart = CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_TRAINING_VECTORS.getInt();
         previousEnableNvq = CassandraRelevantProperties.SAI_VECTOR_ENABLE_NVQ.getBoolean();
         previousFlushEnableNvq = CassandraRelevantProperties.SAI_VECTOR_FLUSH_ENABLE_NVQ.getBoolean();
-        CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_QUANTIZATION.setString(kind);
+        CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_VECTOR_TYPE.setString(vectorType);
         CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_TRAINING_VECTORS.setInt(coldStartVectors);
         // search the graph, never brute force, so the streaming index's codes and reranking are what is tested
         setMaxBruteForceRows(0);
@@ -170,7 +175,7 @@ public class VectorStreamingIndexTest extends VectorTester
     @After
     public void restoreStreamingIndex()
     {
-        CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_QUANTIZATION.setString(previousQuantization);
+        CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_VECTOR_TYPE.setString(previousVectorType);
         CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_TRAINING_VECTORS.setInt(previousColdStart);
         SAIUtil.setEnableNVQ(previousEnableNvq);
         SAIUtil.setEnableFlushNVQ(previousFlushEnableNvq);
@@ -232,21 +237,22 @@ public class VectorStreamingIndexTest extends VectorTester
                    .collect(Collectors.toSet());
     }
 
+    /** The rows a search returns, in the order it returns them. */
     private Set<Key> search(float[] query, int k)
     {
         int rerankK = Math.max(k, Math.min(1000, Math.max(rows.size(), 1)));
         UntypedResultSet result = execute("SELECT pk, ck FROM %s ORDER BY v ANN OF ? LIMIT " + k +
                                           " WITH ann_options = {'rerank_k': " + rerankK + "}", vector(query));
-        Set<Key> found = new HashSet<>();
+        Set<Key> found = new LinkedHashSet<>();
         for (var row : result)
             found.add(new Key(row.getInt("pk"), row.getInt("ck")));
         return found;
     }
 
     /**
-     * Searches return live rows only, and the nearest of all live rows, for queries near rows and random ones. A node
-     * no other node links to yet (concurrent inserts can leave one until flush cleans the graph up) may be missed, so
-     * up to 2% of the expected rows may be.
+     * Searches return live rows only, nearest first, and the nearest of all live rows, for queries near rows and random
+     * ones. A node no other node links to yet (concurrent inserts can leave one until flush cleans the graph up) may be
+     * missed, so up to 2% of the expected rows may be.
      */
     private void assertExact(String similarity, int queries)
     {
@@ -262,6 +268,16 @@ public class VectorStreamingIndexTest extends VectorTester
             Set<Key> found = search(query, k);
             assertTrue(streamingIndex + " " + similarity + " query " + q + " returned rows that aren't live: " + found,
                        rows.keySet().containsAll(found));
+            // also where the index's scores are approximate: rows are ordered by their exact scores (which only SAI
+            // versions from ed on, as in test-latest, take from the index)
+            double previous = Double.POSITIVE_INFINITY;
+            for (Key key : found)
+            {
+                double score = similarity(similarity, query, rows.get(key));
+                assertTrue(streamingIndex + " " + similarity + " query " + q + " returned " + key + " (" + score + ") after a row scored " + previous,
+                           score <= previous + 1e-5 * Math.max(1, Math.abs(score)));
+                previous = score;
+            }
             expectedRows += expected.size();
             for (Key key : expected)
                 if (!found.contains(key))
@@ -287,26 +303,33 @@ public class VectorStreamingIndexTest extends VectorTester
     }
 
     /**
-     * An AINT8 index reads the memtable's stored vectors once each write completes, cold or not, and keeps no copies of
-     * its own; a full-precision index keeps one per distinct vector, as today.
+     * An index that reads the memtable's stored vectors does so once each write completes, cold or not, and keeps no
+     * copies of its own; an fp32_copy index keeps one per distinct vector.
      */
     private void assertCopies()
     {
         var index = memtableIndex();
         if (index == null)
             return;
-        boolean compressed = compressed();
-        assertEquals(streamingIndex, compressed, index.hasStreamingIndex());
-        if (compressed)
+        assertEquals(streamingIndex, readsMemtableVectors(), index.hasStreamingIndex());
+        if (readsMemtableVectors())
             assertEquals(streamingIndex, 0, index.vectorsHoldingCopies());
         else
             assertEquals(streamingIndex, index.getRowCount(), index.vectorsHoldingCopies());
     }
 
-    /** Whether this case's memtable indexes are AINT8: the aint8 setting. */
-    private boolean compressed()
+    /** Whether this case's memtable indexes read the memtable's vectors: fp32 does where it can score them in place. */
+    private boolean readsMemtableVectors()
     {
-        return !kind.equals("fp");
+        if (vectorType.equals("fp32"))
+            return VectorUtil.supportsInPlaceScoring()
+                   && DatabaseDescriptor.getMemtableAllocationType().toBufferType() == BufferType.OFF_HEAP;
+        return isAint8();
+    }
+
+    private boolean isAint8()
+    {
+        return vectorType.startsWith("aint8");
     }
 
     /** Reading a stored vector in native memory after its memtable was discarded fails, instead of reading freed memory. */
@@ -315,7 +338,7 @@ public class VectorStreamingIndexTest extends VectorTester
     {
         // only native memory is freed at discard; a heap array stays valid
         Assume.assumeTrue(DatabaseDescriptor.getMemtableAllocationType() == Config.MemtableAllocationType.offheap_objects);
-        Assume.assumeTrue(compressed());
+        Assume.assumeTrue(readsMemtableVectors());
         createVectorTable("cosine");
         write(0, 0, randomVector());
         Memtable discarded = getCurrentColumnFamilyStore().getCurrentMemtable();
@@ -373,7 +396,7 @@ public class VectorStreamingIndexTest extends VectorTester
     @Test
     public void testTwoVectorIndexes()
     {
-        Assume.assumeTrue(compressed());
+        Assume.assumeTrue(readsMemtableVectors());
         createTable("CREATE TABLE %s (pk int, ck int, v vector<float, " + DIMENSION + ">, " +
                     "w vector<float, " + DIMENSION + ">, PRIMARY KEY(pk, ck)) WITH memtable = '" + memtable + "'");
         createVectorIndex("%s", "v", Map.of("similarity_function", "cosine"), false);
@@ -396,7 +419,7 @@ public class VectorStreamingIndexTest extends VectorTester
     @Test
     public void testWriteNotStored()
     {
-        Assume.assumeTrue(compressed());
+        Assume.assumeTrue(readsMemtableVectors());
         createVectorTable("cosine");
         write(0, 0, randomVector());
 
@@ -427,7 +450,7 @@ public class VectorStreamingIndexTest extends VectorTester
     @Test
     public void testSmallVectorsKeepCopiesOnTrie()
     {
-        Assume.assumeTrue(compressed());
+        Assume.assumeTrue(readsMemtableVectors());
         createTable("CREATE TABLE %s (pk int PRIMARY KEY, v vector<float, 3>) WITH memtable = 'trie'");
         createVectorIndex("%s", "v", Map.of("similarity_function", "euclidean"), false);
         for (int pk = 0; pk < 50; pk++)
@@ -586,7 +609,7 @@ public class VectorStreamingIndexTest extends VectorTester
     @Test
     public void testModelCarriesAcrossMemtables()
     {
-        Assume.assumeTrue(compressed() && coldStartVectors < 100);
+        Assume.assumeTrue(isAint8() && coldStartVectors < 100);
         createVectorTable("euclidean");
         load(10, 10);
         float[] expected = meanOfRows();
@@ -603,7 +626,7 @@ public class VectorStreamingIndexTest extends VectorTester
     @Test
     public void testFinishModelAtFlush()
     {
-        Assume.assumeTrue(compressed());
+        Assume.assumeTrue(isAint8());
         // an index that never reaches its training count stays cold, and fixes its model at flush only when asked
         CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_TRAINING_VECTORS.setInt(100_000);
         CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_FINISH_MODEL_AT_FLUSH.setBoolean(true);
@@ -623,7 +646,7 @@ public class VectorStreamingIndexTest extends VectorTester
     }
 
     /**
-     * A flush writes NVQ vectors centered on the mean of the memtable's raw vectors, whatever the quantization, also
+     * A flush writes NVQ vectors centered on the mean of the memtable's raw vectors, whatever the vector type, also
      * for COSINE, whose Affine INT8 model centers unit-length vectors instead.
      */
     @Test
@@ -679,7 +702,7 @@ public class VectorStreamingIndexTest extends VectorTester
     }
 
     /**
-     * A flush writes full-precision vectors, whatever the quantization, unless NVQ is enabled both overall and for
+     * A flush writes full-precision vectors, whatever the vector type, unless NVQ is enabled both overall and for
      * flushes: enabled only overall (the flush setting's default), and enabled only for flushes.
      */
     @Test
@@ -844,6 +867,7 @@ public class VectorStreamingIndexTest extends VectorTester
     @Test
     public void testTwoVectorColumns()
     {
+        Assume.assumeFalse("does not rerank", vectorType.equals("aint8"));
         createTable("CREATE TABLE %s (pk int, ck int, v vector<float, " + DIMENSION + ">, w vector<float, " + DIMENSION + ">, " +
                     "PRIMARY KEY(pk, ck)) WITH memtable = '" + memtable + "'");
         createVectorIndex("%s", "v", Map.of("similarity_function", "cosine"), false);
@@ -935,7 +959,7 @@ public class VectorStreamingIndexTest extends VectorTester
     @Test
     public void testOlderFlushKeepsNewerModel() throws Exception
     {
-        Assume.assumeTrue(streamingIndex.equals("aint8-trie"));
+        Assume.assumeTrue(streamingIndex.equals("aint8_rerank_fp32-trie"));
         createVectorTable("cosine");
         var sai = (StorageAttachedIndex) getCurrentColumnFamilyStore().indexManager.listIndexes().iterator().next();
         IndexContext context = sai.getIndexContext();
@@ -1026,7 +1050,7 @@ public class VectorStreamingIndexTest extends VectorTester
     @Test
     public void testDropIndexStopsTraining() throws Throwable
     {
-        Assume.assumeTrue(streamingIndex.equals("aint8-trie"));
+        Assume.assumeTrue(streamingIndex.equals("aint8_rerank_fp32-trie"));
         // the first table's training takes JVector's training thread and waits, so the second table's training queues
         Injections.Barrier training = Injections.newBarrier("pause_training", 2, false)
                                                 .add(InvokePointBuilder.newInvokePoint()
@@ -1064,7 +1088,7 @@ public class VectorStreamingIndexTest extends VectorTester
     @Test
     public void testDropIndexRacingWrite() throws Throwable
     {
-        Assume.assumeTrue(streamingIndex.equals("aint8-trie"));
+        Assume.assumeTrue(streamingIndex.equals("aint8_rerank_fp32-trie"));
         createTable("CREATE TABLE %s (pk int, ck int, v vector<float, " + DIMENSION + ">, PRIMARY KEY(pk, ck)) WITH memtable = 'trie'");
         String index = createVectorIndex("%s", "v", Map.of("similarity_function", "cosine"), false);
         Injections.Barrier indexing = Injections.newBarrier("pause_indexing", 2, false)
@@ -1106,7 +1130,7 @@ public class VectorStreamingIndexTest extends VectorTester
     @Test
     public void testColdIndexSearch()
     {
-        Assume.assumeTrue(streamingIndex.equals("aint8-cold-trie"));
+        Assume.assumeTrue(streamingIndex.equals("aint8_rerank_fp32-cold-trie"));
         createVectorTable("cosine");
         load(100, 20);
         var sai = (StorageAttachedIndex) getCurrentColumnFamilyStore().indexManager.listIndexes().iterator().next();
@@ -1261,14 +1285,14 @@ public class VectorStreamingIndexTest extends VectorTester
         var allocationType = DatabaseDescriptor.getMemtableAllocationType();
         Assume.assumeTrue(allocationType == Config.MemtableAllocationType.offheap_objects);
         // streaming indexes that train in the background grow between writes
-        Assume.assumeTrue(streamingIndex.equals("fp-trie") || streamingIndex.equals("aint8-cold-trie"));
+        Assume.assumeTrue(vectorType.startsWith("fp32") || streamingIndex.equals("aint8_rerank_fp32-cold-trie"));
         // a cold AINT8 index gives back each vector's copy once it reads the stored cell, on every memtable type
         // sharded memtables don't exist in storage compatibility mode CC4, the default for these tests; test-latest
         // (mode NONE) runs them too
         List<String> types = new ArrayList<>(List.of("trie", "trie_stage1", "trie_stage2", "trie_stage3", "skiplist"));
         if (!StorageCompatibilityMode.current().isBefore(CassandraVersion.CASSANDRA_5_0.major))
             types.add("skiplist_sharded");
-        for (String type : streamingIndex.equals("fp-trie") ? List.of("trie") : types)
+        for (String type : vectorType.startsWith("fp32") ? List.of(memtable) : types)
             assertWritesChargeIndexHeap(streamingIndex + "/" + type, type);
     }
 
@@ -1285,7 +1309,7 @@ public class VectorStreamingIndexTest extends VectorTester
 
         for (int pk = 1; pk <= 300; pk++)
             write(pk, 0, randomVector());
-        if (!streamingIndex.startsWith("fp"))
+        if (readsMemtableVectors())
             assertEquals(label + ": vectors keeping their own copy", 0, memtableIndex().vectorsHoldingCopies());
         long insertsCharged = allocator.onHeap().owns() - charged, insertsMeasured = measureIndexHeap(graph) - measured;
         assertTrue(label + ": inserts charged " + insertsCharged + " bytes for " + insertsMeasured + " of index",

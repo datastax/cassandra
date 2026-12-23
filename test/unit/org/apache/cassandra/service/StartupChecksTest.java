@@ -24,6 +24,7 @@ import java.nio.file.Paths;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 import ch.qos.logback.classic.Level;
@@ -53,6 +54,7 @@ import org.apache.cassandra.dht.IPartitioner;
 import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.StartupException;
+import org.apache.cassandra.index.sai.disk.vector.MemtableVectorType;
 import org.apache.cassandra.io.sstable.format.SSTableFormat;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.io.util.File;
@@ -62,7 +64,7 @@ import org.apache.cassandra.utils.Clock;
 
 import static java.util.Collections.singletonList;
 
-import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_QUANTIZATION;
+import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_VECTOR_TYPE;
 import static org.apache.cassandra.config.CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_TRAINING_VECTORS;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TEST_INVALID_LEGACY_SSTABLE_ROOT;
 import static org.apache.cassandra.config.CassandraRelevantProperties.TEST_CASSANDRA_TESTTAG;
@@ -70,6 +72,7 @@ import static org.apache.cassandra.io.util.FileUtils.createTempFile;
 import static org.apache.cassandra.service.DataResurrectionCheck.HEARTBEAT_FILE_CONFIG_PROPERTY;
 import static org.apache.cassandra.service.StartupChecks.StartupCheckType.check_data_resurrection;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -255,17 +258,31 @@ public class StartupChecksTest
     public void testSaiVectorSettings() throws Exception
     {
         startupChecks = startupChecks.withTest(StartupChecks.checkSaiVectorSettings);
-        try (WithProperties properties = new WithProperties().set(SAI_VECTOR_MEMTABLE_INDEX_QUANTIZATION, "ain8"))
+        try (WithProperties properties = new WithProperties().set(SAI_VECTOR_MEMTABLE_INDEX_VECTOR_TYPE, "ain8"))
         {
-            verifyFailure(startupChecks, "must be one of fp, aint8, got ain8");
+            verifyFailure(startupChecks, "must be one of [fp32_copy, fp32, aint8, aint8_rerank_fp32], got ain8");
         }
-        try (WithProperties properties = new WithProperties().set(SAI_VECTOR_MEMTABLE_INDEX_QUANTIZATION, "pq"))
+        try (WithProperties properties = new WithProperties().set(SAI_VECTOR_MEMTABLE_INDEX_VECTOR_TYPE, "pq"))
         {
-            verifyFailure(startupChecks, "must be one of fp, aint8, got pq");
+            verifyFailure(startupChecks, "must be one of [fp32_copy, fp32, aint8, aint8_rerank_fp32], got pq");
         }
-        try (WithProperties properties = new WithProperties().set(SAI_VECTOR_MEMTABLE_INDEX_QUANTIZATION, "aint8").set(SAI_VECTOR_MEMTABLE_INDEX_TRAINING_VECTORS, 100))
+        // also where the default locale upper-cases i to a dotted capital
+        Locale defaultLocale = Locale.getDefault();
+        for (Locale locale : new Locale[]{ defaultLocale, new Locale("tr", "TR") })
         {
-            startupChecks.verify(options);
+            for (MemtableVectorType type : MemtableVectorType.values())
+            {
+                try (WithProperties properties = new WithProperties().set(SAI_VECTOR_MEMTABLE_INDEX_VECTOR_TYPE, type.name().toLowerCase(Locale.ROOT)).set(SAI_VECTOR_MEMTABLE_INDEX_TRAINING_VECTORS, 100))
+                {
+                    Locale.setDefault(locale);
+                    startupChecks.verify(options);
+                    assertEquals(type, MemtableVectorType.configured());
+                }
+                finally
+                {
+                    Locale.setDefault(defaultLocale);
+                }
+            }
         }
         try (WithProperties properties = new WithProperties().set(SAI_VECTOR_MEMTABLE_INDEX_TRAINING_VECTORS, -1))
         {

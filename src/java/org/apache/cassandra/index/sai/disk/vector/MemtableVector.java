@@ -31,9 +31,9 @@ import org.github.jamm.Unmetered;
 
 /**
  * A memtable index's vector held by the memtable: the incoming vector until the write that added it completes, then the
- * memtable's stored copy of the cell, read in place (see {@link Memtable#unsafeGetStoredCellValue}). A memtable index whose graph
- * is built with compressed codes keeps one of these per distinct vector instead of its own full-precision copy, so each
- * live vector is held once.
+ * memtable's stored copy of the cell, read in place (see {@link Memtable#unsafeGetStoredCellValue}). Every
+ * {@link MemtableVectorType} but {@code FP32_COPY} keeps one of these per distinct vector instead of its own
+ * full-precision copy, so each live vector is held once.
  * <p>
  * The stored copy is read only while the memtable holds it. Every reader runs before the memtable frees its memory:
  * the memtable's flush reads it before the memtable is discarded; a query reads it inside a read operation, and the

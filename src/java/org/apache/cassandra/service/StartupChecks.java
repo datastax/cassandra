@@ -67,6 +67,7 @@ import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
+import org.apache.cassandra.index.sai.disk.vector.MemtableVectorType;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.UUIDBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
@@ -921,12 +922,18 @@ public class StartupChecks
         {
             if (options.isDisabled(getStartupCheckType()))
                 return;
-            var kind = CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_QUANTIZATION;
-            List<String> kinds = List.of("fp", "aint8");
-            if (kinds.stream().noneMatch(kind.getString()::equalsIgnoreCase))
-                throw new StartupException(StartupException.ERR_WRONG_CONFIG,
-                                           kind.getKey() + " must be one of " + String.join(", ", kinds) + ", got " + kind.getString());
-            var training = CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_TRAINING_VECTORS;
+            CassandraRelevantProperties vectorType = CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_VECTOR_TYPE;
+            try
+            {
+                if (MemtableVectorType.effective() != MemtableVectorType.configured())
+                    logger.warn("{}={} needs JDK 22 or later and an off-heap memtable_allocation_type; memtable vector indexes will keep their own copy of each vector",
+                                vectorType.getKey(), vectorType.getString());
+            }
+            catch (IllegalArgumentException e)
+            {
+                throw new StartupException(StartupException.ERR_WRONG_CONFIG, e.getMessage());
+            }
+            CassandraRelevantProperties training = CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_TRAINING_VECTORS;
             if (training.getInt() < 0)
                 throw new StartupException(StartupException.ERR_WRONG_CONFIG,
                                            training.getKey() + " must not be negative, got " + training.getInt());

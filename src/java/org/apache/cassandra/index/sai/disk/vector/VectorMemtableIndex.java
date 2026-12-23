@@ -102,7 +102,7 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
         this.graph = new CassandraOnHeapGraph<>(indexContext, true, mt, version);
     }
 
-    /** Whether this index builds its graph with compressed codes and reranks with full-precision vectors. */
+    /** Whether this index builds and searches its graph with a streaming index over the memtable's vectors. */
     @VisibleForTesting
     public boolean hasStreamingIndex()
     {
@@ -658,7 +658,7 @@ public class VectorMemtableIndex extends AbstractMemtableIndex
                 SearchResult.NodeScore nodeScore = nodeScores.next();
                 primaryKeysForNode = graph.keysFromOrdinal(nodeScore.node)
                                           .stream()
-                                          .map(pk -> new PrimaryKeyWithScore(indexContext, memtable, pk, nodeScore.score))
+                                          .map(pk -> new PrimaryKeyWithScore(indexContext, memtable, pk, nodeScore.score, graph.returnsApproximateScores()))
                                           .iterator();
                 if (primaryKeysForNode.hasNext())
                     return primaryKeysForNode.next();

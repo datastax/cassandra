@@ -49,6 +49,7 @@ import io.github.jbellis.jvector.graph.ImmutableGraphIndex;
 import io.github.jbellis.jvector.graph.RandomAccessVectorValues;
 import io.github.jbellis.jvector.graph.SearchResult;
 import io.github.jbellis.jvector.graph.StreamingAffineInt8Index;
+import io.github.jbellis.jvector.graph.StreamingExactIndex;
 import io.github.jbellis.jvector.graph.StreamingIndex;
 import io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexWriter;
 import io.github.jbellis.jvector.graph.disk.OnDiskParallelGraphIndexWriter;
@@ -61,6 +62,7 @@ import io.github.jbellis.jvector.graph.disk.feature.InlineVectors;
 import io.github.jbellis.jvector.graph.disk.feature.NVQ;
 import io.github.jbellis.jvector.graph.similarity.BuildScoreProvider;
 import io.github.jbellis.jvector.graph.similarity.DefaultSearchScoreProvider;
+import io.github.jbellis.jvector.graph.similarity.SearchScoreProvider;
 import io.github.jbellis.jvector.quantization.CompressedVectors;
 import io.github.jbellis.jvector.quantization.PQVectors;
 import io.github.jbellis.jvector.quantization.NVQuantization;
@@ -145,10 +147,11 @@ public class CassandraOnHeapGraph<T> implements Accountable
     private final String source;
     private final ColumnQueryMetrics.VectorIndexMetrics columnQueryMetrics;
     private final RamAwareVectorValues vectorValues;
-    // the memtable's vectors read in place, when a compressed memtable index's memtable keeps values in place; null otherwise
+    // the vectors this index builds and searches its graph with; FP32_COPY for indexes built for writing
+    private final MemtableVectorType vectorType;
+    // the memtable's vectors, for a memtable index that reads them; null for FP32_COPY
     private final MemtableVectorValues memtableVectors;
-    // the Affine INT8 streaming index a memtable index builds and searches its graph with; null for full-precision
-    // memtable indexes and indexes built for writing
+    // the streaming index a memtable index builds and searches its graph with; null for FP32_COPY
     private final StreamingIndex<VectorFloat<?>> streamingIndex;
     // the StreamingAffineInt8Index.Model that streamingIndex started from, or null when it started cold and for
     // full-precision indexes
@@ -202,11 +205,13 @@ public class CassandraOnHeapGraph<T> implements Accountable
         similarityFunction = indexConfig.getSimilarityFunction();
         this.context = context;
         this.memtable = memtable;
-        // With the aint8 setting, a memtable index builds its graph with Affine INT8 codes and reranks with the
-        // full-precision vectors the memtable stores, read in place; a vector the memtable does not hold in place keeps
-        // its own copy. Indexes built for writing (compaction, index builds), versions without V5 postings and the fp
-        // setting (the default) keep the full-precision graph.
-        boolean streaming = forSearching && memtable != null && usesStreamingIndex(context.version());
+        // Every type but FP32_COPY reads the full-precision vectors the memtable stores; a vector the memtable does not
+        // hold in place keeps its own copy. Indexes built for writing (compaction, index builds) and versions without V5
+        // postings always use FP32_COPY.
+        vectorType = forSearching && memtable != null && V5OnDiskFormat.writeV5VectorPostings(context.version())
+                     ? MemtableVectorType.effective()
+                     : MemtableVectorType.FP32_COPY;
+        boolean streaming = vectorType.readsMemtableVectors;
         memtableVectors = streaming ? new MemtableVectorValues(dimension) : null;
         vectorValues = memtableVectors != null ? memtableVectors : new ConcurrentVectorValues(dimension);
         sourceModel = indexConfig.getSourceModel();
@@ -247,25 +252,37 @@ public class CassandraOnHeapGraph<T> implements Accountable
             builder = null;
             Function<BuildScoreProvider, GraphIndexBuilder> builders =
                 scores -> new GraphIndexBuilder(scores, dimension, maxDegree, beamWidth, overflow, alpha, hierarchy);
-            int trainingVectors = CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_TRAINING_VECTORS.getInt();
-            boolean finishModelAtFlush = CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_FINISH_MODEL_AT_FLUSH.getBoolean();
             // a value-shared view saves a new vector per read of a stored cell, but JVector copies more from it than
             // that where the provider scores in place
             boolean sharedView = !VectorUtil.supportsInPlaceScoring();
             RandomAccessVectorValues streamingVectors = sharedView ? memtableVectors.sharedView() : memtableVectors;
-            // Affine INT8 starts from the model of the column's previous memtable index, when there is one
-            // (none after a restart), and otherwise fixes its mean from its own first vectors
-            var options = new StreamingAffineInt8Index.Options();
-            options.trainingCount = Math.max(trainingVectors, 0);
-            options.finishModelAtFlush = finishModelAtFlush;
-            Object previous = context.getStreamingIndexModel();
-            StreamingAffineInt8Index.Model model = previous instanceof StreamingAffineInt8Index.Model
-                                                   && ((StreamingAffineInt8Index.Model) previous).similarityFunction() == similarityFunction
-                                                   ? (StreamingAffineInt8Index.Model) previous : null;
-            streamingModel = model;
-            streamingIndex = model != null
-                        ? StreamingAffineInt8Index.withModel(streamingVectors, model, builders, options)
-                        : StreamingAffineInt8Index.coldStart(streamingVectors, similarityFunction, builders, options);
+            switch (vectorType)
+            {
+                case FP32:
+                    streamingModel = null;
+                    streamingIndex = StreamingExactIndex.forFloats(streamingVectors, similarityFunction, builders);
+                    break;
+                case AINT8:
+                case AINT8_RERANK_FP32:
+                    int trainingVectors = CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_TRAINING_VECTORS.getInt();
+                    boolean finishModelAtFlush = CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_FINISH_MODEL_AT_FLUSH.getBoolean();
+                    // Affine INT8 starts from the model of the column's previous memtable index, when there is one
+                    // (none after a restart), and otherwise fixes its mean from its own first vectors
+                    StreamingAffineInt8Index.Options options = new StreamingAffineInt8Index.Options();
+                    options.trainingCount = Math.max(trainingVectors, 0);
+                    options.finishModelAtFlush = finishModelAtFlush;
+                    Object previous = context.getStreamingIndexModel();
+                    StreamingAffineInt8Index.Model model = previous instanceof StreamingAffineInt8Index.Model
+                                                           && ((StreamingAffineInt8Index.Model) previous).similarityFunction() == similarityFunction
+                                                           ? (StreamingAffineInt8Index.Model) previous : null;
+                    streamingModel = model;
+                    streamingIndex = model != null
+                                ? StreamingAffineInt8Index.withModel(streamingVectors, model, builders, options)
+                                : StreamingAffineInt8Index.coldStart(streamingVectors, similarityFunction, builders, options);
+                    break;
+                default:
+                    throw new AssertionError("No streaming index for " + vectorType);
+            }
         }
         else
         {
@@ -368,10 +385,16 @@ public class CassandraOnHeapGraph<T> implements Accountable
                && ((StreamingAffineInt8Index) streamingIndex).isTraining();
     }
 
-    /** Whether this index builds its graph with compressed codes and reranks with full precision. */
+    /** Whether this index builds and searches its graph with a streaming index over the memtable's vectors. */
     public boolean hasStreamingIndex()
     {
         return streamingIndex != null;
+    }
+
+    /** Whether {@link #search} returns approximate scores, because it does not rerank them with exact ones. */
+    boolean returnsApproximateScores()
+    {
+        return vectorType.returnsApproximateScores;
     }
 
     /**
@@ -644,8 +667,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
         // search() errors out when an empty graph is passed to it
         if (vectorValues.size() == 0)
             return CloseableIterator.emptyIterator();
-        // This configuration indicates rerankless search, but that is only applicable to disk search, so we set
-        // rerankK to limit and otherwise ignore the setting.
+        // This configuration indicates rerankless search, but that is only applicable to disk search (whether a memtable
+        // index reranks is set by its vector type), so we set rerankK to limit and otherwise ignore the setting.
         if (rerankK <= 0)
             rerankK = limit;
 
@@ -663,8 +686,10 @@ public class CassandraOnHeapGraph<T> implements Accountable
         }
         try
         {
-            var ssf = streamingIndex != null ? streamingIndex.searchScoreProviderFor(queryVector)
-                                        : DefaultSearchScoreProvider.exact(queryVector, similarityFunction, vectorValues);
+            SearchScoreProvider ssf = streamingIndex != null ? streamingIndex.searchScoreProviderFor(queryVector)
+                                                             : DefaultSearchScoreProvider.exact(queryVector, similarityFunction, vectorValues);
+            if (returnsApproximateScores())
+                ssf = new DefaultSearchScoreProvider(ssf.scoreFunction());
             long start = nanoTime();
             var result = searcher.search(ssf, limit, rerankK, threshold, Float.NEGATIVE_INFINITY, bits);
             long elapsed = nanoTime() - start;
@@ -883,13 +908,6 @@ public class CassandraOnHeapGraph<T> implements Accountable
         lastParallelWriterThreads = parallelThreads;
         lastParallelWriterDirectBuffers = parallelDirectBuffers;
         lastGraphWriterClass = writer.getClass();
-    }
-
-    /** Whether memtable indexes of {@code version} build their graphs with compressed codes, as configured now. */
-    public static boolean usesStreamingIndex(Version version)
-    {
-        return !"fp".equalsIgnoreCase(CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_QUANTIZATION.getString())
-               && V5OnDiskFormat.writeV5VectorPostings(version);
     }
 
     /** Whether to write with the parallel writer: the flush setting for a memtable's graph, else compaction's. */

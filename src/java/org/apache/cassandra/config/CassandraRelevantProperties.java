@@ -1048,15 +1048,20 @@ public enum CassandraRelevantProperties
     // Whether a compressed memtable index that never fixed its model fixes it at flush from the vectors it has, so the
     // next memtable index starts from it; off by default (a flush trains no streaming index model)
     SAI_VECTOR_MEMTABLE_INDEX_FINISH_MODEL_AT_FLUSH("cassandra.sai.vector.memtable_index.finish_model_at_flush", "false"),
-    // How memtable vector indexes build and search their graphs: fp (full-precision vectors, the default) or aint8
-    // (Affine INT8 codes, reranked with the full-precision vectors read in place from the memtable's stored cells, on
-    // every memtable type). Read when each memtable index is created, so a change applies from the next memtable.
-    // Flushed segments are written the same way whatever the memtable index used.
-    SAI_VECTOR_MEMTABLE_INDEX_QUANTIZATION("cassandra.sai.vector.memtable_index.quantization", "fp"),
     // Vectors a compressed memtable index records, and searches exactly, before it fixes its model (for Affine INT8,
-    // the mean it centers on) when it has none to start from. 0 uses JVector's default: 1024 vectors for aint8. A
+    // the mean it centers on) when it has none to start from. 0 uses JVector's default: 1024 vectors for AINT8. A
     // higher count estimates the mean from more vectors, but keeps the index on slower exact scores for longer.
     SAI_VECTOR_MEMTABLE_INDEX_TRAINING_VECTORS("cassandra.sai.vector.memtable_index.training_vectors", "0"),
+    // The vectors memtable vector indexes build and search their graphs with:
+    // - fp32_copy (the default): full-precision vectors that the index keeps its own copy of
+    // - fp32: full-precision vectors read in place from the memtable's stored cells, with no copy; needs JDK 22 or later
+    //   and an off-heap memtable_allocation_type, and is fp32_copy without them
+    // - aint8: Affine INT8 codes, not reranked; faster than aint8_rerank_fp32, with lower recall at the same rerank_k
+    // - aint8_rerank_fp32: Affine INT8 codes, reranked with the full-precision vectors in the memtable's stored cells
+    // Read when each memtable index is created, so a change applies from the next memtable. SAI versions before dc
+    // always use fp32_copy. The graph's parameters come from the index options, and flushed segments are written the
+    // same way, whatever the vector type.
+    SAI_VECTOR_MEMTABLE_INDEX_VECTOR_TYPE("cassandra.sai.vector.memtable_index.vector_type", "fp32_copy"),
 
     // NVQ number of subvectors. This isn't really expected to change much so we're only exposing
     // it as a global variable in case it's needed.
