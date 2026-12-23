@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.34)
+# <a id="header"></a>Runbook: in-place upgrade from DSE 6.8/6.9 to HCD 2.0 (version 2.35)
 
-> **Version 2.34, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
+> **Version 2.35, not for production.** It is the operator's text for the upgrade from DSE 6.8 or 6.9: what to do, how
 > to check it, and when to stop.
 >
 > **Upgrading from DSE 5.1?** This runbook covers the upgrade from DSE 6.8 and 6.9 only. The upgrade from DSE 5.1
@@ -2172,9 +2172,8 @@ grant what is needed once every node runs `UPGRADING`.
   section 1 item 0 again and upgrade the node again.
 * `storage_compatibility_mode <mode> refuses starting with materialized views: this node has not finished building
   them; let their builds finish on DSE as the preflight report says; found: [materialized view <ks>.<view>, …]` — the
-  node has no built marker of these views in `system.built_views` (the DSE 6 mode does not build views): roll the node
-  back (section 4), let the builds finish on DSE (`nodetool viewbuildstatus`), run its preflight again and upgrade it
-  again.
+  node has no built marker of these views in `system.built_views`: roll the node back (section 4), let the builds finish
+  on DSE (`nodetool viewbuildstatus`), run its preflight again and upgrade it again.
 * `Unable to find Index class '<class>'` when a keyspace is opened at the start — an index of a class HCD 2.0 cannot
   load, created on DSE after the preflight or one the preflight missed. This is the recovery from a mistake: schema
   changes are forbidden in the mixed phase and upgraded nodes refuse them, but a DSE node cannot be stopped from

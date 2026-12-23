@@ -400,7 +400,7 @@ fail to load shows here first.
   `UNLOADABLE_CLASS`, `UNLOADABLE_TABLE` list them with the tables), and a view restricted to rows blocks
   (`ROW_LEVEL_ACCESS`).
 - **`VIEW_BUILD`**, blocking: `materialized views not built on this node: <ks>.<view> (base table <ks>.<t>), ...`: this
-  node has no built marker of the view in `system.built_views`, and an upgraded node does not build views. Let the
+  node has no built marker of the view in `system.built_views`, and an upgraded node refuses to start with it. Let the
   build finish on DSE (`nodetool viewbuildstatus <keyspace>.<view>` shows `SUCCESS` for every node), `nodetool flush
   system built_views`, then run the tool again. `cannot read system.built_views (...)`: as for `UNREADABLE_SCHEMA`.
 - **`JAVASCRIPT_UDF`**, blocking: `user-defined functions written in JavaScript: <list>`. Rewrite them in Java, or

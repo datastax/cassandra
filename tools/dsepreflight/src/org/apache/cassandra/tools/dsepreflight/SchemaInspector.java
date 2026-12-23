@@ -864,7 +864,8 @@ final class SchemaInspector
      * ({@link DseViews#unsupported(TableMetadata, ViewMetadata)}), and on those it fails to load: a filter that cannot
      * be read, a format version HCD 2.0 does not know, a missing base table or columns, columns or a base table that
      * cannot be loaded; and on the views without the built marker of this node in {@code system.built_views}, which an
-     * upgraded node does not build. The options of a view are checked with the tables' ({@link #checkTables}).
+     * upgraded node also refuses to start with. The options of a view are checked with the tables'
+     * ({@link #checkTables}).
      */
     private void checkViews(Map<String, Types> typesByKeyspace)
     {

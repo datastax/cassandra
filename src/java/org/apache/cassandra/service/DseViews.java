@@ -40,10 +40,10 @@ import static org.apache.cassandra.net.DseCompatRefusals.Reason.NOT_SUPPORTED;
 
 /**
  * Refuses the start of a node in a DSE compatibility mode with a materialized view it doesn't maintain as DSE did, or
- * that this node hasn't finished building, as the mode doesn't build views. The node maintains DSE's legacy views
- * ({@code system_schema.views.version} 0 or null) as Apache Cassandra does, and views of DSE 6.7's format as DSE does
- * when their stored hidden and required columns are those DSE derives. It runs once the schema is loaded and before the
- * keyspaces are opened.
+ * that this node hasn't finished building on DSE; the node starts the builds of its views in that mode too, which then
+ * have nothing left to build. The node maintains DSE's legacy views ({@code system_schema.views.version} 0 or null) as
+ * Apache Cassandra does, and views of DSE 6.7's format as DSE does when their stored hidden and required columns are
+ * those DSE derives. It runs at the start only, once the schema is loaded and before the keyspaces are opened.
  */
 public final class DseViews
 {
