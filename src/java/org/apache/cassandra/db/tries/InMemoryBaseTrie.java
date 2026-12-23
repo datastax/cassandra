@@ -34,7 +34,7 @@ import org.apache.cassandra.utils.concurrent.OpOrder;
 
 /// Base class for mutable in-memory tries, providing the common infrastructure for plain, range and deletion-aware
 /// in-memory tries.
-public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
+public abstract class InMemoryBaseTrie<T, C extends Cursor<T>, Q extends BaseTrie<T, C, Q>> extends InMemoryReadTrie<T> implements BaseTrie<T, C, Q>
 {
     // See the trie format description in InMemoryReadTrie.
 
@@ -769,7 +769,10 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
 
     protected int createContentNode(int contentId, int child, boolean isSafeChain) throws TrieSpaceExhaustedException
     {
-        return createPrefixNode(contentId, NONE, child, isSafeChain);
+        if (!shouldPresentAfterBranch(contentId))
+            return createPrefixNode(contentId, NONE, child, isSafeChain);
+        else
+            return createPrefixNode(NONE, contentId, child, isSafeChain);
     }
 
     protected int createPrefixNode(int contentId, int alternateBranch, int child, boolean isSafeChain) throws TrieSpaceExhaustedException
@@ -971,9 +974,9 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
             return data[stackDepth * STATE_SIZE + 4];
         }
 
-        protected final InMemoryBaseTrie<T> trie;
+        protected final InMemoryBaseTrie<T, ?, ?> trie;
 
-        ApplyState(InMemoryBaseTrie<T> trie)
+        ApplyState(InMemoryBaseTrie<T, ?, ?> trie)
         {
             this.trie = trie;
         }
@@ -1349,7 +1352,7 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
             return sb.toString();
         }
 
-        public InMemoryBaseTrie<T> trie()
+        public InMemoryBaseTrie<T, ?, ?> trie()
         {
             return trie;
         }
@@ -1448,7 +1451,7 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
                 applyContent((position & Cursor.MAY_HAVE_CONTENT_BIT) != 0 ? mutationCursor.content() : null);
 
                 position = mutationCursor.advance();
-                assert !Cursor.isOnReturnPath(position) : "Return path in forward direction can only be used in range tries.";
+                rejectReturnPath(position);
                 depth = Cursor.depth(position);
                 if (!state.advanceTo(depth, Cursor.incomingTransition(position), forcedCopyDepth))
                     break;
@@ -1476,6 +1479,17 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
             state.attachAndUpdateRoot(forcedCopyDepth);
         }
 
+        /// Close the cursor of the mutation that was just applied and let go of it, so that a mutator kept for further
+        /// mutations does not hold on to it. The mutation can be file-backed, in which case its cursor holds a buffer
+        /// until it is closed. Called whether the mutation succeeded or not.
+        void releaseMutationCursor()
+        {
+            C cursor = mutationCursor;
+            mutationCursor = null;
+            if (cursor != null)
+                cursor.close();
+        }
+
         @Override
         public boolean isBranching()
         {
@@ -1484,10 +1498,12 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
 
             // This is not very efficient, but we only currently use this option in tests.
             // If it's needed for production use, isBranching should be implemented in the cursor interface.
-            Cursor<U> dupe = mutationCursor.tailCursor(Direction.FORWARD);
-            long childPosition = dupe.advance();
-            return !Cursor.isExhausted(childPosition) &&
-                   !Cursor.isExhausted(dupe.skipTo(Cursor.positionForSkippingBranch(childPosition)));
+            try (Cursor<U> dupe = mutationCursor.tailCursor(Direction.FORWARD))
+            {
+                long childPosition = dupe.advance();
+                return !Cursor.isExhausted(childPosition) &&
+                       !Cursor.isExhausted(dupe.skipTo(Cursor.positionForSkippingBranch(childPosition)));
+            }
         }
 
         @Override
@@ -1543,6 +1559,21 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
         }
     }
 
+    /// Whether this trie can hold content presented after a node's branch in forward walks, i.e. on the return path
+    /// in forward direction. This is only true for range tries (including the deletion branches of a deletion-aware one).
+    protected boolean allowsContentAfterBranch()
+    {
+        return false;
+    }
+
+    /// Rejects a position on the return path of the forward walk of a trie that is being applied to a trie that cannot
+    /// hold content after a branch (see [#allowsContentAfterBranch]).
+    static void rejectReturnPath(long position)
+    {
+        if (Cursor.isOnReturnPath(position))
+            throw new IllegalArgumentException("Return path position " + Cursor.toString(position) + " in non-range trie.");
+    }
+
     /// Map-like put method, using a fast recursive implementation through the key bytes. May run into stack overflow if
     /// the trie becomes too deep. When the correct position in the trie has been reached, the value will be resolved
     /// with the given function before being placed in the trie (even if there's no pre-existing content in this trie).
@@ -1553,9 +1584,10 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
     /// @param transformer A function applied to the potentially pre-existing value for the given key, and the new
     /// value (of a potentially different type), returning the final value that will stay in the memtable trie. Applied
     /// even if there's no pre-existing value in the memtable trie.
-    public <R> void putRecursive(ByteComparable key, R value, final UpsertTransformer<T, R> transformer) throws TrieSpaceExhaustedException
+    public <R> void putRecursive(ByteComparable key, R value, final UpsertTransformer<T, R> transformer)
+    throws TrieSpaceExhaustedException
     {
-        putRecursive(key, value, false, transformer);
+        putRecursiveInternal(key, value, false, transformer);
     }
 
 
@@ -1567,14 +1599,14 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
     /// type for this memtable trie. It's up to the `transformer` to return the final value that will stay in
     /// the memtable trie.
     /// @param contentAfterBranch Whether the content should be placed after descendants in forward iteration order.
-    /// Setting this to true only makes sense with ordered or range tries (i.e. where [#presentContentOnDescentPath] is
-    /// false).
+    /// Only range tries can hold such content (see [#allowsContentAfterBranch]); other tries throw
+    /// [IllegalArgumentException] if this is true.
     /// @param transformer A function applied to the potentially pre-existing value for the given key, and the new
     /// value (of a potentially different type), returning the final value that will stay in the memtable trie. Applied
     /// even if there's no pre-existing value in the memtable trie.
-    public <R> void putRecursive(ByteComparable key, R value, boolean contentAfterBranch, final UpsertTransformer<T, R> transformer) throws TrieSpaceExhaustedException
+    <R> void putRecursiveInternal(ByteComparable key, R value, boolean contentAfterBranch, final UpsertTransformer<T, R> transformer)
+    throws TrieSpaceExhaustedException
     {
-        assert !(contentAfterBranch && presentContentOnDescentPath) : "After branch placement only makes sense with range or ordered tries";
         try
         {
             int newRoot = putRecursive(root, key.asComparableBytes(byteComparableVersion), value, contentAfterBranch, transformer);
@@ -1656,8 +1688,11 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
             if (newContent == null)
                 return contentId;
 
-            // Convert this to prefix node to be able to store both.
-            return createPrefixNode(contentId, addContent(newContent, contentAfterBranch), NONE, false);
+            // Convert this to prefix node to be able to store both, each in the slot for its side of the branch.
+            int newContentId = addContent(newContent, contentAfterBranch);
+            return contentAfterBranch
+                   ? createPrefixNode(contentId, newContentId, NONE, false)
+                   : createPrefixNode(newContentId, contentId, NONE, false);
         }
     }
 

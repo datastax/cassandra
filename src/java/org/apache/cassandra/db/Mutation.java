@@ -44,6 +44,7 @@ import org.apache.cassandra.io.IVersionedSerializer;
 import org.apache.cassandra.io.util.DataInputPlus;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.io.util.DataOutputPlus;
+import org.apache.cassandra.io.util.LimitedDataOutputPlus;
 import org.apache.cassandra.io.util.TeeDataInputPlus;
 import org.apache.cassandra.locator.ReplicaPlan;
 import org.apache.cassandra.net.DseCompat;
@@ -67,6 +68,7 @@ import static org.apache.cassandra.net.MessagingService.VERSION_DS_10;
 import static org.apache.cassandra.net.MessagingService.VERSION_DS_11;
 import static org.apache.cassandra.net.MessagingService.VERSION_DS_12;
 import static org.apache.cassandra.net.MessagingService.VERSION_DS_20;
+import static org.apache.cassandra.net.MessagingService.VERSION_DS_21;
 
 public class Mutation implements IMutation, Supplier<Mutation>
 {
@@ -386,6 +388,7 @@ public class Mutation implements IMutation, Supplier<Mutation>
     private int serializedSizeDS11;
     private int serializedSizeDS12;
     private int serializedSizeDS20;
+    private int serializedSizeDS21;
     private int serializedSizeDSE68;
 
     public int serializedSize(int version)
@@ -429,6 +432,10 @@ public class Mutation implements IMutation, Supplier<Mutation>
                 if (serializedSizeDS20 == 0)
                     serializedSizeDS20 = (int) serializer.serializedSize(this, VERSION_DS_20);
                 return serializedSizeDS20;
+            case VERSION_DS_21:
+                if (serializedSizeDS21 == 0)
+                    serializedSizeDS21 = (int) serializer.serializedSize(this, VERSION_DS_21);
+                return serializedSizeDS21;
             case VERSION_DSE_68:
                 if (serializedSizeDSE68 == 0)
                     serializedSizeDSE68 = (int) serializer.serializedSize(this, VERSION_DSE_68);
@@ -536,8 +543,7 @@ public class Mutation implements IMutation, Supplier<Mutation>
          * multiple concurrent calls may compute it multiple times instead of just once. This is ok as in practice
          * as we make sure this doesn't happen in the hot path by forcing the initial caching in
          * {@link org.apache.cassandra.service.StorageProxy#sendToHintedReplicas(Mutation, ReplicaPlan.ForWrite, AbstractWriteResponseHandler, String, Stage)}
-         * via {@link #prepareSerializedBuffer(Mutation)}, which is the only caller that passes
-         * {@code isPrepare==true}.
+         * via {@link #prepareSerializedBuffer(Mutation, int)}.
          */
         @SuppressWarnings("JavadocReference")
         private Serialization serialization(Mutation mutation, int version)
@@ -547,27 +553,44 @@ public class Mutation implements IMutation, Supplier<Mutation>
             Serialization serialization = mutation.cachedSerializations[versionOrdinal];
             if (serialization == null)
             {
-                serialization = new SizeOnlyCacheableSerialization();
-                long serializedSize = serialization.serializedSize(partitionUpdateSerializer, mutation, version);
-
                 // Excessively large mutation objects cause GC pressure and huge allocations when serialized.
-                // so we only cache serialized mutations when they are below the defined limit.
-                if (serializedSize < CACHEABLE_MUTATION_SIZE_LIMIT)
+                // so we only cache serialized mutations when they are within the defined limit. The mutation is
+                // serialized up to the limit rather than sized first, as sizing a partition update can cost as much
+                // as serializing it (see TriePartitionUpdateSerializer#serializedSize), and only one that exceeds
+                // the limit is sized.
+                serialization = serializeWithinLimit(mutation, version);
+                if (serialization == null)
                 {
-                    try (DataOutputBuffer dob = DataOutputBuffer.scratchBuffer.get())
-                    {
-                        serializeInternal(partitionUpdateSerializer, mutation, dob, version);
-                        serialization = new CachedSerialization(dob.toByteArray());
-                    }
-                    catch (IOException e)
-                    {
-                        throw new RuntimeException(e);
-                    }
+                    serialization = new SizeOnlyCacheableSerialization();
+                    serialization.serializedSize(partitionUpdateSerializer, mutation, version);
                 }
                 mutation.cachedSerializations[versionOrdinal] = serialization;
             }
 
             return serialization;
+        }
+
+        /**
+         * Returns the serialization of the mutation if it is no larger than {@code CACHEABLE_MUTATION_SIZE_LIMIT}, and
+         * null if it is larger, in which case writing it stopped at the limit.
+         */
+        private CachedSerialization serializeWithinLimit(Mutation mutation, int version)
+        {
+            try (DataOutputBuffer dob = DataOutputBuffer.scratchBuffer.get())
+            {
+                serializeInternal(partitionUpdateSerializer, mutation, new LimitedDataOutputPlus(dob, CACHEABLE_MUTATION_SIZE_LIMIT), version);
+                return new CachedSerialization(dob.toByteArray());
+            }
+            catch (LimitedDataOutputPlus.LimitReachedException e)
+            {
+                // Too large to cache; the caller sizes it instead.
+                return null;
+            }
+            catch (IOException e)
+            {
+                // The output is an in-memory buffer, so the only IOException expected is the limit's, caught above.
+                throw new RuntimeException(e);
+            }
         }
 
         static void serializeInternal(PartitionUpdate.PartitionUpdateSerializer serializer,
@@ -640,7 +663,7 @@ public class Mutation implements IMutation, Supplier<Mutation>
     /**
      * There are two implementations of this class. One that keeps the serialized representation on-heap for later
      * reuse and one that doesn't. Keeping all sized mutations around may lead to "bad" GC pressure (G1 GC) due to humongous objects.
-     * By default serialized mutations up to 2MB are kept on-heap - see {@link org.apache.cassandra.config.CassandraRelevantProperties#CACHEABLE_MUTATION_SIZE_LIMIT}.
+     * By default serialized mutations of up to 1,000,000 bytes are kept on-heap - see {@link org.apache.cassandra.config.CassandraRelevantProperties#CACHEABLE_MUTATION_SIZE_LIMIT}.
      */
     private static abstract class Serialization
     {

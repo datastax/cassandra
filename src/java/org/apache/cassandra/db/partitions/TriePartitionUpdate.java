@@ -34,6 +34,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import net.openhft.chronicle.values.NotNull;
+import org.agrona.collections.Object2IntHashMap;
+import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.db.Columns;
 import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.DeletionInfo;
@@ -44,6 +46,7 @@ import org.apache.cassandra.db.RangeTombstone;
 import org.apache.cassandra.db.RegularAndStaticColumns;
 import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.rows.Cell;
+import org.apache.cassandra.db.rows.CellData;
 import org.apache.cassandra.db.rows.CellPath;
 import org.apache.cassandra.db.rows.Cells;
 import org.apache.cassandra.db.rows.ColumnData;
@@ -58,6 +61,7 @@ import org.apache.cassandra.db.rows.UnfilteredRowIterators;
 import org.apache.cassandra.db.tries.DeletionAwareTrie;
 import org.apache.cassandra.db.tries.Direction;
 import org.apache.cassandra.db.tries.InMemoryDeletionAwareTrie;
+import org.apache.cassandra.db.tries.OnDiskDeletionAwareTrie;
 import org.apache.cassandra.db.tries.TrieSpaceExhaustedException;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
@@ -82,14 +86,18 @@ public class TriePartitionUpdate extends TrieBackedPartition implements Partitio
 
     final int dataSize;
 
-    private TriePartitionUpdate(TableMetadata metadata,
-                                DecoratedKey key,
-                                RegularAndStaticColumns columns,
-                                EncodingStats stats,
-                                int rowCountIncludingStatic,
-                                int tombstoneCount,
-                                int dataSize,
-                                InMemoryDeletionAwareTrie<Object, TrieTombstoneMarker> trie)
+    /**
+     * Package-private constructor used by {@link TriePartitionUpdateSerializer} and {@link TrieBuilder}
+     * to instantiate immutable trie partition update instances.
+     */
+    TriePartitionUpdate(TableMetadata metadata,
+                        DecoratedKey key,
+                        RegularAndStaticColumns columns,
+                        EncodingStats stats,
+                        int rowCountIncludingStatic,
+                        int tombstoneCount,
+                        int dataSize,
+                        DeletionAwareTrie<Object, TrieTombstoneMarker> trie)
     {
         super(key, columns, stats, rowCountIncludingStatic, tombstoneCount, trie, metadata);
         this.dataSize = dataSize;
@@ -223,8 +231,8 @@ public class TriePartitionUpdate extends TrieBackedPartition implements Partitio
                     (shouldBeNull, o) ->
                     {
                         assert shouldBeNull == null;
-                        if (o instanceof Cell<?>)
-                            return ((Cell<?>) o).updateAllTimestamp(newTimestamp);
+                        if (o instanceof CellData)
+                            return ((CellData<?, ?>) o).updateAllTimestamp(newTimestamp);
 
                         if (o == TrieBackedRow.COMPLEX_COLUMN_MARKER)
                             return o;
@@ -254,8 +262,11 @@ public class TriePartitionUpdate extends TrieBackedPartition implements Partitio
         {
             throw new AssertionError(e);
         }
+        // Every timestamp is now newTimestamp or newTimestamp - 1, possibly below the old ones, and local deletion
+        // times and TTLs are unchanged; the minimum timestamp must bound them all (see EncodingStats).
+        EncodingStats newStats = new EncodingStats(newTimestamp - 1, stats.minLocalDeletionTime, stats.minTTL);
         // Note: the tombstoneCount here may be an overestimation (some boundaries become covering deletions).
-        return new TriePartitionUpdate(metadata, partitionKey, columns, stats, rowCountIncludingStatic, tombstoneCount, dataSize, t);
+        return new TriePartitionUpdate(metadata, partitionKey, columns, newStats, rowCountIncludingStatic, tombstoneCount, dataSize, t);
     }
 
     @Override
@@ -319,6 +330,11 @@ public class TriePartitionUpdate extends TrieBackedPartition implements Partitio
     @Override
     public long unsharedHeapSize()
     {
+        // A deserialized update walks the bytes it arrived in and deserializes its content afresh on every access,
+        // so those bytes are all it holds on to.
+        if (trie instanceof OnDiskDeletionAwareTrie)
+            return ((OnDiskDeletionAwareTrie<Object, TrieTombstoneMarker>) trie).sizeInBytes();
+
         assert trie instanceof InMemoryDeletionAwareTrie;
         InMemoryDeletionAwareTrie<Object, TrieTombstoneMarker> inMemoryTrie = (InMemoryDeletionAwareTrie<Object, TrieTombstoneMarker>) trie;
         class Collector implements DeletionAwareTrie.ValueConsumer<Object, TrieTombstoneMarker>
@@ -334,8 +350,8 @@ public class TriePartitionUpdate extends TrieBackedPartition implements Partitio
             @Override
             public void content(Object o)
             {
-                if (o instanceof Cell)
-                    heapSize += ((Cell<?>) o).unsharedHeapSize();
+                if (o instanceof CellData)
+                    heapSize += ((CellData<?, ?>) o).unsharedHeapSize();
                 else if (o instanceof LivenessInfo)
                     heapSize += ((LivenessInfo) o).unsharedHeapSize();
             }
@@ -410,13 +426,17 @@ public class TriePartitionUpdate extends TrieBackedPartition implements Partitio
         CellPath path = mark.path();
         ByteComparable key = v ->
             ByteSource.concat(metadata.comparator.asByteComparable(row.clustering()).asComparableBytes(v),
-                              TrieBackedRow.columnKey(columns.columns(row.isStatic()), column),
+                              TrieBackedRow.columnKey(metadata.regularAndStaticColumns().columns(row.isStatic()), column),
                               path != null ? TrieBackedRow.cellPathKey(column, path, v) : ByteSource.EMPTY);
         try
         {
             ((InMemoryDeletionAwareTrie<Object, TrieTombstoneMarker>) trie).apply(
                 DeletionAwareTrie.<ByteBuffer, TrieTombstoneMarker>singleton(key, BYTE_COMPARABLE_VERSION, value),
-                (c, v) -> ((Cell) c).withUpdatedValue(v),
+                (c, v) ->
+                {
+                    CellData<?, ?> cell = (CellData<?, ?>) c;
+                    return cell.withNewData(cell.timestamp(), cell.localDeletionTime(), cell.ttl(), v);
+                },
                 (x, y) -> x,
                 (x, y) -> x,
                 (x, y) -> y,
@@ -447,7 +467,65 @@ public class TriePartitionUpdate extends TrieBackedPartition implements Partitio
                                        rowCountIncludingStatic,
                                        tombstoneCount,
                                        dataSize,
-                                       (InMemoryDeletionAwareTrie<Object, TrieTombstoneMarker>) trie);
+                                       trie);
+    }
+
+    /// Copies the given trie, typically one read in place from its serialized form, into a new in-memory trie that
+    /// can be modified.
+    static InMemoryDeletionAwareTrie<Object, TrieTombstoneMarker> copyToMemory(DeletionAwareTrie<Object, TrieTombstoneMarker> source)
+    {
+        InMemoryDeletionAwareTrie<Object, TrieTombstoneMarker> trie = TrieBackedRow.newTrie();
+        try
+        {
+            makeNoConflictMutator(trie).apply(source);
+        }
+        catch (TrieSpaceExhaustedException e)
+        {
+            throw new AssertionError(e);
+        }
+        return trie;
+    }
+
+    /// Rebuild an update whose trie keys its columns by indices other than the ones `metadata` gives them, so that it
+    /// keys them by those: one read from a node whose schema numbers the columns differently from this node's, or one
+    /// built or read before a schema change that renumbered them, to merge into a memtable created after the change.
+    /// `staticColumnIds` and `regularColumnIds` give the index the update's trie keys each of its columns by (see
+    /// [TrieBackedRow#columnIds]). Columns `metadata` does not have are left out, and so is the data of a column
+    /// dropped and added again that is not newer than the drop.
+    public static TriePartitionUpdate withColumnIndexes(TriePartitionUpdate source,
+                                                        TableMetadata metadata,
+                                                        Object2IntHashMap<ColumnIdentifier> staticColumnIds,
+                                                        Object2IntHashMap<ColumnIdentifier> regularColumnIds)
+    {
+        RegularAndStaticColumns.Builder columns = RegularAndStaticColumns.builder();
+        for (ColumnMetadata column : source.columns())
+        {
+            // Of the same kind: a column dropped can have its name taken by a primary key column renamed since.
+            ColumnMetadata metadataColumn = metadata.getColumn(column.name);
+            if (metadataColumn != null && metadataColumn.kind == column.kind)
+                columns.add(metadataColumn);
+        }
+
+        Builder builder = new Builder(metadata, source.partitionKey(), columns.build());
+        DeletionInfo deletionInfo = source.deletionInfo();
+        builder.addPartitionDeletion(deletionInfo.getPartitionDeletion());
+        for (Iterator<RangeTombstone> it = deletionInfo.rangeIterator(false); it.hasNext();)
+            builder.add(it.next());
+        ColumnFilter allColumns = ColumnFilter.all(metadata);
+        for (Iterator<Row> it = source.rowsIncludingStatic(); it.hasNext();)
+        {
+            TrieBackedRow row = (TrieBackedRow) it.next();
+            boolean isStatic = row.isStatic();
+            Row local = TrieBackedRow.withColumnIndexes(metadata,
+                                                        row.clustering(),
+                                                        row.trie(),
+                                                        source.columns().columns(isStatic),
+                                                        isStatic ? staticColumnIds : regularColumnIds)
+                                     .filter(allColumns, metadata);
+            if (local != null)
+                builder.add(local);
+        }
+        return builder.build();
     }
 
     /// Returns true iff the given marker has a new row-level deletion on its right side.
@@ -571,12 +649,12 @@ public class TriePartitionUpdate extends TrieBackedPartition implements Partitio
         /** Merge in live data from the update trie. This can be various markers, liveness info or cells. */
         private Object mergeIncomingData(Object existing, Object update)
         {
-            if (update instanceof Cell)
+            if (update instanceof CellData)
             {
-                Cell<?> updateCell = (Cell<?>) update;
-                Cell<?> existingCell = (Cell<?>) existing; // existing must be either null or a cell
-                Cells.collectStats(updateCell, statsCollector);
-                Cell<?> reconciled;
+                CellData<?, ?> updateCell = (CellData<?, ?>) update;
+                CellData<?, ?> existingCell = (CellData<?, ?>) existing; // existing must be either null or a cell
+                statsCollector.update(updateCell);
+                CellData<?, ?> reconciled;
                 if (existingCell == null)
                 {
                     reconciled = updateCell;
@@ -584,7 +662,8 @@ public class TriePartitionUpdate extends TrieBackedPartition implements Partitio
                 }
                 else
                 {
-                    reconciled = Cells.reconcile(existingCell, updateCell);
+                    //noinspection unchecked
+                    reconciled = Cells.<CellData>reconcile(existingCell, updateCell);
                     if (reconciled != existingCell)
                         dataSize += reconciled.dataSizeWithoutPath() - existingCell.dataSizeWithoutPath();
                 }
@@ -611,7 +690,7 @@ public class TriePartitionUpdate extends TrieBackedPartition implements Partitio
                 else
                 {
                     reconciled = LivenessInfo.merge(existingRow, rowUpdate);
-                    dataSize = reconciled.dataSize() - existingRow.dataSize();
+                    dataSize += reconciled.dataSize() - existingRow.dataSize();
                 }
                 return reconciled;
             }
@@ -644,9 +723,9 @@ public class TriePartitionUpdate extends TrieBackedPartition implements Partitio
             if (deletion == null)
                 return o;
 
-            if (o instanceof Cell)
+            if (o instanceof CellData)
             {
-                Cell<?> cell = (Cell<?>) o;
+                CellData<?, ?> cell = (CellData<?, ?>) o;
                 if (!deletion.deletes(cell))
                     return o;
                 if (updateDataSize)
