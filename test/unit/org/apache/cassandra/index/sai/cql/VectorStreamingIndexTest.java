@@ -16,6 +16,7 @@
 
 package org.apache.cassandra.index.sai.cql;
 
+import java.lang.management.ManagementFactory;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -29,6 +30,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
@@ -96,6 +98,7 @@ import static org.junit.Assert.assertTrue;
 public class VectorStreamingIndexTest extends VectorTester
 {
     private static final int DIMENSION = 16;
+    private static final int SHARED_VECTOR_DIMENSION = 4096;
 
     @Parameterized.Parameter
     public String streamingIndex;
@@ -506,6 +509,18 @@ public class VectorStreamingIndexTest extends VectorTester
             execute("INSERT INTO %s (pk, v) VALUES (?, ?)", pk, vector(new float[]{ pk, pk + 1, pk + 2 }));
         assertEquals(50, memtableIndex().vectorsHoldingCopies());
         assertRows(execute("SELECT pk FROM %s ORDER BY v ANN OF [7, 8, 9] LIMIT 1"), row(7));
+    }
+
+    /** A vector type that doesn't exist, which the startup check refuses, doesn't fail writes: the default is used. */
+    @Test
+    public void testUnknownVectorType()
+    {
+        Assume.assumeTrue(vectorType.equals("fp32_copy"));
+        CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_VECTOR_TYPE.setString("ain8");
+        createVectorTable("cosine");
+        load(5, 10);
+        assertCopies();
+        assertExact("cosine", 10);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -1251,6 +1266,55 @@ public class VectorStreamingIndexTest extends VectorTester
     }
 
     /**
+     * A memtable flushed while its index is dropped is not discarded before the index's training has ended, and an index
+     * created again under the same name has the row written meanwhile.
+     */
+    @Test
+    public void testFlushRacingDropIndexWaitsForTraining() throws Throwable
+    {
+        Assume.assumeTrue(streamingIndex.equals("aint8_rerank_fp32-trie"));
+        Injections.Barrier training = Injections.newBarrier("pause_training", 2, false)
+                                                .add(InvokePointBuilder.newInvokePoint()
+                                                                       .onClass("io.github.jbellis.jvector.graph.AbstractTrainedStreamingIndex")
+                                                                       .onMethod("trainOnSample")
+                                                                       .atEntry())
+                                                .build();
+        Injections.Counter closing = Injections.newCounter("streaming_index_closing")
+                                               .add(InvokePointBuilder.newInvokePoint().onClass(VectorMemtableIndex.class).onMethod("closeStreamingIndex").atEntry())
+                                               .build();
+        Injections.inject(training, closing);
+        createTable("CREATE TABLE %s (pk int, ck int, v vector<float, " + DIMENSION + ">, PRIMARY KEY(pk, ck)) WITH memtable = 'trie'");
+        String index = createVectorIndex("%s", "v", Map.of("similarity_function", "cosine"), false);
+        Memtable discarded = getCurrentColumnFamilyStore().getCurrentMemtable();
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try
+        {
+            load(4, 8);
+            waitForAssert(() -> assertEquals(1, training.getCount()));
+            Future<?> drop = executor.submit(() -> dropIndex("DROP INDEX %s." + index));
+            waitForAssert(() -> assertEquals(1, closing.get()));
+            float[] added = randomVector();
+            execute("INSERT INTO %s (pk, ck, v) VALUES (100, 0, ?)", vector(added));
+            Future<?> flush = executor.submit(() -> flush());
+            assertThrows(TimeoutException.class, () -> flush.get(5, TimeUnit.SECONDS));
+            assertFalse(discarded.isDiscarded());
+            assertEquals(1, training.getCount());
+            training.countDown();
+            drop.get(1, TimeUnit.MINUTES);
+            flush.get(1, TimeUnit.MINUTES);
+            Util.spinAssertEquals(true, discarded::isDiscarded, 10);
+
+            createIndex("CREATE CUSTOM INDEX " + index + " ON %s(v) USING 'StorageAttachedIndex' WITH OPTIONS = {'similarity_function': 'cosine'}");
+            assertRows(execute("SELECT pk FROM %s ORDER BY v ANN OF ? LIMIT 1", vector(added)), row(100));
+        }
+        finally
+        {
+            training.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    /**
      * A cold index is a graph searched with exact scores: a search visits part of it, and radius searches find their
      * rows.
      */
@@ -1275,7 +1339,7 @@ public class VectorStreamingIndexTest extends VectorTester
         assertRadiusSearches(writePoints(2000));
     }
 
-    /** Radius searches of the graph find their rows once the index scores with AINT8 codes, reranked or not. */
+    /** Radius searches of the graph find their rows once the index has a trained model, reranked or not. */
     @Test
     public void testRadiusSearchWithTrainedModel() throws Throwable
     {
@@ -1284,8 +1348,8 @@ public class VectorStreamingIndexTest extends VectorTester
         writePoints(200);
         waitForAssert(() -> assertFalse(memtableIndex().isStreamingIndexTraining()));
         flush();
-        // the next memtable's index starts from the flushed one's model, so it scores every vector with codes; it holds
-        // every row, as these writes replace the flushed ones
+        // the next memtable's index starts from the flushed one's model; it holds every row, as these writes replace the
+        // flushed ones
         List<float[]> points = writePoints(2000);
         assertNotNull(memtableIndex().streamingIndexStartModel());
         assertRadiusSearches(points);
@@ -1335,6 +1399,83 @@ public class VectorStreamingIndexTest extends VectorTester
         }
         assertTrue(metrics.annGraphSearches.getCount() - searches >= queries);
         assertTrue(streamingIndex + " recall " + recall / queries, recall / queries > 0.85);
+    }
+
+    /**
+     * Searching a cold index over cells on the heap, which can't be scored in place, doesn't copy each vector it scores
+     * to a new one.
+     */
+    @Test
+    public void testColdSearchOfHeapCellsAllocatesNoVectors()
+    {
+        Assume.assumeTrue(streamingIndex.equals("aint8_rerank_fp32-cold-trie"));
+        Assume.assumeTrue(DatabaseDescriptor.getMemtableAllocationType().toBufferType() == BufferType.ON_HEAP);
+        int dimension = 4096;
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, v vector<float, " + dimension + ">) WITH memtable = '" + memtable + "'");
+        createVectorIndex("%s", "v", Map.of("similarity_function", "cosine"), false);
+        float[] v = new float[dimension];
+        for (int pk = 0; pk < 500; pk++)
+        {
+            for (int d = 0; d < dimension; d++)
+                v[d] = (float) random.nextGaussian();
+            execute("INSERT INTO %s (pk, v) VALUES (?, ?)", pk, vector(v));
+        }
+        var metrics = vectorMetrics();
+        // executeInternal searches on this thread
+        var threads = (com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean();
+        Assume.assumeTrue(threads.isThreadAllocatedMemorySupported() && threads.isThreadAllocatedMemoryEnabled());
+        long visited = 0, allocated = 0;
+        for (int q = 0; q < 10; q++)
+        {
+            visited = metrics.annNodesVisited.getCount();
+            allocated = threads.getThreadAllocatedBytes(Thread.currentThread().getId());
+            assertEquals(1, executeInternal("SELECT pk FROM %s ORDER BY v ANN OF ? LIMIT 1", vector(v)).size());
+            allocated = threads.getThreadAllocatedBytes(Thread.currentThread().getId()) - allocated;
+            visited = metrics.annNodesVisited.getCount() - visited;
+        }
+        assertTrue("visited " + visited, visited > 50);
+        assertTrue("allocated " + allocated + " bytes for " + visited + " nodes", allocated < visited * dimension * Float.BYTES / 2);
+    }
+
+    /**
+     * Radius searches of a warm index over points around the world return exactly the rows inside the radius, also for
+     * radii much smaller than the steps of the index's codes.
+     */
+    @Test
+    public void testRadiusSearchOfDistantPoints()
+    {
+        createTable("CREATE TABLE %s (pk int PRIMARY KEY, v vector<float, 2>) WITH memtable = '" + memtable + "'");
+        createVectorIndex("%s", "v", Map.of("similarity_function", "euclidean"), false);
+        List<float[]> points = new ArrayList<>();
+        points.add(new float[]{ 51.5f, -0.1278f });
+        for (int i = 0; i < 100; i++)
+        {
+            // a point, and others up to about 2 km from it
+            float[] center = { -60 + 120 * random.nextFloat(), -170 + 340 * random.nextFloat() };
+            points.add(center);
+            for (int j = 0; j < 9; j++)
+                points.add(new float[]{ center[0] + 0.02f * random.nextFloat(), center[1] + 0.02f * random.nextFloat() });
+        }
+        for (int pk = 0; pk < points.size(); pk++)
+            execute("INSERT INTO %s (pk, v) VALUES (?, ?)", pk, vector(points.get(pk)));
+        if (isAint8() && coldStartVectors < points.size())
+            waitForAssert(() -> assertFalse(memtableIndex().isStreamingIndexTraining()));
+
+        for (int meters : new int[]{ 100, 1000, 5000 })
+        {
+            for (int q = 0; q < points.size(); q += 10)
+            {
+                float[] center = points.get(q);
+                Set<Integer> expected = new HashSet<>();
+                for (int pk = 0; pk < points.size(); pk++)
+                    if (SloppyMath.haversinMeters(points.get(pk)[0], points.get(pk)[1], center[0], center[1]) < meters)
+                        expected.add(pk);
+                Set<Integer> found = new HashSet<>();
+                for (var row : execute("SELECT pk FROM %s WHERE GEO_DISTANCE(v, ?) < " + meters, vector(center)))
+                    found.add(row.getInt("pk"));
+                assertEquals(streamingIndex + " within " + meters + " m of point " + q, expected, found);
+            }
+        }
     }
 
     /**
@@ -1499,6 +1640,62 @@ public class VectorStreamingIndexTest extends VectorTester
 
         flush();
         Util.spinAssertEquals(label, 0L, () -> allocator.onHeap().getReclaiming(), 10, TimeUnit.SECONDS);
+    }
+
+    /**
+     * A vector that a second write finds and attaches to its own cell before the write that added the vector charged for
+     * it is charged and released as when the writes follow each other.
+     */
+    @Test
+    public void testConcurrentWritesOfSameVectorChargeIndexHeap() throws Throwable
+    {
+        // a skip-list memtable has no shard lock, which would hold the second write back
+        Assume.assumeTrue(streamingIndex.equals("aint8_rerank_fp32-skiplist"));
+        long expected = chargeOfTwoWritesOfSameVector(false);
+        long charged = chargeOfTwoWritesOfSameVector(true);
+        assertEquals(expected, charged, SHARED_VECTOR_DIMENSION * Float.BYTES / 2.0);
+    }
+
+    /** The heap charged to the memtable for two rows with the same vector, whose writes overlap or not. */
+    private long chargeOfTwoWritesOfSameVector(boolean overlapping) throws Throwable
+    {
+        String table = createTable("CREATE TABLE %s (pk int PRIMARY KEY, v vector<float, " + SHARED_VECTOR_DIMENSION + ">) " +
+                                   "WITH memtable = '" + memtable + "'");
+        createVectorIndex("%s", "v", Map.of("similarity_function", "euclidean"), false);
+        float[] shared = new float[SHARED_VECTOR_DIMENSION];
+        for (int d = 0; d < shared.length; d++)
+            shared[d] = (float) random.nextGaussian();
+        // creates the memtable index, whose first write charges more
+        execute("INSERT INTO %s (pk, v) VALUES (0, ?)", vector(new float[SHARED_VECTOR_DIMENSION]));
+        var allocator = ((AbstractAllocatorMemtable) getCurrentColumnFamilyStore().getCurrentMemtable()).getAllocator();
+        long owned = allocator.onHeap().owns();
+        String insert = "INSERT INTO " + KEYSPACE + '.' + table + " (pk, v) VALUES (?, ?)";
+        // pauses the first write once the second can find its vector, before it is charged
+        Injections.Barrier adding = Injections.newBarrier("pause_adding", 2, false)
+                                              .add(InvokePointBuilder.newInvokePoint().onClass(MemtableVectorValues.class).onMethod("add").atEntry())
+                                              .build();
+        if (overlapping)
+            Injections.inject(adding);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try
+        {
+            Future<?> first = executor.submit(() -> execute(insert, 1, vector(shared)));
+            if (overlapping)
+                waitForAssert(() -> assertEquals(1, adding.getCount()));
+            else
+                first.get(1, TimeUnit.MINUTES);
+            execute(insert, 2, vector(shared));
+            assertEquals(!overlapping, first.isDone());
+            adding.countDown();
+            first.get(1, TimeUnit.MINUTES);
+        }
+        finally
+        {
+            adding.countDown();
+            executor.shutdownNow();
+        }
+        assertCopies();
+        return allocator.onHeap().owns() - owned;
     }
 
     /**

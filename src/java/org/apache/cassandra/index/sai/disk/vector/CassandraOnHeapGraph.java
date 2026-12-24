@@ -253,9 +253,9 @@ public class CassandraOnHeapGraph<T> implements Accountable
             builder = null;
             Function<BuildScoreProvider, GraphIndexBuilder> builders =
                 scores -> new GraphIndexBuilder(scores, dimension, maxDegree, beamWidth, overflow, alpha, hierarchy);
-            // a value-shared view saves a new vector per read of a stored cell, but JVector copies more from it than
-            // that where the provider scores in place
-            boolean sharedView = !VectorUtil.supportsInPlaceScoring();
+            // a value-shared view saves a new vector per read of a stored cell; where cells are scored in place, which
+            // reads no vector, JVector copies more from it than from the vectors themselves
+            boolean sharedView = !MemtableVectorType.canScoreInPlace();
             RandomAccessVectorValues streamingVectors = sharedView ? memtableVectors.sharedView() : memtableVectors;
             switch (vectorType)
             {
@@ -514,6 +514,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
                 assert success : "postingsByOrdinal already contains an entry for ordinal " + ordinal;
                 bytesUsed += streamingIndex != null ? streamingIndex.add(ordinal)
                                                     : builder.addGraphNode(ordinal, vector);
+                if (memtableVectors != null)
+                    bytesUsed += memtableVectors.chargeIncoming((MemtableVector) stored);
 
                 // If necessary, check if the vector is unit length.
                 if (!sourceModel.hasKnownUnitLengthVectors() && allVectorsAreUnitLength)
@@ -687,10 +689,16 @@ public class CassandraOnHeapGraph<T> implements Accountable
         }
         try
         {
-            SearchScoreProvider ssf = streamingIndex != null ? streamingIndex.searchScoreProviderFor(queryVector)
-                                                             : DefaultSearchScoreProvider.exact(queryVector, similarityFunction, vectorValues);
-            if (returnsApproximateScores())
-                ssf = new DefaultSearchScoreProvider(ssf.scoreFunction());
+            SearchScoreProvider ssf;
+            if (streamingIndex == null)
+                ssf = DefaultSearchScoreProvider.exact(queryVector, similarityFunction, vectorValues);
+            else if (threshold > 0 && vectorType != MemtableVectorType.FP32)
+                // JVector applies the threshold to the approximate scores, before it reranks them
+                ssf = new DefaultSearchScoreProvider(memtableVectors.rerankerFor(queryVector, similarityFunction));
+            else if (returnsApproximateScores())
+                ssf = new DefaultSearchScoreProvider(streamingIndex.searchScoreProviderFor(queryVector).scoreFunction());
+            else
+                ssf = streamingIndex.searchScoreProviderFor(queryVector);
             long start = nanoTime();
             var result = searcher.search(ssf, limit, rerankK, threshold, Float.NEGATIVE_INFINITY, bits);
             long elapsed = nanoTime() - start;

@@ -60,6 +60,8 @@ public final class MemtableVector implements VectorFloat<float[]>, FloatArray
     // the memtable whose stored cell this reads once attached; null for copies, which never attach
     @Unmetered
     private final Memtable memtable;
+    // whether the incoming vector's heap is charged to the memtable, so that attach releases it; guarded by this
+    private boolean incomingCharged;
 
     public MemtableVector(VectorFloat<?> incoming, Memtable memtable)
     {
@@ -90,10 +92,24 @@ public final class MemtableVector implements VectorFloat<float[]>, FloatArray
     }
 
     /**
+     * @return the heap bytes of the incoming vector, for the caller to charge to the memtable; 0 when another write of
+     *         the same vector already released it
+     */
+    synchronized long chargeIncoming()
+    {
+        VectorFloat<?> current = incoming;
+        if (current == null)
+            return 0;
+        incomingCharged = true;
+        return current.ramBytesUsed();
+    }
+
+    /**
      * Reads this vector from the memtable's stored copy from now on, if {@code value} holds the same floats, and
      * releases the incoming vector.
      *
-     * @return the heap bytes of the incoming vector this released: 0 when it was already released, or when
+     * @return the charged heap bytes this released: 0 when the incoming vector was already released or is not charged
+     *         (yet: another write may attach this before the write that added it charges it), or when
      *         {@code value} is null, {@link Memtable#NOT_IN_PLACE}, read-only, or holds other floats and this keeps
      *         its own copy
      */
@@ -113,7 +129,7 @@ public final class MemtableVector implements VectorFloat<float[]>, FloatArray
         storedArray = array;
         storedOffsetOrAddress = offsetOrAddress;
         incoming = null; // published after the stored copy, so a reader that sees null finds it
-        return current.ramBytesUsed();
+        return incomingCharged ? current.ramBytesUsed() : 0;
     }
 
     /**
