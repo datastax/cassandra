@@ -1339,7 +1339,7 @@ public class VectorStreamingIndexTest extends VectorTester
         assertRadiusSearches(writePoints(2000));
     }
 
-    /** Radius searches of the graph find their rows once the index scores with AINT8 codes, reranked or not. */
+    /** Radius searches of the graph find their rows once the index has a trained model, reranked or not. */
     @Test
     public void testRadiusSearchWithTrainedModel() throws Throwable
     {
@@ -1348,8 +1348,8 @@ public class VectorStreamingIndexTest extends VectorTester
         writePoints(200);
         waitForAssert(() -> assertFalse(memtableIndex().isStreamingIndexTraining()));
         flush();
-        // the next memtable's index starts from the flushed one's model, so it scores every vector with codes; it holds
-        // every row, as these writes replace the flushed ones
+        // the next memtable's index starts from the flushed one's model; it holds every row, as these writes replace the
+        // flushed ones
         List<float[]> points = writePoints(2000);
         assertNotNull(memtableIndex().streamingIndexStartModel());
         assertRadiusSearches(points);
