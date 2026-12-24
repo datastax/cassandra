@@ -239,9 +239,10 @@ Upgrading
         next flush or compaction, each SSTable in one version. The default selector reads
         cassandra.sai.latest.version at startup, so changing that property needs a restart.
       - A vector index created while a newer version was configured keeps working after the version is set back to aa.
-        CREATE INDEX of a vector index is accepted with such a version, unless the SSTables of the table have SAI
-        components in a version without vector support (before ca): then upgrade the table as below, and create the
-        index, or rebuild it if it is already defined.
+        A client's CREATE INDEX of a new vector index is refused, as before, while a version without vector support
+        (before ca) is selected on the node that coordinates it. Select ca or later before creating the index. It is
+        also refused while the SSTables of the table have SAI components in such a version. In that case, upgrade the
+        table as below on every replica, and then create the index, or rebuild it if it is already defined.
       - While the table's version, or a memtable or SSTable index of an index that a query uses (also outside the range
         it reads), is the partition-aware version aa, a replica refuses BM25 and ANN ordering on a table with
         clustering columns, and the client gets a read failure with the reason FEATURE_NEEDS_INDEX_REBUILD.

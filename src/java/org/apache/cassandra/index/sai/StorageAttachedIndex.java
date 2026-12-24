@@ -391,6 +391,21 @@ public class StorageAttachedIndex implements Index
     }
 
     /**
+     * Refuses a new index that the selected SAI version can't write. Don't use this for an existing index, because
+     * {@link Version#forTable} picks a newer version for its table.
+     */
+    public static void validateSelectedVersion(IndexMetadata index, TableMetadata table)
+    {
+        if (!StorageAttachedIndex.class.getName().equals(index.getIndexClassName()))
+            return;
+
+        Pair<ColumnMetadata, IndexTarget.Type> target = TargetParser.parse(table, index);
+        Version selected = Version.current(table.keyspace);
+        if (!selected.canWrite(TypeUtil.cellValueType(target.left, target.right)))
+            throw new InvalidRequestException(vectorUnsupportedBySelectedVersionError(selected));
+    }
+
+    /**
      * A table with a vector index writes in a version that supports vectors (see {@link Version#forTable}), but any
      * pre-existing indexes must be in a version compatible with vectors.
      */
@@ -534,6 +549,15 @@ public class StorageAttachedIndex implements Index
 
         logger.info(indexContext.logMessage("Submitting {} parallel initial index builds over {} total sstables..."), futures.size(), nonIndexed.size());
         return FutureCombiner.allOf(futures);
+    }
+
+    public static String vectorUnsupportedBySelectedVersionError(Version selectedVersion)
+    {
+        return String.format("The configured on-disk format version %s does not support vector indexes. " +
+                             "The minimum version that supports vectors is %s. %s",
+                             selectedVersion,
+                             Version.JVECTOR_EARLIEST,
+                             selectVectorVersion());
     }
 
     public static String vectorUnsupportedByExistingVersionError(Version existingVersion)

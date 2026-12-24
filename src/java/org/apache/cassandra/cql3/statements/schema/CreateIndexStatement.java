@@ -48,6 +48,7 @@ import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.internal.CassandraIndex;
+import org.apache.cassandra.index.sai.StorageAttachedIndex;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.KeyspaceMetadata;
@@ -267,6 +268,10 @@ public final class CreateIndexStatement extends AlterSchemaStatement
 
         TableMetadata newTable = table.withSwapped(table.indexes.with(index));
         newTable.validate(table);
+
+        // Internal statements, such as those of offline writers, can define an index that already exists elsewhere
+        if (state != null && !state.isInternal)
+            StorageAttachedIndex.validateSelectedVersion(index, newTable);
 
         return schema.withAddedOrUpdated(keyspace.withSwapped(keyspace.tables.withSwapped(newTable)));
     }
