@@ -29,6 +29,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import io.github.jbellis.jvector.graph.NodeQueue;
+import io.github.jbellis.jvector.quantization.AsymmetricHashing;
 import io.github.jbellis.jvector.quantization.CompressedVectors;
 import io.github.jbellis.jvector.quantization.ProductQuantization;
 import io.github.jbellis.jvector.util.BitSet;
@@ -133,6 +134,11 @@ public class V2VectorIndexSearcher extends IndexSearcher
     public ProductQuantization getPQ()
     {
         return graph.getPQ();
+    }
+
+    public AsymmetricHashing getAsh()
+    {
+        return graph.getAsh();
     }
 
     @Override

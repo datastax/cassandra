@@ -1069,10 +1069,10 @@ public class CassandraOnHeapGraph<T> implements Accountable
             {
                 for (Segment segment : index.getSegments())
                 {
-                    CassandraDiskAnn graph = ((V2VectorIndexSearcher) segment.getIndexSearcher()).graph;
-                    if (graph.getCompression().type != CompressionType.ASH)
+                    V2VectorIndexSearcher searcher = (V2VectorIndexSearcher) segment.getIndexSearcher();
+                    if (searcher.getCompression().type != CompressionType.ASH)
                         continue;
-                    AsymmetricHashing model = graph.getAsh();
+                    AsymmetricHashing model = searcher.getAsh();
                     if (model.encodedBits == encodedBits && model.bitsPerDimension == config.getBitsPerDim())
                         return model;
                 }

@@ -574,7 +574,6 @@ public class StorageAttachedIndex implements Index
                              Version.ASH_EARLIEST);
     }
 
-    @VisibleForTesting
     public static String ashUnsupportedByExistingVersionError(Version existingVersion)
     {
         return String.format("The table has sstables with indexes of on-disk format version %s, which does not support " +
