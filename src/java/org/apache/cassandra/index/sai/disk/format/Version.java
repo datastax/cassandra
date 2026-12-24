@@ -205,7 +205,7 @@ public class Version implements Comparable<Version>
     /**
      * @return whether this version can write an index of values of the provided type
      */
-    private boolean canWrite(AbstractType<?> indexedType)
+    public boolean canWrite(AbstractType<?> indexedType)
     {
         return !indexedType.isVector() || onOrAfter(JVECTOR_EARLIEST);
     }

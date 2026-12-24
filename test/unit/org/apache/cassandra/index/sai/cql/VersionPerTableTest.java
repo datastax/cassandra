@@ -159,6 +159,40 @@ public class VersionPerTableTest extends VectorTester
     }
 
     @Test
+    public void testClientCreatingVectorIndexUnderOlderVersion() throws Throwable
+    {
+        requireNetwork();
+        for (Version version : new Version[]{ Version.AA, Version.BA })
+        {
+            setVersion(version);
+            createTable("CREATE TABLE %s (k int PRIMARY KEY, v vector<float, 2>, w vector<float, 2>)");
+            assertClientVectorIndexRefused("v", version);
+            execute("INSERT INTO %s (k, v, w) VALUES (0, [1.0, 2.0], [1.0, 2.0])");
+            assertClientVectorIndexRefused("v", version);
+            flush();
+            assertClientVectorIndexRefused("v", version);
+
+            // an existing vector index keeps working and allows other schema changes, but not another vector index
+            setVersion(Version.LATEST);
+            executeNet("CREATE INDEX ON %s(v) USING 'sai'");
+            waitForTableIndexesQueryable();
+            setVersion(version);
+            executeNet("CREATE INDEX IF NOT EXISTS ON %s(v) USING 'sai'");
+            executeNet("ALTER TABLE %s ADD n int");
+            executeNet("CREATE INDEX ON %s(n) USING 'sai'");
+            waitForTableIndexesQueryable();
+            assertRows(execute("SELECT k FROM %s ORDER BY v ANN OF [1.0, 2.0] LIMIT 1"), row(0));
+            assertClientVectorIndexRefused("w", version);
+        }
+    }
+
+    private void assertClientVectorIndexRefused(String column, Version version)
+    {
+        assertThatThrownBy(() -> executeNet("CREATE INDEX ON %s(" + column + ") USING 'sai'"))
+        .hasMessageContaining("The configured on-disk format version " + version + " does not support vector indexes");
+    }
+
+    @Test
     public void testVectorIndexCreatedAndDroppedUnderOlderVersion()
     {
         SAIUtil.setCurrentVersion(Version.AA);
