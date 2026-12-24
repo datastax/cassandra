@@ -1019,7 +1019,8 @@ public enum CassandraRelevantProperties
      * See: <a href="https://github.com/riptano/cndb/issues/17471">CNDB-17471</a>
      * <p>
      * Note: for indexes using version FA (jvector file format version 6), FusedPQ is always enabled regardless
-     * of this property. For version FB and later, this property controls whether FusedPQ is used.
+     * of this property. For version FB and later, this property controls whether FusedPQ is used, and for indexes
+     * with ASH quantization (version HA and later), whether their ASH codes are fused (FusedASH).
      */
     SAI_VECTOR_ENABLE_FUSED("cassandra.sai.vector.enable_fused", "false"),
 

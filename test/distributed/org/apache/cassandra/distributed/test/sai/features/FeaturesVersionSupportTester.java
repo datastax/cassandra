@@ -29,6 +29,7 @@ import org.junit.Test;
 
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.lifecycle.View;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ICoordinator;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
@@ -109,6 +110,7 @@ public abstract class FeaturesVersionSupportTester extends TestBaseImpl
             // Filter FeatureNeedsIndexRebuildException for both vector and BM25.
             if (className.contains("FeatureNeedsIndexRebuildException") &&
                 (message.contains("does not support vector indexes") ||
+                 message.contains("does not support quantization 'ash'") ||
                  message.contains("does not support BM25 scoring")))
                 return true;
 
@@ -250,6 +252,72 @@ public abstract class FeaturesVersionSupportTester extends TestBaseImpl
         {
             cluster.schemaChange("DROP KEYSPACE IF EXISTS " + keyspace);
         }
+    }
+
+    /**
+     * Test that an index with ASH quantization, which needs {@link Version#ASH_EARLIEST}, is built on a node that uses
+     * an older version, and that the node keeps flushing the table, even if the index build failed because the table has
+     * an index in an older version.
+     */
+    @Test
+    public void testASH()
+    {
+        String keyspace = "ks_ash";
+        cluster.schemaChange("CREATE KEYSPACE " + keyspace + " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 2}");
+        try
+        {
+            testASH(keyspace, "ash", false);
+            testASH(keyspace, "ash_mixed", true);
+        }
+        finally
+        {
+            cluster.schemaChange("DROP KEYSPACE IF EXISTS " + keyspace);
+        }
+    }
+
+    private void testASH(String keyspace, String table, boolean withOlderIndex)
+    {
+        String name = keyspace + '.' + table;
+        String index = table + "_idx";
+        cluster.schemaChange("CREATE TABLE " + name + " (pk int, ck int, x int, v vector<float, 8>, PRIMARY KEY (pk, ck))");
+        if (withOlderIndex)
+        {
+            cluster.schemaChange("CREATE CUSTOM INDEX ON " + name + "(x) USING 'StorageAttachedIndex'");
+            SAIUtil.waitForIndexQueryableOnAllNodes(cluster, keyspace);
+        }
+        insertVectorsAndFlush(keyspace, table, 0);
+
+        // the first node, which uses the latest version, creates the index
+        cluster.schemaChange("CREATE CUSTOM INDEX " + index + " ON " + name + "(v) USING 'StorageAttachedIndex' " +
+                             "WITH OPTIONS = {'quantization' : 'ash', 'similarity_function' : 'euclidean'}");
+        boolean supported = !withOlderIndex || version.onOrAfter(Version.ASH_EARLIEST);
+        if (supported)
+            SAIUtil.waitForIndexQueryableOnAllNodes(cluster, keyspace);
+        else
+            await().atMost(60, TimeUnit.SECONDS)
+                   .untilAsserted(() -> SAIUtil.assertIndexBuildFailed(cluster.get(1), cluster.get(2), keyspace, index));
+
+        insertVectorsAndFlush(keyspace, table, 20);
+        if (supported)
+            Assertions.assertThat(cluster.get(2).executeInternal("SELECT ck FROM " + name + " ORDER BY v ANN OF [1, 1, 1, 1, 1, 1, 1, 1] LIMIT 10"))
+                      .hasNumberOfRows(10);
+    }
+
+    /**
+     * Inserts 20 rows on both nodes and checks that the second node flushes them. They are in one partition, for the
+     * flush to write one sstable: a memtable's vector index can't be flushed to several, one per data directory.
+     */
+    private static void insertVectorsAndFlush(String keyspace, String table, int firstKey)
+    {
+        for (int k = firstKey; k < firstKey + 20; k++)
+            cluster.coordinator(1).execute("INSERT INTO " + keyspace + '.' + table + " (pk, ck, x, v) VALUES (0, ?, ?, [" + k + ", 1, 2, 3, 4, 5, 6, 7])", ALL, k, k);
+        cluster.forEach(node -> node.flush(keyspace));
+        cluster.get(2).runOnInstance(() -> {
+            View view = Keyspace.open(keyspace).getColumnFamilyStore(table).getTracker().getView();
+            // a memtable whose flush failed stays among the flushing ones
+            Assertions.assertThat(view.flushingMemtables).isEmpty();
+            Assertions.assertThat(view.liveSSTables()).isNotEmpty();
+        });
     }
 
     private static void assertFilteredANNOnSecondNode(String table)

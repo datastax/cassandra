@@ -40,6 +40,7 @@ import java.util.stream.Collectors;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Predicates;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.Maps;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -214,6 +215,8 @@ public class StorageAttachedIndex implements Index
                                                                      IndexWriterConfig.ENABLE_HIERARCHY,
                                                                      IndexWriterConfig.QUANTIZATION,
                                                                      IndexWriterConfig.QUANTIZED_BYTES,
+                                                                     IndexWriterConfig.QUANTIZED_DIMS,
+                                                                     IndexWriterConfig.BITS_PER_DIM,
                                                                      IndexWriterConfig.SIMILARITY_FUNCTION,
                                                                      IndexWriterConfig.SOURCE_MODEL,
                                                                      IndexWriterConfig.OPTIMIZE_FOR,
@@ -362,6 +365,13 @@ public class StorageAttachedIndex implements Index
         {
             validateVersionsForVectorIndex(target.left, metadata);
 
+            // checked only when the index is created: an existing ASH index must not block other schema changes
+            boolean newAshIndex = config.getQuantization() == IndexWriterConfig.Quantization.ASH && !isExistingIndex(options, metadata);
+            if (newAshIndex && !Version.current(metadata.keyspace).onOrAfter(Version.ASH_EARLIEST))
+                throw new InvalidRequestException(ashUnsupportedByCurrentVersionError(Version.current(metadata.keyspace)));
+            if (newAshIndex)
+                validateExistingVersionsForAshIndex(metadata);
+
             if (type.valueLengthIfFixed() == 4 && config.getSimilarityFunction() == VectorSimilarityFunction.COSINE)
                 throw new InvalidRequestException("Cosine similarity is not supported for single-dimension vectors");
 
@@ -413,6 +423,16 @@ public class StorageAttachedIndex implements Index
         Version version = indexGroup.getMinVersion();
         if (version != null && !version.onOrAfter(Version.JVECTOR_EARLIEST))
             throw new InvalidRequestException(vectorUnsupportedByExistingVersionError(version));
+    }
+
+    /** Refuses a new ASH index over SSTables whose existing indexes are in a version without ASH. */
+    private static void validateExistingVersionsForAshIndex(TableMetadata metadata)
+    {
+        ColumnFamilyStore baseCfs = Schema.instance.getColumnFamilyStoreInstance(metadata.id);
+        StorageAttachedIndexGroup indexGroup = baseCfs == null ? null : StorageAttachedIndexGroup.getIndexGroup(baseCfs);
+        Version version = indexGroup == null ? null : indexGroup.getMinVersion();
+        if (version != null && !version.onOrAfter(Version.ASH_EARLIEST))
+            throw new InvalidRequestException(ashUnsupportedByExistingVersionError(version));
     }
 
     @Override
@@ -494,6 +514,11 @@ public class StorageAttachedIndex implements Index
             {
                 throw new FeatureNeedsIndexRebuildException(vectorUnsupportedByExistingVersionError(minVersion));
             }
+
+            // an ASH index never falls back to PQ, so it can't be built over components of a version without ASH
+            if (indexContext.getIndexWriterConfig().getQuantization() == IndexWriterConfig.Quantization.ASH
+                && minVersion != null && !minVersion.onOrAfter(Version.ASH_EARLIEST))
+                throw new FeatureNeedsIndexRebuildException(ashUnsupportedByExistingVersionError(minVersion));
         }
 
         // stop in-progress compaction tasks to prevent compacted sstables not being indexed.
@@ -535,6 +560,40 @@ public class StorageAttachedIndex implements Index
 
         logger.info(indexContext.logMessage("Submitting {} parallel initial index builds over {} total sstables..."), futures.size(), nonIndexed.size());
         return FutureCombiner.allOf(futures);
+    }
+
+    @VisibleForTesting
+    public static String ashUnsupportedByCurrentVersionError(Version currentVersion)
+    {
+        return String.format("The current configured on-disk format version %s does not support quantization 'ash'. " +
+                             "The minimum version that supports ASH is %s. " +
+                             "The on-disk format version can be set via the -D%s=%s system property.",
+                             currentVersion,
+                             Version.ASH_EARLIEST,
+                             CassandraRelevantProperties.SAI_CURRENT_VERSION.getKey(),
+                             Version.ASH_EARLIEST);
+    }
+
+    public static String ashUnsupportedByExistingVersionError(Version existingVersion)
+    {
+        return String.format("The table has sstables with indexes of on-disk format version %s, which does not support " +
+                             "quantization 'ash'. Rewrite them with version %s or later before creating the index.",
+                             existingVersion, Version.ASH_EARLIEST);
+    }
+
+    /** Whether the table's current schema already has a storage-attached index with exactly these options. */
+    private static boolean isExistingIndex(Map<String, String> options, TableMetadata metadata)
+    {
+        TableMetadata current = Schema.instance.getTableMetadata(metadata.id);
+        if (current == null)
+            return false;
+        for (IndexMetadata index : current.indexes)
+        {
+            if (index.getIndexClassName().equals(StorageAttachedIndex.class.getName())
+                && Maps.filterKeys(index.options, key -> !key.equals(IndexTarget.CUSTOM_INDEX_OPTION_NAME)).equals(options))
+                return true;
+        }
+        return false;
     }
 
     public static String vectorUnsupportedByExistingVersionError(Version existingVersion)

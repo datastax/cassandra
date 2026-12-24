@@ -31,10 +31,13 @@ import org.slf4j.LoggerFactory;
 import io.github.jbellis.jvector.graph.ImmutableGraphIndex;
 import io.github.jbellis.jvector.graph.GraphSearcher;
 import io.github.jbellis.jvector.graph.disk.feature.FeatureId;
+import io.github.jbellis.jvector.graph.disk.feature.FusedASH;
 import io.github.jbellis.jvector.graph.disk.feature.NVQ;
 import io.github.jbellis.jvector.graph.disk.OnDiskGraphIndex;
 import io.github.jbellis.jvector.graph.similarity.DefaultSearchScoreProvider;
 import io.github.jbellis.jvector.graph.similarity.SearchScoreProvider;
+import io.github.jbellis.jvector.quantization.ASHVectors;
+import io.github.jbellis.jvector.quantization.AsymmetricHashing;
 import io.github.jbellis.jvector.quantization.CompressedVectors;
 import io.github.jbellis.jvector.quantization.PQVectors;
 import io.github.jbellis.jvector.quantization.ProductQuantization;
@@ -56,8 +59,10 @@ import org.apache.cassandra.index.sai.utils.RowIdWithScore;
 import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.io.util.FileHandle;
 import org.apache.cassandra.io.util.FileUtils;
+import org.apache.cassandra.io.util.RandomAccessReader;
 import org.apache.cassandra.tracing.Tracing;
 import org.apache.cassandra.utils.CloseableIterator;
+import org.apache.lucene.index.CorruptIndexException;
 
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 
@@ -82,8 +87,10 @@ public class CassandraDiskAnn
     private final CompressedVectors compressedVectors;
     @Nullable
     private final ProductQuantization pq;
+    @Nullable
+    private final AsymmetricHashing ash;
     private final VectorCompression compression;
-    final boolean pqUnitVectors;
+    final boolean unitVectors; // whether the compressed vectors were all unit length when written
 
     private final ExplicitThreadLocal<GraphSearcherAccessManager> searchers;
 
@@ -114,22 +121,24 @@ public class CassandraDiskAnn
         // so the toString() method will print all the enabled features.
         logger.debug("Opened graph for {} for sstable row id offset {} with {} features", source, segmentMetadata.segmentRowIdOffset, features);
 
-        long pqSegmentOffset = this.componentMetadatas.get(IndexComponentType.PQ).offset;
-        try (var pqFile = indexFiles.pq();
-             var reader = pqFile.createReader())
+        // ASH codes have their own component; PQ codes, or none, are in the PQ component
+        IndexComponentType codesComponent = this.componentMetadatas.getOptional(IndexComponentType.ASH) != null ? IndexComponentType.ASH : IndexComponentType.PQ;
+        long codesSegmentOffset = this.componentMetadatas.get(codesComponent).offset;
+        try (FileHandle codesFile = codesComponent == IndexComponentType.ASH ? indexFiles.ash() : indexFiles.pq();
+             RandomAccessReader reader = codesFile.createReader())
         {
-            reader.seek(pqSegmentOffset);
+            reader.seek(codesSegmentOffset);
             var version = PQVersion.V0;
             if (reader.readInt() == PQ_MAGIC)
             {
                 version = PQVersion.values()[reader.readInt()];
                 assert PQVersion.V1.compareTo(version) >= 0 : String.format("Old PQ version %s written with PQ_MAGIC!?", version);
-                pqUnitVectors = reader.readBoolean();
+                unitVectors = reader.readBoolean();
             }
             else
             {
-                pqUnitVectors = true;
-                reader.seek(pqSegmentOffset);
+                unitVectors = true;
+                reader.seek(codesSegmentOffset);
             }
 
             VectorCompression.CompressionType compressionType = VectorCompression.CompressionType.values()[reader.readByte()];
@@ -139,9 +148,21 @@ public class CassandraDiskAnn
                 compressedVectors = null;
                 // don't load full PQVectors, all we need is the metadata from the PQ at the start
                 pq = ProductQuantization.load(reader);
+                ash = null;
                 compression = new VectorCompression(VectorCompression.CompressionType.PRODUCT_QUANTIZATION,
                                                     graph.getDimension() * Float.BYTES,
                                                     pq.compressedVectorSize());
+            }
+            else if (features.contains(FeatureId.FUSED_ASH))
+            {
+                assert compressionType == VectorCompression.CompressionType.ASH;
+                compressedVectors = null;
+                pq = null;
+                // the graph holds the codes and the model, which the component holds too
+                ash = ((FusedASH) rawGraph.getFeatures().get(FeatureId.FUSED_ASH)).getASH();
+                compression = new VectorCompression(VectorCompression.CompressionType.ASH,
+                                                    graph.getDimension() * Float.BYTES,
+                                                    ash.compressedVectorSize());
             }
             else
             {
@@ -149,6 +170,16 @@ public class CassandraDiskAnn
                 {
                     compressedVectors = PQVectors.load(reader, reader.getFilePointer());
                     pq = ((PQVectors) compressedVectors).getCompressor();
+                    ash = null;
+                    compression = new VectorCompression(compressionType,
+                                                        compressedVectors.getOriginalSize(),
+                                                        compressedVectors.getCompressedSize());
+                }
+                else if (compressionType == VectorCompression.CompressionType.ASH)
+                {
+                    compressedVectors = ASHVectors.load(reader);
+                    pq = null;
+                    ash = ((ASHVectors) compressedVectors).getCompressor();
                     compression = new VectorCompression(compressionType,
                                                         compressedVectors.getOriginalSize(),
                                                         compressedVectors.getCompressedSize());
@@ -157,9 +188,26 @@ public class CassandraDiskAnn
                 {
                     compressedVectors = null;
                     pq = null;
+                    ash = null;
                     compression = VectorCompression.NO_COMPRESSION;
                 }
             }
+        }
+
+        // a graph of format 7, the first with ASH codes, records its similarity when it knows it
+        if (ash != null && (ash.originalDimension != graph.getDimension()
+                            || ash.similarityFunction() != similarityFunction
+                            || (rawGraph.similarityFunction() != null && rawGraph.similarityFunction() != similarityFunction)
+                            || (compressedVectors != null && compressedVectors.count() != graph.getIdUpperBound())))
+        {
+            FileUtils.closeQuietly(graphHandle);
+            throw new CorruptIndexException(String.format("ASH model of %d dimensions with similarity %s and %d codes doesn't match " +
+                                                          "a graph of %d dimensions and %d nodes with similarity %s for an index with similarity %s",
+                                                          ash.originalDimension, ash.similarityFunction(),
+                                                          compressedVectors == null ? graph.getIdUpperBound() : compressedVectors.count(),
+                                                          graph.getDimension(), graph.getIdUpperBound(), rawGraph.similarityFunction(),
+                                                          similarityFunction),
+                                            source.toString());
         }
 
         SegmentMetadata.ComponentMetadata postingListsMetadata = this.componentMetadatas.get(IndexComponentType.POSTING_LISTS);
@@ -194,6 +242,13 @@ public class CassandraDiskAnn
         return pq;
     }
 
+    public AsymmetricHashing getAsh()
+    {
+        assert compression.type == VectorCompression.CompressionType.ASH;
+        assert ash != null;
+        return ash;
+    }
+
     public long ramBytesUsed()
     {
         return graph.ramBytesUsed() + compressedVectorBytes();
@@ -201,7 +256,8 @@ public class CassandraDiskAnn
 
     private long compressedVectorBytes()
     {
-        // compressedVectors counts the pq internally, so only count pq if compressedVectors is null.
+        // compressedVectors counts the pq internally, so only count pq if compressedVectors is null. The graph counts
+        // a fused ASH model.
         return compressedVectors == null
                ? pq == null ? 0 : pq.ramBytesUsed()
                : compressedVectors.ramBytesUsed();
@@ -288,13 +344,13 @@ public class CassandraDiskAnn
     }
 
     /**
-     * The score provider for a search of {@code queryVector} on {@code view}: fused PQ, exact (no compression), or
-     * PQ with an exact reranker unless the search is rerankless.
+     * The score provider for a search of {@code queryVector} on {@code view}: fused PQ or ASH, exact (no compression),
+     * or PQ or ASH with an exact reranker unless the search is rerankless.
      */
     private SearchScoreProvider scoreProviderFor(ImmutableGraphIndex.ScoringView view, VectorFloat<?> queryVector, boolean isRerankless)
     {
         SearchScoreProvider ssp;
-        if (features.contains(FeatureId.FUSED_PQ))
+        if (features.contains(FeatureId.FUSED_PQ) || features.contains(FeatureId.FUSED_ASH))
         {
             var rr = isRerankless ? null : view.rerankerFor(queryVector, similarityFunction);
             var asf = view.approximateScoreFunctionFor(queryVector, similarityFunction);
@@ -308,10 +364,11 @@ public class CassandraDiskAnn
         else
         {
             // unit vectors defined with dot product should switch to cosine similarity for compressed
-            // comparisons, since the compression does not maintain unit length
-            var sf = pqUnitVectors && similarityFunction == VectorSimilarityFunction.DOT_PRODUCT
-                     ? VectorSimilarityFunction.COSINE
-                     : similarityFunction;
+            // comparisons, since the compression does not maintain unit length; ASH scores dot products
+            VectorSimilarityFunction sf = unitVectors && similarityFunction == VectorSimilarityFunction.DOT_PRODUCT
+                                          && compression.type == VectorCompression.CompressionType.PRODUCT_QUANTIZATION
+                                          ? VectorSimilarityFunction.COSINE
+                                          : similarityFunction;
             var rr = isRerankless ? null : view.rerankerFor(queryVector, similarityFunction);
             var asf = compressedVectors.precomputedScoreFunctionFor(queryVector, sf);
             ssp = new DefaultSearchScoreProvider(asf, rr);
@@ -352,7 +409,7 @@ public class CassandraDiskAnn
 
     public boolean containsUnitVectors()
     {
-        return pqUnitVectors;
+        return unitVectors;
     }
 
     /** The mean the segment's NVQ vectors are centered on. */

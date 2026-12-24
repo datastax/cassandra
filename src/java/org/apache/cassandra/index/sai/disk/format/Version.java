@@ -40,6 +40,7 @@ import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.index.TargetParser;
 import org.apache.cassandra.index.sai.IndexContext;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
+import org.apache.cassandra.index.sai.disk.v1.IndexWriterConfig;
 import org.apache.cassandra.index.sai.disk.v1.V1OnDiskFormat;
 import org.apache.cassandra.index.sai.disk.v2.V2OnDiskFormat;
 import org.apache.cassandra.index.sai.disk.v3.V3OnDiskFormat;
@@ -48,6 +49,7 @@ import org.apache.cassandra.index.sai.disk.v5.V5OnDiskFormat;
 import org.apache.cassandra.index.sai.disk.v6.V6OnDiskFormat;
 import org.apache.cassandra.index.sai.disk.v7.V7OnDiskFormat;
 import org.apache.cassandra.index.sai.disk.v8.V8OnDiskFormat;
+import org.apache.cassandra.index.sai.disk.v10.V10OnDiskFormat;
 import org.apache.cassandra.index.sai.disk.v9.V9OnDiskFormat;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
@@ -97,15 +99,18 @@ public class Version implements Comparable<Version>
     // Replaces primary key components with partition key and clustering key components and
     // uses key lookup store instead of sorted terms.
     public static final Version GA = new Version("ga", V9OnDiskFormat.instance, (c, i, g) -> stargazerFileNameFormat(c, i, g, "ga"));
+    // jvector file format version 7, which reads and writes ASH feature payloads and page-aligned records
+    public static final Version HA = new Version("ha", V10OnDiskFormat.instance, (c, i, g) -> stargazerFileNameFormat(c, i, g, "ha"));
 
     // These are in reverse-chronological order so that the latest version is first. Version matching tests
     // are more likely to match the latest version, so we want to test that one first.
-    public static final List<Version> ALL = Lists.newArrayList(GA, FB, FA, ED, EC, EB, DC, DB, CA, BA, AA);
+    public static final List<Version> ALL = Lists.newArrayList(HA, GA, FB, FA, ED, EC, EB, DC, DB, CA, BA, AA);
 
     public static final Version EARLIEST = AA;
     public static final Version VECTOR_EARLIEST = BA;
     public static final Version JVECTOR_EARLIEST = CA;
     public static final Version BM25_EARLIEST = EC;
+    public static final Version ASH_EARLIEST = HA;
     public static final Version LATEST = ALL.get(0);
 
     // This is volatile rather than final so that tests may use reflection to change it and safely publish across threads,
@@ -183,7 +188,8 @@ public class Version implements Comparable<Version>
                 continue;
 
             Pair<ColumnMetadata, IndexTarget.Type> target = TargetParser.parse(table, index);
-            if (!canWrite(TypeUtil.cellValueType(target.left, target.right)))
+            IndexWriterConfig.Quantization quantization = IndexWriterConfig.parseQuantization(index.options.get(IndexWriterConfig.QUANTIZATION), index.name);
+            if (!canWrite(TypeUtil.cellValueType(target.left, target.right), quantization))
                 return "vector index " + index.name;
         }
         for (StorageAttachedIndex index : indexes)
@@ -199,15 +205,17 @@ public class Version implements Comparable<Version>
      */
     public boolean canWrite(IndexContext context)
     {
-        return canWrite(context.getValidator());
+        return canWrite(context.getValidator(), context.getIndexWriterConfig().getQuantization());
     }
 
     /**
-     * @return whether this version can write an index of values of the provided type
+     * @return whether this version can write an index of values of the provided type, with the provided quantization if
+     * they are vectors
      */
-    private boolean canWrite(AbstractType<?> indexedType)
+    private boolean canWrite(AbstractType<?> indexedType, IndexWriterConfig.Quantization quantization)
     {
-        return !indexedType.isVector() || onOrAfter(JVECTOR_EARLIEST);
+        return !indexedType.isVector() ||
+               onOrAfter(quantization == IndexWriterConfig.Quantization.ASH ? ASH_EARLIEST : JVECTOR_EARLIEST);
     }
 
     /**
