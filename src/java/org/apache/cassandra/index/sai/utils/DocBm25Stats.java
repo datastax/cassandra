@@ -50,12 +50,7 @@ public class DocBm25Stats
         return avgDocLength;
     }
 
-    /**
-     * @return  {@link true} if any on-disk index in the query view was written before version ED,
-     * meaning it lacks a serialized {@code totalTermCount} and cannot contribute to a reliable global
-     * {@code avgDocLength}. When this is true, each segment must compute its own local average from
-     * the {@code DOC_LENGTHS} data rather than using the global value.
-     */
+    /** Whether any index lacks a term count, requiring local averages for all segments and memtables. */
     public boolean hasOldFormatIndex()
     {
         return hasOldFormatIndex;
