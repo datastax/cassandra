@@ -41,6 +41,7 @@ import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.net.DseCompat;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.TableId;
@@ -275,9 +276,14 @@ public class PaxosUncommittedTracker
         tableStates.values().forEach(UncommittedTableData::maybeScheduleMerge);
     }
 
-    synchronized void schedulePaxosAutoRepairs()
+    /**
+     * Starts a Paxos repair of each table with uncommitted rounds that has none running. Not in the DSE modes: a
+     * repair's prepare writes {@code in_progress_read_ballot} into {@code system.paxos}, a column DSE does not have.
+     */
+    @VisibleForTesting
+    public synchronized void schedulePaxosAutoRepairs()
     {
-        if (!paxosRepairEnabled() || !autoRepairsEnabled)
+        if (!paxosRepairEnabled() || !autoRepairsEnabled || DseCompat.enabled())
             return;
 
         for (UncommittedTableData tableData : tableStates.values())

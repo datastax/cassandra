@@ -194,6 +194,42 @@ public class Dse51PeersTest
         }
     }
 
+    /**
+     * In {@code DSE_5_1} a DSE 5.1 peer known only from gossip, before its version is recorded, is a DSE peer: it
+     * gossips 11 and the {@code RELEASE_VERSION} of DSE 5.1. A node of this software gossips 11 and the
+     * {@code dse_version} of DSE 5.1 too, with its own release.
+     */
+    @Test
+    public void aDse51PeerInGossipOnlyIsADsePeer() throws Exception
+    {
+        EndpointState dse51 = capturedState(node1);
+        Gossiper.instance.endpointStateMap.put(node1, dse51);
+        assertThat(MessagingService.instance().versions.getRawIfKnown(node1)).isNull();
+        assertThat(DsePeers.knownDsePeers()).containsExactly(node1);
+        assertThat(MessagingService.instance().getDsePeers())
+        .containsOnlyKeys(node1.getHostAddressAndPort());
+
+        VersionedValue ownRelease = VersionedValue.unsafeMakeVersionedValue(FBUtilities.getReleaseVersionString(), 4);
+        EndpointState thisSoftware = stateAt(MessagingService.VERSION_3014, ApplicationState.RELEASE_VERSION,
+                                             ownRelease);
+        thisSoftware.addApplicationState(ApplicationState.X_11_PADDING,
+                                         dse51.getApplicationState(ApplicationState.X_11_PADDING));
+        Gossiper.instance.endpointStateMap.put(node2, thisSoftware);
+        assertThat(DsePeers.knownDsePeers()).containsExactly(node1);
+        assertThat(MessagingService.instance().getDsePeers()).containsOnlyKeys(node1.getHostAddressAndPort());
+    }
+
+    /** A peer recorded at the version of DSE 5.1 is listed by compatstatus before its gossip state reaches this node. */
+    @Test
+    public void aDsePeerWithoutGossipStateIsListed()
+    {
+        MessagingService.instance().versions.set(node1, MessagingService.VERSION_3014);
+        assertThat(Gossiper.instance.getEndpointStateForEndpoint(node1)).isNull();
+        assertThat(DsePeers.knownDsePeers()).containsExactly(node1);
+        assertThat(MessagingService.instance().getDsePeers())
+        .containsExactly(Map.entry(node1.getHostAddressAndPort(), "release unknown, NET_VERSION unknown"));
+    }
+
     /** A peer gossiping {@code NET_VERSION} {@code version} and {@code state} as {@code value}. */
     private static EndpointState stateAt(int version, ApplicationState state, VersionedValue value)
     {

@@ -21,6 +21,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -69,6 +70,7 @@ import org.apache.cassandra.index.sai.disk.PostingList;
 import org.apache.cassandra.index.sai.disk.PrimaryKeyMap;
 import org.apache.cassandra.index.sai.disk.TermsIterator;
 import org.apache.cassandra.index.sai.disk.v1.MetadataSource;
+import org.apache.cassandra.index.sai.disk.v1.SegmentBuilder;
 import org.apache.cassandra.index.sai.disk.v1.SegmentMetadata;
 import org.apache.cassandra.index.sai.disk.v1.TermsReader;
 import org.apache.cassandra.index.sai.disk.v1.bitpack.NumericValuesMeta;
@@ -143,6 +145,9 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
     private static final String LONG_TERMS_TABLE = "t100";
     private static final String LONG_TERMS_INDEX = "t100_v_idx";
     private static final int LONG_TERMS_ROWS = 100;
+    /** A table of {@link #LONG_TERMS_ROWS} rows with a numeric index, whose {@code v} is {@code k}. */
+    private static final String NUMERIC_TABLE = "t_numeric";
+    private static final String NUMERIC_INDEX = "t_numeric_v_idx";
 
     /**
      * The trie index version a node in DSE 6 compatibility mode writes, {@code bb} as DSE 6 does, set before the
@@ -348,6 +353,192 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
         flipMiddleByte(cfs.getDirectories().getDirectoryForNewSSTables().toPath()
                           .resolve(FIXTURE_PREFIX + "SAI_" + LONG_TERMS_INDEX + "_PostingLists.db"));
         assertThatThrownBy(() -> verify(cfs, sstable)).hasRootCauseInstanceOf(CorruptIndexException.class);
+    }
+
+    /**
+     * Without segment compaction ({@code enable_segment_compaction: false}) DSE 6.8 appends each segment of a
+     * component to its file with a header and a footer whose checksum covers that segment only: verify accepts such
+     * a file, whose segments the index metadata lists ({@link #withDse68ComponentOfSeveralSegments}), for the postings
+     * of a literal index and the tree and postings of a numeric one.
+     */
+    @Test
+    public void verifiesDse68ComponentsOfSeveralSegments() throws Throwable
+    {
+        for (SegmentedComponent component : SegmentedComponent.values())
+        {
+            ColumnFamilyStore cfs = component.createSchema(this);
+            withDse68ComponentOfSeveralSegments(cfs, component);
+
+            verify(cfs, Iterables.getOnlyElement(cfs.getLiveSSTables()));
+            for (int k = 0; k < LONG_TERMS_ROWS; k++)
+                assertRows(execute("SELECT k FROM test_ks." + component.table + " WHERE v = ?", component.value(k)),
+                           row(k));
+            schemaChange("DROP KEYSPACE " + KEYSPACE_NAME);
+        }
+    }
+
+    /** A segment of such a file whose bytes do not match its own checksum fails verify. */
+    @Test
+    public void verifyRefusesACorruptSegmentOfADse68Component() throws Throwable
+    {
+        for (SegmentedComponent component : SegmentedComponent.values())
+        {
+            ColumnFamilyStore cfs = component.createSchema(this);
+            List<SegmentMetadata.ComponentMetadata> slices = withDse68ComponentOfSeveralSegments(cfs, component);
+            SSTableReader sstable = Iterables.getOnlyElement(cfs.getLiveSSTables());
+
+            // one byte of the first segment, between its header and its footer
+            Path file = componentFile(cfs, sstable, component);
+            byte[] corrupt = Files.readAllBytes(file);
+            corrupt[(int) (slices.get(0).offset + slices.get(0).length / 2)] ^= 0x01;
+            Files.write(file, corrupt);
+            assertThatThrownBy(() -> verify(cfs, sstable)).as(component.name())
+                                                          .hasRootCauseInstanceOf(CorruptIndexException.class);
+            schemaChange("DROP KEYSPACE " + KEYSPACE_NAME);
+        }
+    }
+
+    /** Bytes after the segments of such postings, which no segment of the metadata lists, fail verify. */
+    @Test
+    public void verifyRefusesDse68PostingsWithBytesOfNoSegment() throws Throwable
+    {
+        ColumnFamilyStore cfs = createLongTermsSchema();
+        List<SegmentMetadata.ComponentMetadata> slices =
+            withDse68ComponentOfSeveralSegments(cfs, SegmentedComponent.LITERAL_POSTINGS);
+        SSTableReader sstable = Iterables.getOnlyElement(cfs.getLiveSSTables());
+
+        // a copy of the last segment, itself valid
+        Path postings = componentFile(cfs, sstable, SegmentedComponent.LITERAL_POSTINGS);
+        SegmentMetadata.ComponentMetadata last = slices.get(slices.size() - 1);
+        byte[] bytes = Files.readAllBytes(postings);
+        Files.write(postings, Arrays.copyOfRange(bytes, (int) last.offset, (int) (last.offset + last.length)),
+                    StandardOpenOption.APPEND);
+        assertThatThrownBy(() -> verify(cfs, sstable)).hasRootCauseInstanceOf(CorruptIndexException.class);
+    }
+
+    /**
+     * The metadata of such postings, the length of its first entry corrupt, fails verify on its checksum: it is not
+     * parsed to look for the segments.
+     */
+    @Test
+    public void verifyRefusesACorruptMetadataOfDse68PostingsWithoutParsingIt() throws Throwable
+    {
+        ColumnFamilyStore cfs = createLongTermsSchema();
+        withDse68ComponentOfSeveralSegments(cfs, SegmentedComponent.LITERAL_POSTINGS);
+        SSTableReader sstable = Iterables.getOnlyElement(cfs.getLiveSSTables());
+
+        IndexContext context = index(cfs, LONG_TERMS_INDEX).getIndexContext();
+        IndexComponents.ForRead perIndex = IndexDescriptor.load(sstable, Set.of(context)).perIndexComponents(context);
+        IndexComponent.ForRead metadata = perIndex.get(perIndex.metadataComponent());
+        Path file = metadata.file().toPath();
+        byte[] bytes = Files.readAllBytes(file);
+        // the header, the number of entries, the name of the first one (its length a vint of one byte), its length
+        int nameLength = bytes[HEADER_LENGTH + Integer.BYTES];
+        assertThat(nameLength).isBetween(1, 127);
+        ByteBuffer.wrap(bytes).order(metadata.byteOrder()).putInt(HEADER_LENGTH + Integer.BYTES + 1 + nameLength, -1);
+        Files.write(file, bytes);
+        assertThatThrownBy(() -> verify(cfs, sstable)).hasRootCauseInstanceOf(CorruptIndexException.class);
+    }
+
+    /** Such postings without their metadata are invalid. */
+    @Test
+    public void dse68PostingsWithoutTheirMetadataAreInvalid() throws Throwable
+    {
+        ColumnFamilyStore cfs = createLongTermsSchema();
+        withDse68ComponentOfSeveralSegments(cfs, SegmentedComponent.LITERAL_POSTINGS);
+        SSTableReader sstable = Iterables.getOnlyElement(cfs.getLiveSSTables());
+
+        IndexContext context = index(cfs, LONG_TERMS_INDEX).getIndexContext();
+        IndexComponents.ForRead perIndex = IndexDescriptor.load(sstable, Set.of(context)).perIndexComponents(context);
+        Path file = perIndex.get(perIndex.metadataComponent()).file().toPath();
+        byte[] bytes = Files.readAllBytes(file);
+        Files.delete(file);
+        assertThat(IndexDescriptor.load(sstable, Set.of(context)).perIndexComponents(context).isValid(true)).isFalse();
+        Files.write(file, bytes);
+    }
+
+    /** A per-index component that DSE 6.8 writes in segments, with the index and table it is taken from. */
+    private enum SegmentedComponent
+    {
+        LITERAL_POSTINGS(LONG_TERMS_TABLE, LONG_TERMS_INDEX, IndexComponentType.POSTING_LISTS),
+        NUMERIC_TREE(NUMERIC_TABLE, NUMERIC_INDEX, IndexComponentType.KD_TREE),
+        NUMERIC_TREE_POSTINGS(NUMERIC_TABLE, NUMERIC_INDEX, IndexComponentType.KD_TREE_POSTING_LISTS);
+
+        final String table;
+        final String index;
+        final IndexComponentType type;
+
+        SegmentedComponent(String table, String index, IndexComponentType type)
+        {
+            this.table = table;
+            this.index = index;
+            this.type = type;
+        }
+
+        ColumnFamilyStore createSchema(DseSaiFormatCompatibilityTest test)
+        {
+            return table.equals(LONG_TERMS_TABLE) ? test.createLongTermsSchema() : test.createNumericSchema();
+        }
+
+        Object value(int k) throws NoSuchAlgorithmException
+        {
+            return table.equals(LONG_TERMS_TABLE) ? longTerm(k) : k;
+        }
+    }
+
+    /**
+     * Writes {@link #LONG_TERMS_ROWS} rows in the table of {@code component} at {@code aa}, in one sstable whose index
+     * has several segments, then gives the footer of each segment of the component the checksum DSE 6.8 writes, that
+     * of the segment only.
+     *
+     * @return the slices of the component, one per segment
+     */
+    private List<SegmentMetadata.ComponentMetadata> withDse68ComponentOfSeveralSegments(ColumnFamilyStore cfs,
+                                                                                       SegmentedComponent component)
+    throws Throwable
+    {
+        SAIUtil.setCurrentVersion(Version.AA);
+        for (int k = 0; k < LONG_TERMS_ROWS; k++)
+            execute("INSERT INTO test_ks." + component.table + " (k, v) VALUES (?, ?)", k, component.value(k));
+        flush(KEYSPACE_NAME, component.table);
+        // the compaction's index build starts a segment every 10 rows
+        long lastValidSegmentRowId = SegmentBuilder.updateLastValidSegmentRowId(9);
+        try
+        {
+            cfs.forceMajorCompaction();
+        }
+        finally
+        {
+            SegmentBuilder.updateLastValidSegmentRowId(lastValidSegmentRowId);
+        }
+        SSTableReader sstable = Iterables.getOnlyElement(cfs.getLiveSSTables());
+        IndexContext context = index(cfs, component.index).getIndexContext();
+        IndexComponents.ForRead perIndex = IndexDescriptor.load(sstable, Set.of(context)).perIndexComponents(context);
+        assertThat(perIndex.version()).isEqualTo(Version.AA);
+        List<SegmentMetadata.ComponentMetadata> slices = new ArrayList<>();
+        MetadataSource metadata = MetadataSource.loadMetadata(perIndex);
+        for (SegmentMetadata segment : SegmentMetadata.loadWithoutFullResolutionBounds(metadata, context))
+            slices.add(segment.componentMetadatas.get(component.type));
+        assertThat(slices).hasSize(LONG_TERMS_ROWS / 10);
+
+        Path file = componentFile(cfs, sstable, component);
+        byte[] bytes = Files.readAllBytes(file);
+        for (SegmentMetadata.ComponentMetadata slice : slices)
+        {
+            CRC32 crc = new CRC32();
+            crc.update(bytes, (int) slice.offset, (int) slice.length - Long.BYTES);
+            ByteBuffer.wrap(bytes).putLong((int) (slice.offset + slice.length - Long.BYTES), crc.getValue());
+        }
+        assertThat(footerChecksum(bytes)).isNotEqualTo(crc32BeforeFooter(bytes));
+        Files.write(file, bytes);
+        return slices;
+    }
+
+    private Path componentFile(ColumnFamilyStore cfs, SSTableReader sstable, SegmentedComponent component)
+    {
+        IndexContext context = index(cfs, component.index).getIndexContext();
+        return IndexDescriptor.load(sstable, Set.of(context)).perIndexComponents(context)
+                              .get(component.type).file().toPath();
     }
 
     /** DSE 6.9 writes the {@code ca} terms of the same long values with their CRC32, which verify checks. */
@@ -1024,6 +1215,19 @@ public class DseSaiFormatCompatibilityTest extends CQLTester
                      " (v) USING 'StorageAttachedIndex'");
         waitForIndexQueryable(KEYSPACE_NAME, LONG_TERMS_INDEX);
         ColumnFamilyStore cfs = Keyspace.open(KEYSPACE_NAME).getColumnFamilyStore(LONG_TERMS_TABLE);
+        cfs.disableAutoCompaction();
+        return cfs;
+    }
+
+    private ColumnFamilyStore createNumericSchema()
+    {
+        schemaChange("CREATE KEYSPACE " + KEYSPACE_NAME +
+                     " WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}");
+        schemaChange("CREATE TABLE test_ks." + NUMERIC_TABLE + " (k int PRIMARY KEY, v int)");
+        schemaChange("CREATE CUSTOM INDEX " + NUMERIC_INDEX + " ON test_ks." + NUMERIC_TABLE +
+                     " (v) USING 'StorageAttachedIndex'");
+        waitForIndexQueryable(KEYSPACE_NAME, NUMERIC_INDEX);
+        ColumnFamilyStore cfs = Keyspace.open(KEYSPACE_NAME).getColumnFamilyStore(NUMERIC_TABLE);
         cfs.disableAutoCompaction();
         return cfs;
     }

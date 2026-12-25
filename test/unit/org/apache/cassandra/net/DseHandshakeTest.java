@@ -33,6 +33,7 @@ import java.nio.channels.ClosedChannelException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -56,12 +57,14 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.filter.Filter;
 import ch.qos.logback.core.read.ListAppender;
 import ch.qos.logback.core.spi.FilterReply;
+import com.google.common.collect.Iterables;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.EventLoop;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.util.concurrent.Future; // checkstyle: permit this import
+import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.Util;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.EncryptionOptions.ServerEncryptionOptions;
@@ -78,6 +81,8 @@ import org.apache.cassandra.inject.Injections;
 import org.apache.cassandra.inject.InvokePointBuilder;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
+import org.apache.cassandra.locator.AbstractNetworkTopologySnitch;
+import org.apache.cassandra.locator.IEndpointSnitch;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.HandshakeProtocol.Accept;
 import org.apache.cassandra.net.HandshakeProtocol.ConfirmOutboundPre40;
@@ -86,6 +91,7 @@ import org.apache.cassandra.net.OutboundConnectionInitiator.Result;
 import org.apache.cassandra.net.OutboundConnectionInitiator.Result.MessagingSuccess;
 import org.apache.cassandra.net.OutboundConnectionInitiator.SslFallbackConnectionType;
 import org.apache.cassandra.net.OutboundConnectionSettings.Framing;
+import org.apache.cassandra.nodes.Nodes;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
@@ -138,7 +144,8 @@ public class DseHandshakeTest
     @BeforeClass
     public static void startup()
     {
-        DatabaseDescriptor.daemonInitialization();
+        // the system keyspace holds the saved peers
+        SchemaLoader.prepareServer();
     }
 
     @AfterClass
@@ -299,15 +306,17 @@ public class DseHandshakeTest
     {
         InetSocketAddress remote = new InetSocketAddress(InetAddressAndPort.getByName("127.0.0.80").getAddress(),
                                                          54321);
-        InetAddressAndPort checked = InboundConnectionInitiator.Handler.pre40EncryptionCheckAddress(remote);
+        InetAddressAndPort checked = Iterables.getOnlyElement(
+            InboundConnectionInitiator.Handler.pre40EncryptionCheckAddresses(remote));
         assertThat(checked.getAddress()).isEqualTo(remote.getAddress());
         assertThat(checked.getPort()).isEqualTo(DatabaseDescriptor.getStoragePort());
     }
 
     /**
-     * Where the encryption options require encryption for the peer, an unencrypted pre-4.0 connection is refused: on
-     * the socket's IP address before we answer the first message (no second message, the channel closed, nothing
-     * recorded), and on the broadcast address the third message names, after our answer.
+     * Where the encryption options require encryption for the peer, an unencrypted pre-4.0 connection is refused: a
+     * DSE-flagged first message on the socket's IP address before we answer it (no second message, the channel closed,
+     * nothing recorded), a plain one on the broadcast address the third message names, after our answer, whatever
+     * address it comes from, or before any answer with {@code internode_encryption: all}.
      */
     @Test
     public void unencryptedPre40ConnectionsAreRefusedWhereEncryptionIsRequired() throws Exception
@@ -316,16 +325,21 @@ public class DseHandshakeTest
         InetAddressAndPort namedPeer = withDefaultPort("127.0.0.13");
         byte[] third = bytes(new ConfirmOutboundPre40(DseCompat.DSE_DIALECT, namedPeer).encode());
 
-        // every peer must encrypt: refused before any answer
-        Refused before = refusedWithEncryptionFor(peer -> true, plainFirstMessage(DseCompat.DSE_DIALECT), third);
+        // a flagged first message, every peer must encrypt: refused before any answer
+        Refused before = refusedWithEncryptionFor(peer -> true, flaggedMsg1(DseVersion.DSE_6_8_65), third);
         assertThat(before.replies).isEmpty();
         assertThat(before.open).isFalse();
         assertThat(before.warnings).containsExactly("peer " + ABANDONING_PEER +
                                                     " attempted to establish an unencrypted pre-4.0 connection");
         assertThat(MessagingService.instance().versions.knows(namedPeer)).isFalse();
 
-        // only the peer the third message names must encrypt: answered, then refused on the third message
-        Refused after = refusedWithEncryptionFor(namedPeer::equals, plainFirstMessage(DseCompat.DSE_DIALECT), third);
+        // a plain first message with internode_encryption: all: refused before any answer
+        ServerEncryptionOptions all = new ServerEncryptionOptions()
+                                      .withInternodeEncryption(ServerEncryptionOptions.InternodeEncryption.all);
+        assertRefusedBeforeAnswer(refusedWith(all, plainFirstMessage(DseCompat.DSE_DIALECT), third));
+
+        // a plain first message, every peer must encrypt: answered, then refused on the third message
+        Refused after = refusedWithEncryptionFor(peer -> true, plainFirstMessage(DseCompat.DSE_DIALECT), third);
         assertThat(after.replies).hasSize(1);
         assertThat(after.replies.get(0)).containsExactly(0, 0, 0, DseCompat.DSE_DIALECT);
         assertThat(after.open).isFalse();
@@ -333,8 +347,10 @@ public class DseHandshakeTest
                                                    "unencrypted connection (broadcast address " + namedPeer + ')');
         assertThat(MessagingService.instance().versions.knows(namedPeer)).isFalse();
 
-        // neither must: the handshake completes
-        Refused accepted = refusedWithEncryptionFor(peer -> false, plainFirstMessage(DseCompat.DSE_DIALECT), third);
+        // every peer but the one the third message names must, as the address a DSE 5.1 node connects from can be
+        // another address of its host: the handshake completes
+        Refused accepted = refusedWithEncryptionFor(peer -> !peer.equals(namedPeer),
+                                                    plainFirstMessage(DseCompat.DSE_DIALECT), third);
         try
         {
             assertThat(accepted.replies).hasSize(1);
@@ -348,6 +364,193 @@ public class DseHandshakeTest
             MessagingService.instance().versions.reset(namedPeer);
             // the established connection created the inbound handlers of the peer; its channel is closed by now
             MessagingService.instance().removeInbound(namedPeer);
+        }
+    }
+
+    /**
+     * With {@code internode_encryption: dc}, a peer of the local data center that connects from an address other than
+     * its broadcast address (its listen address, as within a region with Ec2MultiRegionSnitch) completes an
+     * unencrypted pre-4.0 handshake from a DSE-flagged first message once it gossips that listen address, as
+     * {@code INTERNAL_IP} (DSE) or {@code INTERNAL_ADDRESS_AND_PORT}: the snitch knows it by its broadcast address.
+     * From an address no known peer has, the connection is refused before any answer.
+     */
+    @Test
+    public void unencryptedPre40ConnectionFromTheListenAddressOfALocalPeerIsAccepted() throws Exception
+    {
+        dse6();
+        InetAddressAndPort broadcast = withDefaultPort("127.0.0.13");
+        InetAddressAndPort listen = withDefaultPort(ABANDONING_PEER.getAddress().getHostAddress());
+        ServerEncryptionOptions encryption = new ServerEncryptionOptions()
+                                             .withInternodeEncryption(ServerEncryptionOptions.InternodeEncryption.dc);
+        byte[] first = flaggedMsg1(DseVersion.DSE_6_9_26);
+        byte[] third = bytes(new ConfirmOutboundPre40(DseCompat.DSE_DIALECT, broadcast).encode());
+        IEndpointSnitch snitchBefore = withSnitchPlacing(Map.of(broadcast, "DC1:RAC1"));
+        try
+        {
+            Refused unknown = refusedWith(encryption, first, third);
+            assertThat(unknown.replies).isEmpty();
+            assertThat(unknown.open).isFalse();
+            assertThat(unknown.warnings).containsExactly("peer " + ABANDONING_PEER +
+                                                         " attempted to establish an unencrypted pre-4.0 connection");
+
+            // a DSE peer gossips its listen address as INTERNAL_IP only
+            gossipListenAddressAsInternalIp(broadcast, listen);
+            assertAccepted(refusedWith(encryption, first, third), broadcast);
+            annulEndpoints(broadcast);
+
+            Gossiper.runInGossipStageBlocking(() -> {
+                Gossiper.instance.initializeNodeUnsafe(broadcast, UUID.randomUUID(), VERSION_40, 1);
+                Gossiper.instance.getEndpointStateForEndpoint(broadcast).addApplicationState(
+                    ApplicationState.INTERNAL_ADDRESS_AND_PORT,
+                    StorageService.instance.valueFactory.internalAddressAndPort(listen));
+            });
+            assertAccepted(refusedWith(encryption, first, third), broadcast);
+        }
+        finally
+        {
+            DatabaseDescriptor.setEndpointSnitch(snitchBefore);
+            annulEndpoints(broadcast);
+        }
+    }
+
+    /**
+     * After a restart, before any gossip of the peer, the preferred IP saved for it (as imported from DSE's nodes file)
+     * maps the listen address it connects from to its broadcast address.
+     */
+    @Test
+    public void unencryptedPre40ConnectionFromTheSavedPreferredIpOfALocalPeerIsAccepted() throws Exception
+    {
+        dse6();
+        InetAddressAndPort broadcast = withDefaultPort("127.0.0.13");
+        InetAddressAndPort listen = withDefaultPort(ABANDONING_PEER.getAddress().getHostAddress());
+        ServerEncryptionOptions encryption = new ServerEncryptionOptions()
+                                             .withInternodeEncryption(ServerEncryptionOptions.InternodeEncryption.dc);
+        byte[] third = bytes(new ConfirmOutboundPre40(DseCompat.DSE_DIALECT, broadcast).encode());
+        IEndpointSnitch snitchBefore = withSnitchPlacing(Map.of(broadcast, "DC1:RAC1"));
+        Nodes.peers().update(broadcast, peer -> peer.setPreferredAddressAndPort(listen), true);
+        try
+        {
+            assertThat(Gossiper.instance.getEndpointStateForEndpoint(broadcast)).isNull();
+            assertAccepted(refusedWith(encryption, flaggedMsg1(DseVersion.DSE_6_9_26), third), broadcast);
+        }
+        finally
+        {
+            DatabaseDescriptor.setEndpointSnitch(snitchBefore);
+            Nodes.peers().remove(broadcast, true, true);
+        }
+    }
+
+    /**
+     * The listen address of a peer of another data center, or, with {@code internode_encryption: rack}, of another
+     * rack, does not spare it the encryption. A peer of the local rack that gossips the same listen address as such a
+     * peer connects in plain text from it.
+     */
+    @Test
+    public void unencryptedPre40ConnectionFromTheListenAddressOfAPeerThatMustEncryptIsRefused() throws Exception
+    {
+        dse6();
+        InetAddressAndPort local = withDefaultPort("127.0.0.13");
+        InetAddressAndPort otherRack = withDefaultPort("127.0.0.14");
+        InetAddressAndPort otherDc = withDefaultPort("127.0.0.15");
+        InetAddressAndPort listen = withDefaultPort(ABANDONING_PEER.getAddress().getHostAddress());
+        ServerEncryptionOptions dc = new ServerEncryptionOptions()
+                                     .withInternodeEncryption(ServerEncryptionOptions.InternodeEncryption.dc);
+        ServerEncryptionOptions rack = new ServerEncryptionOptions()
+                                       .withInternodeEncryption(ServerEncryptionOptions.InternodeEncryption.rack);
+        IEndpointSnitch snitchBefore = withSnitchPlacing(Map.of(local, "DC1:RAC1",
+                                                                otherRack, "DC1:RAC2",
+                                                                otherDc, "DC2:RAC1"));
+        byte[] first = flaggedMsg1(DseVersion.DSE_6_9_26);
+        try
+        {
+            gossipListenAddressAsInternalIp(otherDc, listen);
+            assertRefusedBeforeAnswer(refusedWith(dc, first, thirdFrom(otherDc)));
+            annulEndpoints(otherDc);
+
+            gossipListenAddressAsInternalIp(otherRack, listen);
+            assertRefusedBeforeAnswer(refusedWith(rack, first, thirdFrom(otherRack)));
+            assertAccepted(refusedWith(dc, first, thirdFrom(otherRack)), otherRack);
+
+            // two peers gossip the same listen address
+            gossipListenAddressAsInternalIp(local, listen);
+            assertAccepted(refusedWith(rack, first, thirdFrom(local)), local);
+        }
+        finally
+        {
+            DatabaseDescriptor.setEndpointSnitch(snitchBefore);
+            annulEndpoints(local, otherRack, otherDc);
+        }
+    }
+
+    private static byte[] thirdFrom(InetAddressAndPort peer)
+    {
+        return bytes(new ConfirmOutboundPre40(DseCompat.DSE_DIALECT, peer).encode());
+    }
+
+    private static void assertRefusedBeforeAnswer(Refused refused)
+    {
+        assertThat(refused.replies).isEmpty();
+        assertThat(refused.open).isFalse();
+        assertThat(refused.warnings).containsExactly("peer " + ABANDONING_PEER +
+                                                     " attempted to establish an unencrypted pre-4.0 connection");
+    }
+
+    /** A peer known to gossip with only its listen address, as {@code INTERNAL_IP} (DSE 5.1). */
+    private static void gossipListenAddressAsInternalIp(InetAddressAndPort peer, InetAddressAndPort listen)
+    {
+        Gossiper.runInGossipStageBlocking(() -> {
+            Gossiper.instance.initializeUnreachableNodeUnsafe(peer);
+            Gossiper.instance.getEndpointStateForEndpoint(peer).addApplicationState(
+                ApplicationState.INTERNAL_IP, StorageService.instance.valueFactory.internalIP(listen.getAddress()));
+        });
+    }
+
+    /**
+     * Installs a snitch that, as GossipingPropertyFileSnitch, knows this node (DC1, RAC1) and the peers given, by
+     * broadcast address, as {@code dc:rack}, and places any other address in an unknown data center; returns the
+     * snitch it replaces.
+     */
+    private static IEndpointSnitch withSnitchPlacing(Map<InetAddressAndPort, String> peers)
+    {
+        IEndpointSnitch snitch = new AbstractNetworkTopologySnitch()
+        {
+            @Override
+            public String getRack(InetAddressAndPort endpoint)
+            {
+                return placement(endpoint)[1];
+            }
+
+            @Override
+            public String getDatacenter(InetAddressAndPort endpoint)
+            {
+                return placement(endpoint)[0];
+            }
+
+            private String[] placement(InetAddressAndPort endpoint)
+            {
+                if (endpoint.equals(FBUtilities.getBroadcastAddressAndPort()))
+                    return new String[]{ "DC1", "RAC1" };
+                return peers.getOrDefault(endpoint, "UNKNOWN_DC:UNKNOWN_RACK").split(":");
+            }
+        };
+        IEndpointSnitch before = DatabaseDescriptor.getEndpointSnitch();
+        DatabaseDescriptor.setEndpointSnitch(snitch);
+        return before;
+    }
+
+    private static void assertAccepted(Refused accepted, InetAddressAndPort peer)
+    {
+        try
+        {
+            assertThat(accepted.warnings).isEmpty();
+            assertThat(accepted.replies).hasSize(1);
+            assertThat(accepted.replies.get(0)).containsExactly(0, 0, 0, DseCompat.DSE_DIALECT);
+            assertThat(accepted.open).isTrue();
+        }
+        finally
+        {
+            MessagingService.instance().versions.reset(peer);
+            MessagingService.instance().removeInbound(peer);
         }
     }
 
@@ -402,6 +605,12 @@ public class DseHandshakeTest
                 return mustEncrypt.test(endpoint);
             }
         };
+        return refusedWith(encryption, received);
+    }
+
+    /** Feeds the messages to our inbound handler, with the encryption options given. */
+    private static Refused refusedWith(ServerEncryptionOptions encryption, byte[]... received)
+    {
         InboundConnectionSettings settings = new InboundConnectionSettings()
                                              .withBindAddress(FBUtilities.getLocalAddressAndPort())
                                              .withEncryption(encryption)

@@ -30,13 +30,18 @@ import org.apache.cassandra.config.DseCompatibilityConfig;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.IInstanceConfig;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
+import org.apache.cassandra.distributed.api.IMessageFilters;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
 import org.apache.cassandra.dsecompat.DseFixtures;
 import org.apache.cassandra.dsecompat.DseFixtures.PaxosRow;
 import org.apache.cassandra.dsecompat.DseFixtures.Statement;
 import org.apache.cassandra.dsecompat.SlowDseUpgradeTests;
+import org.apache.cassandra.exceptions.CasWriteTimeoutException;
+import org.apache.cassandra.net.Verb;
+import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.service.paxos.Ballot;
+import org.apache.cassandra.service.paxos.PaxosState;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.TRIE_INDEX_FORMAT_VERSION;
@@ -48,6 +53,7 @@ import static org.apache.cassandra.distributed.api.Feature.NETWORK;
 import static org.apache.cassandra.distributed.shared.AssertUtils.assertRows;
 import static org.apache.cassandra.distributed.shared.AssertUtils.row;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * A cluster of this software holding, on every node, the Paxos state DSE 6.8.65 left in {@code system.paxos}
@@ -91,6 +97,88 @@ public class DsePaxosStateTest extends TestBaseImpl
     public void paxosV2InNone() throws Throwable
     {
         repairAndLwtOnDsePaxosState(true, false, c -> c.set("paxos_variant", "v2"));
+    }
+
+    /**
+     * In DSE_6, the rounds a lightweight transaction leaves open (here promised by the replicas, its proposals lost
+     * with its coordinator, node 1, which does not replicate the keys) are not completed by a Paxos auto repair:
+     * system.paxos keeps only the columns DSE 6 has, and no node writes {@code in_progress_read_ballot}.
+     */
+    @Test
+    public void openRoundsInDse6WriteNoReadBallot() throws Throwable
+    {
+        try (WithProperties properties = new WithProperties().clear(TRIE_INDEX_FORMAT_VERSION);
+             Cluster cluster = Cluster.build(3)
+                                      .withConfig(c -> c.with(NETWORK, GOSSIP)
+                                                        .set("storage_compatibility_mode", "HCD_1")
+                                                        .set("uuid_sstable_identifiers_enabled", false)
+                                                        .set("paxos_variant", "v1"))
+                                      .createWithoutStarting())
+        {
+            // first started on DSE-readable storage settings, as the DSE nodes the cluster comes from
+            try (WithProperties bb = new WithProperties().set(TRIE_INDEX_FORMAT_VERSION, DseCompatibilityConfig.DSE_6_TRIE_INDEX_FORMAT_VERSION))
+            {
+                cluster.startup();
+            }
+            cluster.schemaChange("CREATE KEYSPACE rf2 WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 2}");
+            cluster.schemaChange("CREATE TABLE rf2.lwt (k int PRIMARY KEY, v int)");
+            for (IInvokableInstance node : cluster)
+            {
+                node.shutdown().get();
+                node.config().set("storage_compatibility_mode", "DSE_6_8");
+                node.startup();
+            }
+
+            String coordinator = cluster.get(1).broadcastAddress().getAddress().getHostAddress();
+            IMessageFilters.Filter lostProposals = cluster.filters().verbs(Verb.PAXOS_PROPOSE_REQ.id).from(1).drop();
+            int open = 0;
+            for (int k = 0; k < 50 && open < 5; k++)
+            {
+                String key = String.valueOf(k);
+                List<String> replicas = cluster.get(1).callOnInstance(() -> StorageService.instance.getNaturalEndpointsWithPort("rf2", "lwt", key));
+                if (replicas.stream().anyMatch(r -> r.contains(coordinator + ':')))
+                    continue;
+                assertThatThrownBy(() -> cluster.coordinator(1).execute("INSERT INTO rf2.lwt (k, v) VALUES (?, 1) IF NOT EXISTS", QUORUM, Integer.parseInt(key)))
+                .extracting(e -> e.getClass().getName())
+                .isEqualTo(CasWriteTimeoutException.class.getName());
+                open++;
+            }
+            lostProposals.off();
+            assertThat(open).isEqualTo(5);
+            // promised by both replicas of each key, no proposal accepted
+            assertThat(openRounds(cluster)).isEqualTo(2 * open);
+            for (IInvokableInstance node : cluster)
+                node.nodetoolResult("flush", "system", "paxos").asserts().success();
+
+            // what the periodic maintenance of each node runs, then waits for the repairs it started
+            for (IInvokableInstance node : cluster)
+                node.runOnInstance(() -> PaxosState.uncommittedTracker().schedulePaxosAutoRepairs());
+            Awaitility.await().atMost(1, TimeUnit.MINUTES).until(() -> cluster.stream().noneMatch(node -> node.callOnInstance(
+                () -> PaxosState.uncommittedTracker().hasInflightAutoRepairs())));
+            assertThat(readBallots(cluster)).isZero();
+        }
+    }
+
+    /** The rows of system.paxos with an {@code in_progress_ballot} and no {@code proposal_ballot}, on every node. */
+    private static int openRounds(Cluster cluster)
+    {
+        int rows = 0;
+        for (IInvokableInstance node : cluster)
+            for (Object[] row : node.executeInternal("SELECT in_progress_ballot, proposal_ballot FROM system.paxos"))
+                if (row[0] != null && row[1] == null)
+                    rows++;
+        return rows;
+    }
+
+    /** The rows of system.paxos with an {@code in_progress_read_ballot}, on every node. */
+    private static int readBallots(Cluster cluster)
+    {
+        int rows = 0;
+        for (IInvokableInstance node : cluster)
+            for (Object[] row : node.executeInternal("SELECT in_progress_read_ballot FROM system.paxos"))
+                if (row[0] != null)
+                    rows++;
+        return rows;
     }
 
     private static void repairAndLwtOnDsePaxosState(boolean paxosV2, boolean dse6, Consumer<IInstanceConfig> config) throws Throwable
