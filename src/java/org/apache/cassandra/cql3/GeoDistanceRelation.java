@@ -29,6 +29,7 @@ import org.apache.cassandra.db.filter.IndexHints;
 import org.apache.cassandra.db.marshal.FloatType;
 import org.apache.cassandra.db.marshal.VectorType;
 import org.apache.cassandra.exceptions.InvalidRequestException;
+import org.apache.cassandra.index.IndexRegistry;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 
@@ -86,7 +87,7 @@ public class GeoDistanceRelation extends Relation
     }
 
     @Override
-    protected Restriction newEQRestriction(TableMetadata table, VariableSpecifications boundNames, IndexHints indexHints)
+    protected Restriction newEQRestriction(TableMetadata table, VariableSpecifications boundNames, IndexRegistry indexRegistry, IndexHints indexHints)
     {
         throw invalidRequest("%s cannot be used with the GEO_DISTANCE function", operator());
 

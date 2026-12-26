@@ -333,7 +333,7 @@ public class RepairedDataInfo
                   cfs.gcBefore(nowInSec),
                   oldestUnrepairedTombstone,
                   cfs.onlyPurgeRepairedTombstones(),
-                  cfs.metadata.get().enforceStrictLiveness());
+                  cfs.metadata.get().rowPurger());
         }
 
         protected LongPredicate getPurgeEvaluator()

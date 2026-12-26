@@ -116,6 +116,7 @@ import org.apache.cassandra.db.memtable.ShardBoundaries;
 import org.apache.cassandra.db.partitions.CachedPartition;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.repair.CassandraTableRepairManager;
+import org.apache.cassandra.db.rows.RowPurger;
 import org.apache.cassandra.db.streaming.CassandraStreamManager;
 import org.apache.cassandra.db.view.TableViews;
 import org.apache.cassandra.dht.AbstractBounds;
@@ -2252,7 +2253,7 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
                                           DataLimits limits,
                                           CachedPartition cached,
                                           long nowInSec,
-                                          boolean enforceStrictLiveness)
+                                          RowPurger rowPurger)
     {
         // We can use the cached value only if we know that no data it doesn't contain could be covered
         // by the query filter, that is if:
@@ -2273,7 +2274,7 @@ public class ColumnFamilyStore implements ColumnFamilyStoreMBean, Memtable.Owner
         return (filter.isHeadFilter() && limits.hasEnoughLiveData(cached,
                                                                   nowInSec,
                                                                   filter.selectsAllPartition(),
-                                                                  enforceStrictLiveness))
+                                                                  rowPurger))
                || filter.isFullyCoveredBy(cached);
     }
 

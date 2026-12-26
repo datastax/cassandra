@@ -64,7 +64,7 @@ public class RangeCommands
         return command.limits().filter(command.postReconciliationProcessing(rangeCommands),
                                        command.nowInSec(),
                                        command.selectsFullPartition(),
-                                       command.metadata().enforceStrictLiveness());
+                                       command.metadata().rowPurger());
     }
 
     @VisibleForTesting

@@ -27,6 +27,8 @@ import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.cql3.WhereClause;
+import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.StartupException;
@@ -86,6 +88,29 @@ public class Dse51CompressorsTest extends CQLTester
         assertThat(unreadable()).isEmpty();
         DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
         assertThatCode(Dse51Compressors::verifyAtStartup).doesNotThrowAnyException();
+    }
+
+    /** A view has its own compression, which can differ from its base table's. */
+    @Test
+    public void aViewIsCheckedLikeATable() throws Throwable
+    {
+        TableMetadata base = TableMetadata.builder(KEYSPACE, "vbase")
+                                          .addPartitionKeyColumn("k", Int32Type.instance)
+                                          .addRegularColumn("v", Int32Type.instance)
+                                          .build();
+        TableMetadata view = TableMetadata.builder(KEYSPACE, "vview")
+                                          .kind(TableMetadata.Kind.VIEW)
+                                          .addPartitionKeyColumn("v", Int32Type.instance)
+                                          .addClusteringColumn("k", Int32Type.instance)
+                                          .compression(CompressionParams.zstd())
+                                          .build();
+        ViewMetadata viewMetadata = new ViewMetadata(base.id, base.name, true,
+                                                     WhereClause.parse("k IS NOT NULL AND v IS NOT NULL"), view);
+        KeyspaceMetadata keyspace = KeyspaceMetadata.create(KEYSPACE, KeyspaceParams.simple(1), Tables.of(base),
+                                                            Views.builder().put(viewMetadata)
+                                                                 .build(), Types.none(), UserFunctions.none());
+        assertThat(Dse51Compressors.unreadable(List.of(keyspace)))
+            .containsExactly(KEYSPACE + ".vview (ZstdCompressor)");
     }
 
     /**

@@ -38,6 +38,7 @@ import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.service.DseStartupChecks;
+import org.apache.cassandra.service.DseUpgradeMarker;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
@@ -120,7 +121,11 @@ public abstract class DseModeToUpgradingTestBase extends TestBaseImpl
 
     static void restart(IInvokableInstance instance, String mode) throws Exception
     {
+        String marker = instance.callOnInstance(() -> DseUpgradeMarker.path().toString());
         instance.shutdown().get();
+        // the procedure deletes the upgrade marker before a start outside the DSE modes
+        if (!mode.startsWith("DSE_"))
+            Files.deleteIfExists(Paths.get(marker));
         restartStopped(instance, mode);
     }
 

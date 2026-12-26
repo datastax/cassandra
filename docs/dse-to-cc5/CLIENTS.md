@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# <a id="header"></a>Client applications: the in-place upgrade from DSE 5.1, 6.8 and 6.9 to HCD 2.0 (version 1.12)
+# <a id="header"></a>Client applications: the in-place upgrade from DSE 5.1, 6.8 and 6.9 to HCD 2.0 (version 1.13)
 
-> **Version 1.12, not for production.** For the teams that develop and run the applications of a cluster that is
+> **Version 1.13, not for production.** For the teams that develop and run the applications of a cluster that is
 > upgraded in place from DataStax Enterprise (DSE) 5.1, 6.8 or 6.9 to HCD 2.0: what to change before the upgrade,
 > what the applications see while it runs, and what changes after it. The cluster's operator follows a runbook of their
 > own and asks each application team to confirm, before the first node is upgraded, that everything under "Before the
@@ -154,8 +154,11 @@ Every node restarts at least three times during the upgrade (section 4.1), one a
 
 The operator changes these on DSE before the upgrade; the applications must be ready first:
 
-* **Materialized views** are dropped. The base tables keep their data: read the base table, or a table the application
-  maintains, instead.
+* **Materialized views** are kept, but for the few HCD 2.0 does not maintain, which are dropped: a view that filters
+  with `LIKE` or `OR`, or on a column its base table no longer has, and, from DSE 6.8 or 6.9, a view of DSE's legacy
+  format with more than one regular base column in its primary key, which DSE cannot maintain either. The base tables
+  keep their data; such a view can be created again once every node runs `UPGRADING`, under HCD 2.0's rules (section
+  5.1). A view restricted to rows (row-level access control) is unrestricted or, from DSE 5.1, dropped (section 3.5).
 * **`COMPACT STORAGE` tables** lose it (`ALTER TABLE … DROP COMPACT STORAGE`). The data stays, but CQL then shows the
   columns `COMPACT STORAGE` hid (such as `column1` and `value`) and may show regular columns as static: adapt the
   application to the table's new columns first, or ask the operator to move the data to a new table instead.
@@ -181,8 +184,8 @@ Before the first node is upgraded, confirm for each application:
 4. internal authentication with valid credentials, no proxy login or execution, no reliance on the grants of section
    3.5, no reliance on `RESTRICT` or row-level access control of section 3.5 (or the upgrade owner's acceptance of their
    loss), and, with a second native port, its clients moved to the main port and connecting (3.5);
-5. no use of the schema of section 3.6 (materialized views, the hidden columns of `COMPACT STORAGE`, non-Java functions,
-   SASI or Search indexes, `VECTOR` columns and ANN queries, columns of a custom type, Thrift);
+5. no use of the schema of section 3.6 (the materialized views dropped there, the hidden columns of `COMPACT STORAGE`,
+   non-Java functions, SASI or Search indexes, `VECTOR` columns and ANN queries, columns of a custom type, Thrift);
 6. the handling of the errors of sections 4.3, 4.4 and 4.6, and the consistency levels of section 4.5;
 7. no schema, grant or role change, no bulk load and, from DSE 5.1, no `TRUNCATE`, from the start of the freeze until
    the operator ends it (sections 4.2 and 4.7);
@@ -217,12 +220,13 @@ EXISTS` of an existing object or a `DROP … IF EXISTS` of a missing one; a role
 with `IF [NOT] EXISTS`. A DSE node does not refuse them, and a schema change run through a DSE node does not reach the
 upgraded nodes: reads and writes of a new table then fail through upgraded coordinators (`table <table> does not exist`,
 or `keyspace <keyspace> does not exist`) and, through DSE, at `ALL` (`ReadFailure`/`WriteFailure`); at `QUORUM` they
-fail whenever DSE needs an upgraded replica; and the operator has to stop the upgrade. In an upgrade from DSE 5.1, a
-`TRUNCATE` through a DSE node runs, but its rows can come back on a node the operator rolls back to DSE. An upgraded
-node refuses `CREATE MATERIALIZED VIEW` with `Materialized views are disabled. Enable in cassandra.yaml to use.` or,
-where the operator enabled views, a new view with `storage_compatibility_mode <mode> refuses CREATE MATERIALIZED VIEW:
-it is not available while the upgrade from DSE is in progress` (an `IF NOT EXISTS` of an existing view then runs and
-changes nothing); a DSE node does not refuse it.
+fail whenever DSE needs an upgraded replica. Those of a table that got a column that way can fail through DSE too, and a
+read of a table or view dropped through DSE times out through an upgraded node when it needs a DSE replica. The operator
+then has to stop the upgrade. In an upgrade from DSE 5.1, a `TRUNCATE` through a DSE node runs, but its rows can come
+back on a node the operator rolls back to DSE. An upgraded node refuses `CREATE MATERIALIZED VIEW` with `Materialized
+views are disabled. Enable in cassandra.yaml to use.` or, where the operator enabled views, a new view with
+`storage_compatibility_mode <mode> refuses CREATE MATERIALIZED VIEW: it is not available while the upgrade from DSE is
+in progress` (an `IF NOT EXISTS` of an existing view then runs and changes nothing); a DSE node does not refuse it.
 
 Through an upgraded node in a DSE mode (`DSE_6_8`, `DSE_6_9` or `DSE_5_1`), the `system` and `system_schema` keyspaces
 look as on DSE:
@@ -318,9 +322,17 @@ says so (the nodes first rebuild an index of the permissions and the cluster is 
   DSE's class name is refused with `Index class '<class>' is the DataStax Enterprise name of the storage-attached index,
   accepted only in a schema loaded from DSE; use 'StorageAttachedIndex' instead`. In every mode, `DESCRIBE` and the
   schema of a snapshot show an SAI index created on DSE with `USING 'StorageAttachedIndex'`.
-* Materialized views can be created again as HCD 2.0 views, only if the operator enables them
-  (`materialized_views_enabled: true`; HCD 2.0 calls them experimental and not recommended for production). Otherwise
-  `CREATE MATERIALIZED VIEW` fails with `Materialized views are disabled. Enable in cassandra.yaml to use.`
+* The materialized views kept from DSE keep working, as on DSE; their hidden columns stay hidden from `SELECT *`,
+  `DESCRIBE` and the drivers' schema metadata. Views and their base tables take schema changes again; a view of DSE's
+  6.7 format gets DSE's rules for `ALTER TABLE … ADD` and `DROP` on its base table. New views are HCD 2.0 views, only if
+  the operator enables them (`materialized_views_enabled: true`; HCD 2.0 calls them experimental and not recommended for
+  production; the views kept from DSE work without it). Otherwise `CREATE MATERIALIZED VIEW` fails with `Materialized
+  views are disabled. Enable in cassandra.yaml to use.` HCD 2.0's rules for a new view, also one created again from a
+  dropped view or from the `DESCRIBE` output of a kept one: a filter on a column outside the base table's primary key
+  needs the operator's `-Dcassandra.mv.allow_filtering_nonkey_columns_unsafe=true` on the coordinator, every column of
+  the view's primary key needs a restriction (`IS NOT NULL`), a single-column partition key too, at most one regular
+  base column may be in the primary key, and `LIKE` is refused. The differences between a view kept from DSE and DSE
+  itself are in RUNBOOK-DSE6.md section 0, "Materialized views are kept".
 * The permissions DSE does not have, such as `UNMASK` and `SELECT_MASKED`, can be granted, and client certificate
   authentication and network or CIDR restrictions can be configured.
 * A `CREATE TABLE` with DSE's `nodesync` option succeeds with the client warning `The unsupported 'nodesync' table

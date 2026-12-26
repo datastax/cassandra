@@ -126,6 +126,10 @@ New features
     - Grants made before this release have no DESCRIBE on keyspaces: after turning system_keyspaces_filtering on, a
       superuser grants DESCRIBE to the roles that must see a keyspace, its creator included, or they don't see it.
       Clusters upgraded from DSE keep DSE's DESCRIBE grants.
+    - nodetool rebuild_view <keyspace> <table> [<view>...] builds materialized views again from the node's own base
+      data, without removing their rows.
+    - system_schema has a new table, hidden_columns (the hidden columns of views of DSE's format), on every cluster. It
+      stays empty unless the cluster ran DSE, and leaves the schema version unchanged while empty.
 
 Upgrading
 ---------
@@ -203,6 +207,55 @@ Upgrading
       replicas filter an IN restriction (on a regular column, on a partition key column when the partition key is not
       fully restricted, or on a clustering column that follows an unrestricted one): DSE 5.1 replicas fail it. An IN
       that selects partitions or rows by their key is served. Both are served again from UPGRADING.
+    - A base write no longer fails on its replica when that replica's paired view replica is down: the view update is
+      hinted, where hints are allowed, and kept in the local batchlog, which the write's own send removes only once the
+      paired view replica and every pending view replica have acknowledged it.
+    - A materialized view's restrictions are prepared without indexes. A view whose filter has = on a column with an
+      analyzed SAI index compares raw values; before, such a view failed every write to its base table once its internal
+      SELECT was prepared while the index existed, and one prepared before the index was created compared raw values
+      until the node restarted. Creating an index that could serve a view's key restrictions no longer fails the writes
+      to its base table, and a view build no longer reads the base table through an index. CREATE MATERIALIZED VIEW no
+      longer warns about such an =, nor rejects it as ambiguous when the column also has an index that is not analyzed.
+      UPDATE and DELETE with = on such a non-key column fail with "Non PRIMARY KEY columns found in where clause"
+      without the analyzer warning or ambiguity error they gave before.
+    - CREATE MATERIALIZED VIEW refuses a filter with LIKE or :, on which it failed with a NullPointerException. Every
+      write to the base table of a view that has one from an earlier release fails, as those that changed the view did;
+      drop the view.
+    - A materialized view's internal SELECT is prepared again when the view's definition changes: a view of every
+      column built after its base table gets a column has that column's cells.
+    - SELECT *, DESCRIBE and the drivers' schema metadata don't show the hidden columns of views of DSE 6.7's format,
+      and a hidden column is an undefined column in a query, as on DSE.
+    - sstabledump prints an empty value its type can't read, as the hidden cells of a view of DSE's format have, as an
+      empty string; it failed on it.
+    - Rows of materialized views of DSE 6.7's format (with hidden columns) are read and purged as DSE does in the DSE
+      modes; from UPGRADING on, their purge keeps the deletions DSE's can lose.
+    - Materialized views of DSE 6.7's format get their updates as DSE 6.7 and later generate them, in every mode.
+    - From UPGRADING on, a key column of a view of DSE 6.7's format set over a dead value gives the view row all its
+      cells.
+    - From UPGRADING on, a key column of a view of DSE 6.7's format set again to an equal value written differently
+      (decimal 1.0, then 1.00) keeps the view row, in the new value's partition for a partition key column.
+    - A base replica sends the deletions of old entries of views of DSE 6.7's format, and their updates from base
+      writes without paired view replication (read repair, the replay of hints, of the commit log and of the batchlog,
+      repair and rebuild streaming), to every natural and pending replica of the view in every data center, in every
+      mode including NONE, as DSE does. Unlike DSE, it keeps them in its batchlog until every replica has acknowledged
+      them, or until its replay has sent them again and written hints for the replicas that still haven't. Legacy views
+      keep paired delivery, unchanged.
+    - ALTER TABLE ADD of a regular column adds a hidden column to the views of DSE 6.7's format that select their
+      columns by name and have none required for liveness, as DSE does; a view of every column gets the column itself.
+      ADD and RENAME refuse a name that collides with a hidden column.
+    - ALTER TABLE DROP drops a column of a table whose views all have DSE 6.7's format when none of them needs it for
+      the liveness of its rows, as DSE does, and refuses to drop a column a view's filter names.
+    - The in-place upgrade from DSE 6.8, 6.9 and 5.1 keeps DSE's materialized views, of DSE's legacy format and of DSE
+      6.7's format with its hidden columns, through the upgrade, a rollback and after it, with no rebuild. Views that
+      filter with LIKE or OR or on a column their base table no longer has, legacy views with more than one regular base
+      column in their primary key, views whose schema DSE left inconsistent, and views a node has not finished
+      building refuse the start of a node in DSE_6_8, DSE_6_9 or DSE_5_1. The upgrade runbook for DSE 6.8 and 6.9
+      lists what differs from DSE.
+    - Once a cluster keeps views of DSE 6.7's format, no node may run an HCD 2.0 release without this support, also to
+      bootstrap, replace or downgrade a node: such a release loads them as legacy views in UPGRADING and NONE.
+    - dsepreflight blocks only on the materialized views an upgraded node refuses to start with (MATERIALIZED_VIEW),
+      with the same checks, the hidden columns and required_for_liveness flags DSE derives for a view of its 6.7 format
+      included, and on views this node has not finished building (VIEW_BUILD).
     - The offline tools that write sstables (sstableupgrade, sstablescrub, sstablesplit) and clients such as
       CQLSSTableWriter write what a node in their configured storage compatibility mode writes: the
       storage_compatibility_mode of the cassandra.yaml they read or, for a client, the system property

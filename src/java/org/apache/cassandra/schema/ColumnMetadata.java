@@ -42,6 +42,7 @@ import org.apache.cassandra.cql3.selection.SimpleSelector;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.CollectionType;
 import org.apache.cassandra.db.marshal.MultiCellCapableType;
+import org.apache.cassandra.db.marshal.TupleType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.marshal.UserType;
 import org.apache.cassandra.db.rows.Cell;
@@ -136,6 +137,17 @@ public final class ColumnMetadata extends ColumnSpecification implements Selecta
      */
     @Nullable
     private final ColumnMask mask;
+
+    /**
+     * Whether this is a hidden column of a view in DSE's format: a regular column {@code .c} that the view keeps for
+     * base column {@code c}, which CQL doesn't show and whose cells have empty values.
+     */
+    private final boolean isHidden;
+
+    /**
+     * Whether a row of a view in DSE's format is live only while its cell of this column is.
+     */
+    private final boolean isRequiredForLiveness;
 
     /**
      * The type of CQL3 column this definition represents.
@@ -272,6 +284,21 @@ public final class ColumnMetadata extends ColumnSpecification implements Selecta
                           boolean isDropped,
                           ColumnIdentifier sythenticSourceColumnName)
     {
+        this(ksName, cfName, name, type, position, kind, mask, isDropped, sythenticSourceColumnName, false, false);
+    }
+
+    private ColumnMetadata(String ksName,
+                           String cfName,
+                           ColumnIdentifier name,
+                           AbstractType<?> type,
+                           int position,
+                           Kind kind,
+                           @Nullable ColumnMask mask,
+                           boolean isDropped,
+                           ColumnIdentifier sythenticSourceColumnName,
+                           boolean isHidden,
+                           boolean isRequiredForLiveness)
+    {
         super(ksName, cfName, name, type);
         assert name != null && type != null && kind != null;
         assert (position == NO_POSITION) == !kind.isPrimaryKeyKind(); // The position really only make sense for partition and clustering columns (and those must have one),
@@ -309,6 +336,10 @@ public final class ColumnMetadata extends ColumnSpecification implements Selecta
         // Synthetic columns are the only ones that can have a source column
         assert kind == Kind.SYNTHETIC || sythenticSourceColumnName == null;
         this.sythenticSourceColumn = sythenticSourceColumnName;
+
+        assert !isHidden || (kind == Kind.REGULAR && mask == null);
+        this.isHidden = isHidden;
+        this.isRequiredForLiveness = isRequiredForLiveness;
     }
 
     private static Comparator<CellPath> makeCellPathComparator(Kind kind, AbstractType<?> type)
@@ -352,27 +383,41 @@ public final class ColumnMetadata extends ColumnSpecification implements Selecta
 
     public ColumnMetadata copy()
     {
-        return new ColumnMetadata(ksName, cfName, name, type, position, kind, mask, isDropped);
+        return new ColumnMetadata(ksName, cfName, name, type, position, kind, mask, isDropped, sythenticSourceColumn,
+                                  isHidden, isRequiredForLiveness);
     }
 
     public ColumnMetadata withNewKeyspace(String newKeyspace, Types udts)
     {
-        return new ColumnMetadata(newKeyspace, cfName, name, type.withUpdatedUserTypes(udts), position, kind, mask, isDropped);
+        return new ColumnMetadata(newKeyspace, cfName, name, type.withUpdatedUserTypes(udts), position, kind, mask, isDropped, sythenticSourceColumn, isHidden, isRequiredForLiveness);
     }
 
     public ColumnMetadata withNewName(ColumnIdentifier newName)
     {
-        return new ColumnMetadata(ksName, cfName, newName, type, position, kind, mask, isDropped);
+        return new ColumnMetadata(ksName, cfName, newName, type, position, kind, mask, isDropped, sythenticSourceColumn,
+                                  isHidden, isRequiredForLiveness);
     }
 
     public ColumnMetadata withNewType(AbstractType<?> newType)
     {
-        return new ColumnMetadata(ksName, cfName, name, newType, position, kind, mask, isDropped);
+        return new ColumnMetadata(ksName, cfName, name, newType, position, kind, mask, isDropped, sythenticSourceColumn,
+                                  isHidden, isRequiredForLiveness);
     }
 
     public ColumnMetadata withNewMask(@Nullable ColumnMask newMask)
     {
-        return new ColumnMetadata(ksName, cfName, name, type, position, kind, newMask, isDropped);
+        return new ColumnMetadata(ksName, cfName, name, type, position, kind, newMask, isDropped, sythenticSourceColumn,
+                                  isHidden, isRequiredForLiveness);
+    }
+
+    /**
+     * This column as a column of a view in DSE's format, hidden or not, and required for the liveness of the view's
+     * rows or not.
+     */
+    public ColumnMetadata withViewFlags(boolean hidden, boolean requiredForLiveness)
+    {
+        return new ColumnMetadata(ksName, cfName, name, type, position, kind, mask, isDropped, sythenticSourceColumn,
+                                  hidden, requiredForLiveness);
     }
 
     /**
@@ -395,6 +440,16 @@ public final class ColumnMetadata extends ColumnSpecification implements Selecta
                                   kind,
                                   mask,
                                   true);
+    }
+
+    public boolean isHidden()
+    {
+        return isHidden;
+    }
+
+    public boolean isRequiredForLiveness()
+    {
+        return isRequiredForLiveness;
     }
 
     public boolean isPartitionKey()
@@ -462,7 +517,9 @@ public final class ColumnMetadata extends ColumnSpecification implements Selecta
             && position == other.position
             && ksName.equals(other.ksName)
             && cfName.equals(other.cfName)
-            && Objects.equals(mask, other.mask);
+            && Objects.equals(mask, other.mask)
+            && isHidden == other.isHidden
+            && isRequiredForLiveness == other.isRequiredForLiveness;
     }
 
     Optional<Difference> compare(ColumnMetadata other)
@@ -493,6 +550,8 @@ public final class ColumnMetadata extends ColumnSpecification implements Selecta
             result = 31 * result + (kind == null ? 0 : kind.hashCode());
             result = 31 * result + position;
             result = 31 * result + (mask == null ? 0 : mask.hashCode());
+            result = 31 * result + (isHidden ? 1 : 0);
+            result = 31 * result + (isRequiredForLiveness ? 1 : 0);
             hash = result;
         }
         return result;
@@ -511,6 +570,8 @@ public final class ColumnMetadata extends ColumnSpecification implements Selecta
                           .add("type", type)
                           .add("kind", kind)
                           .add("position", position)
+                          .add("hidden", isHidden)
+                          .add("requiredForLiveness", isRequiredForLiveness)
                           .toString();
     }
 
@@ -586,11 +647,15 @@ public final class ColumnMetadata extends ColumnSpecification implements Selecta
 
     public <V> void validateCell(Cell<V> cell)
     {
-        if (cell.isTombstone())
+        if (cell.isTombstone() || isHidden)
         {
             if (cell.valueSize() > 0)
-                throw new MarshalException("A tombstone should not have a value");
-            if (cell.path() != null)
+                throw new MarshalException(cell.isTombstone()
+                                           ? "A tombstone should not have a value"
+                                           : "A cell of a hidden column should not have a value");
+            if (!cell.isTombstone() && type instanceof TupleType && type.isMultiCell())
+                ((TupleType) type).fieldPosition(cell.path());
+            else if (cell.path() != null)
                 validateCellPath(cell.path());
         }
         else if(type.isUDT())

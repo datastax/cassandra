@@ -26,6 +26,7 @@ import java.util.stream.Collectors;
 import com.google.common.base.Joiner;
 
 import org.apache.cassandra.db.filter.IndexHints;
+import org.apache.cassandra.index.IndexRegistry;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.cql3.Term.Raw;
@@ -77,7 +78,7 @@ public final class TokenRelation extends Relation
     }
 
     @Override
-    protected Restriction newEQRestriction(TableMetadata table, VariableSpecifications boundNames, IndexHints indexHints)
+    protected Restriction newEQRestriction(TableMetadata table, VariableSpecifications boundNames, IndexRegistry indexRegistry, IndexHints indexHints)
     {
         List<ColumnMetadata> columnDefs = getColumnDefinitions(table);
         Term term = toTerm(toReceivers(table, columnDefs), value, table.keyspace, boundNames);

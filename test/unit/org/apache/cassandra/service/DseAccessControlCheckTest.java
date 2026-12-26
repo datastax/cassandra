@@ -18,6 +18,7 @@ package org.apache.cassandra.service;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.junit.After;
@@ -36,11 +37,24 @@ import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.ColumnIdentifier;
+import org.apache.cassandra.cql3.WhereClause;
+import org.apache.cassandra.db.marshal.Int32Type;
+import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.StartupException;
+import org.apache.cassandra.schema.KeyspaceMetadata;
+import org.apache.cassandra.schema.KeyspaceParams;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
+import org.apache.cassandra.schema.SchemaTestUtil;
+import org.apache.cassandra.schema.SystemDistributedKeyspace;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.schema.Tables;
+import org.apache.cassandra.schema.Types;
+import org.apache.cassandra.schema.UserFunctions;
+import org.apache.cassandra.schema.ViewMetadata;
+import org.apache.cassandra.schema.Views;
+import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -136,6 +150,47 @@ public class DseAccessControlCheckTest extends CQLTester
         assertThatThrownBy(DseAccessControlCheck::verifyAtStartup)
         .isInstanceOf(StartupException.class)
         .hasMessage(REFUSAL + "[table " + table + " restricted to rows]");
+    }
+
+    /** DSE's {@code RESTRICT ROWS} on a view leaves the extension on the view. */
+    @Test
+    public void viewRestrictedToRowsRefusesTheStart() throws Throwable
+    {
+        String keyspace = "rlac_view";
+        TableMetadata base = TableMetadata.builder(keyspace, "t")
+                                          .addPartitionKeyColumn("tenant", UTF8Type.instance)
+                                          .addClusteringColumn("k", Int32Type.instance)
+                                          .addRegularColumn("v", Int32Type.instance)
+                                          .build();
+        TableMetadata view = TableMetadata.builder(keyspace, "t_by_v")
+                                          .kind(TableMetadata.Kind.VIEW)
+                                          .addPartitionKeyColumn("tenant", UTF8Type.instance)
+                                          .addClusteringColumn("v", Int32Type.instance)
+                                          .addClusteringColumn("k", Int32Type.instance)
+                                          .extensions(Map.of(DseAccessControlCheck.RLAC_EXTENSION_KEY,
+                                                             ByteBufferUtil.bytes("tenant")))
+                                          .build();
+        WhereClause where = WhereClause.parse("tenant IS NOT NULL AND k IS NOT NULL AND v IS NOT NULL");
+        // the view's build records its status in system_distributed, which a test node has without the network
+        if (Schema.instance.getKeyspaceMetadata(SchemaConstants.DISTRIBUTED_KEYSPACE_NAME) == null)
+            SchemaTestUtil.addOrUpdateKeyspace(SystemDistributedKeyspace.metadata(), true);
+        SchemaTestUtil.addOrUpdateKeyspace(KeyspaceMetadata.create(keyspace, KeyspaceParams.simple(1), Tables.of(base),
+                                                                   Views.builder()
+                                                                        .put(new ViewMetadata(base.id, base.name, false,
+                                                                                              where, view)).build(),
+                                                                   Types.none(), UserFunctions.none()),
+                                           true);
+        try
+        {
+            dse6();
+            assertThatThrownBy(DseAccessControlCheck::verifyAtStartup)
+            .isInstanceOf(StartupException.class)
+            .hasMessage(REFUSAL + "[view " + keyspace + ".t_by_v restricted to rows]");
+        }
+        finally
+        {
+            SchemaTestUtil.dropKeyspaceIfExist(keyspace, true);
+        }
     }
 
     @Test

@@ -34,6 +34,7 @@ import org.junit.runners.Parameterized;
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.UpdateBuilder;
 import org.apache.cassandra.Util;
+import org.apache.cassandra.db.rows.RowPurger;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.cql3.validation.miscellaneous.TombstonesTest;
@@ -115,7 +116,7 @@ public class RangeTombstoneTest
     {
         Keyspace keyspace = Keyspace.open(KSNAME);
         ColumnFamilyStore cfs = keyspace.getColumnFamilyStore(CFNAME);
-        boolean enforceStrictLiveness = cfs.metadata().enforceStrictLiveness();
+        RowPurger rowPurger = cfs.metadata().rowPurger();
 
         // Inserting data
         String key = "k1";
@@ -153,20 +154,20 @@ public class RangeTombstoneTest
 
         for (int i : live)
             assertTrue("Row " + i + " should be live",
-                       partition.getRow(Clustering.make(bb(i))).hasLiveData(nowInSec, enforceStrictLiveness));
+                       partition.getRow(Clustering.make(bb(i))).hasLiveData(nowInSec, rowPurger));
         for (int i : dead)
             assertFalse("Row " + i + " shouldn't be live",
-                        partition.getRow(Clustering.make(bb(i))).hasLiveData(nowInSec, enforceStrictLiveness));
+                        partition.getRow(Clustering.make(bb(i))).hasLiveData(nowInSec, rowPurger));
 
         // Queries by slices
         partition = Util.getOnlyPartitionUnfiltered(Util.cmd(cfs, key).fromIncl(7).toIncl(30).build());
 
         for (int i : new int[]{ 7, 8, 9, 11, 13, 15, 17, 28, 29, 30 })
             assertTrue("Row " + i + " should be live",
-                       partition.getRow(Clustering.make(bb(i))).hasLiveData(nowInSec, enforceStrictLiveness));
+                       partition.getRow(Clustering.make(bb(i))).hasLiveData(nowInSec, rowPurger));
         for (int i : new int[]{ 10, 12, 14, 16, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27 })
             assertFalse("Row " + i + " shouldn't be live",
-                        partition.getRow(Clustering.make(bb(i))).hasLiveData(nowInSec, enforceStrictLiveness));
+                        partition.getRow(Clustering.make(bb(i))).hasLiveData(nowInSec, rowPurger));
     }
 
     @Test
@@ -513,7 +514,7 @@ public class RangeTombstoneTest
         CompactionManager.instance.disableAutoCompaction();
         Keyspace keyspace = Keyspace.open(KSNAME);
         ColumnFamilyStore cfs = keyspace.getColumnFamilyStore(CFNAME);
-        boolean enforceStrictLiveness = cfs.metadata().enforceStrictLiveness();
+        RowPurger rowPurger = cfs.metadata().rowPurger();
         // Inserting data
         String key = "k2";
 
@@ -537,13 +538,13 @@ public class RangeTombstoneTest
 
         for (int i = 0; i < 5; i++)
             assertTrue("Row " + i + " should be live",
-                       partition.getRow(Clustering.make(bb(i))).hasLiveData(nowInSec, enforceStrictLiveness));
+                       partition.getRow(Clustering.make(bb(i))).hasLiveData(nowInSec, rowPurger));
         for (int i = 16; i < 20; i++)
             assertTrue("Row " + i + " should be live",
-                       partition.getRow(Clustering.make(bb(i))).hasLiveData(nowInSec, enforceStrictLiveness));
+                       partition.getRow(Clustering.make(bb(i))).hasLiveData(nowInSec, rowPurger));
         for (int i = 5; i <= 15; i++)
             assertFalse("Row " + i + " shouldn't be live",
-                        partition.getRow(Clustering.make(bb(i))).hasLiveData(nowInSec, enforceStrictLiveness));
+                        partition.getRow(Clustering.make(bb(i))).hasLiveData(nowInSec, rowPurger));
 
         // Compact everything and re-test
         CompactionManager.instance.performMaximal(cfs, false);
@@ -552,14 +553,14 @@ public class RangeTombstoneTest
         for (int i = 0; i < 5; i++)
             assertTrue("Row " + i + " should be live",
                        partition.getRow(Clustering.make(bb(i))).hasLiveData(FBUtilities.nowInSeconds(),
-                                                                            enforceStrictLiveness));
+                                                                            rowPurger));
         for (int i = 16; i < 20; i++)
             assertTrue("Row " + i + " should be live",
                        partition.getRow(Clustering.make(bb(i))).hasLiveData(FBUtilities.nowInSeconds(),
-                                                                            enforceStrictLiveness));
+                                                                            rowPurger));
         for (int i = 5; i <= 15; i++)
             assertFalse("Row " + i + " shouldn't be live",
-                        partition.getRow(Clustering.make(bb(i))).hasLiveData(nowInSec, enforceStrictLiveness));
+                        partition.getRow(Clustering.make(bb(i))).hasLiveData(nowInSec, rowPurger));
     }
 
     @Test

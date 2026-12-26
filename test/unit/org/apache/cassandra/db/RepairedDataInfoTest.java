@@ -41,6 +41,7 @@ import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.EncodingStats;
 import org.apache.cassandra.db.rows.RangeTombstoneBoundMarker;
 import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.db.rows.RowPurger;
 import org.apache.cassandra.db.rows.Rows;
 import org.apache.cassandra.db.rows.Unfiltered;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
@@ -83,7 +84,8 @@ public class RepairedDataInfoTest
     @Test
     public void withTrackingAppliesRepairedDataCounter()
     {
-        DataLimits.Counter counter = DataLimits.cqlLimits(15).newCounter(nowInSec, false, false, false).onlyCount();
+        DataLimits.Counter counter = DataLimits.cqlLimits(15).newCounter(nowInSec, false, false,
+                                                                         RowPurger.PURGE_EMPTY_ROWS).onlyCount();
         RepairedDataInfo info = new RepairedDataInfo(counter);
         info.prepare(cfs, nowInSec, Integer.MAX_VALUE);
         UnfilteredRowIterator[] partitions = new UnfilteredRowIterator[3];
@@ -246,7 +248,7 @@ public class RepairedDataInfoTest
 
     private RepairedDataInfo info()
     {
-        return new RepairedDataInfo(DataLimits.NONE.newCounter(nowInSec, false, false, false));
+        return new RepairedDataInfo(DataLimits.NONE.newCounter(nowInSec, false, false, RowPurger.PURGE_EMPTY_ROWS));
     }
 
     private Digest addToDigest(Digest aggregate,

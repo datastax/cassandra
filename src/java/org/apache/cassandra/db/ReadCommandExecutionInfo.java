@@ -23,6 +23,7 @@ import org.apache.cassandra.db.monitoring.Monitorable;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.db.rows.RangeTombstoneMarker;
 import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.db.rows.RowPurger;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.db.transform.Transformation;
 import org.apache.cassandra.index.Index;
@@ -61,7 +62,7 @@ class ReadCommandExecutionInfo implements Monitorable.ExecutionInfo
             @Override
             protected Row applyToRow(Row row)
             {
-                if (row.hasLiveData(nowInSec, false))
+                if (row.hasLiveData(nowInSec, RowPurger.PURGE_EMPTY_ROWS))
                     rowsFetched++;
 
                 cellsFetched += row.cellsCount();
@@ -101,7 +102,7 @@ class ReadCommandExecutionInfo implements Monitorable.ExecutionInfo
             @Override
             protected Row applyToRow(Row row)
             {
-                if (row.hasLiveData(nowInSec, false))
+                if (row.hasLiveData(nowInSec, RowPurger.PURGE_EMPTY_ROWS))
                     rowsReturned++;
                 else
                     rowTombstones++;

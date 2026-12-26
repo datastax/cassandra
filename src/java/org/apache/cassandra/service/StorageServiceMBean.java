@@ -638,6 +638,12 @@ public interface StorageServiceMBean extends NotificationEmitter
     public Map<String, String> getViewBuildStatusesWithPort(String keyspace, String view);
 
     /**
+     * Builds the given materialized views of a table, or all of them, again from this node's base data, without
+     * removing their rows; returns what it started.
+     */
+    public String rebuildMaterializedView(String keyspace, String table, List<String> views);
+
+    /**
      * Change endpointsnitch class and dynamic-ness (and dynamic attributes) at runtime.
      *
      * This method is used to change the snitch implementation and/or dynamic snitch parameters.

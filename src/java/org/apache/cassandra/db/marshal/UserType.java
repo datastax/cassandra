@@ -249,10 +249,7 @@ public class UserType extends TupleType implements SchemaElement
     {
         if (isMultiCell)
         {
-            ByteBuffer path = cell.path().get(0);
-            nameComparator().validate(path);
-            Short fieldPosition = nameComparator().getSerializer().deserialize(path);
-            fieldType(fieldPosition).validate(cell.value(), cell.accessor());
+            fieldType(fieldPosition(cell.path())).validate(cell.value(), cell.accessor());
         }
         else
         {

@@ -696,6 +696,10 @@ public abstract class ColumnFilter
             assert fetchingStrategy != FetchingStrategy.ONLY_QUERIED_COLUMNS || metadata == null;
             assert queried != null;
 
+            // the liveness of the rows of a view in DSE's format depends on these columns, so every read queries them
+            if (metadata != null && !metadata.hiddenAndRequiredColumns().isEmpty())
+                queried = queried.mergeTo(metadata.hiddenAndRequiredColumns());
+
             return new SelectionColumnFilter(fetchingStrategy,
                                              queried,
                                              fetchingStrategy.getFetchedColumns(metadata, queried),

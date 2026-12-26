@@ -603,7 +603,7 @@ public class ReplicaFilteringProtection<E extends Endpoints<E>>
         // Merged rows with no live data don't count for the limit, as the second phase purges them
         private Row purge(Row merged)
         {
-            return merged.purge(DeletionPurger.PURGE_ALL, command.nowInSec(), command.metadata().enforceStrictLiveness());
+            return merged.purge(DeletionPurger.PURGE_ALL, command.nowInSec(), command.metadata().rowPurger());
         }
 
         /**

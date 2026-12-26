@@ -134,7 +134,7 @@ public final class KeyspaceMetadata implements SchemaElement
                                                               .flags(view.metadata.flags)
                                                               .addColumns(transform(view.metadata.columns(), c -> c.withNewKeyspace(newName, newTypes)))
                                                               .droppedColumns(transformValues(view.metadata.droppedColumns, c -> c.withNewKeyspace(newName, newTypes)));
-            viewsBuilder.put(new ViewMetadata(newMetadata.id, newMetadata.name, view.includeAllColumns, view.whereClause, tableBuilder.build()));
+            viewsBuilder.put(new ViewMetadata(newMetadata.id, newMetadata.name, view.includeAllColumns, view.whereClause, tableBuilder.build(), view.version));
         }
 
         return new KeyspaceMetadata(newName, kind, params, newTables, viewsBuilder.build(), newTypes, newFunctions);
@@ -191,7 +191,8 @@ public final class KeyspaceMetadata implements SchemaElement
                                           view.baseTableName,
                                           view.includeAllColumns,
                                           view.whereClause,
-                                          newBaseTable));
+                                          newBaseTable,
+                                          view.version));
         }
 
         return new KeyspaceMetadata(name, kind, params, newTables, newViews.build(), types, userFunctions);

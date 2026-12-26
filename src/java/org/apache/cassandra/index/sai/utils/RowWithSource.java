@@ -40,6 +40,7 @@ import org.apache.cassandra.db.rows.CellPath;
 import org.apache.cassandra.db.rows.ColumnData;
 import org.apache.cassandra.db.rows.ComplexColumnData;
 import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.db.rows.RowPurger;
 import org.apache.cassandra.io.sstable.SSTableId;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
@@ -146,9 +147,9 @@ public class RowWithSource implements Row
     }
 
     @Override
-    public boolean hasLiveData(long nowInSec, boolean enforceStrictLiveness)
+    public boolean hasLiveData(long nowInSec, RowPurger rowPurger)
     {
-        return row.hasLiveData(nowInSec, enforceStrictLiveness);
+        return row.hasLiveData(nowInSec, rowPurger);
     }
 
     @Override
@@ -227,9 +228,9 @@ public class RowWithSource implements Row
     }
 
     @Override
-    public Row purge(DeletionPurger purger, long nowInSec, boolean enforceStrictLiveness)
+    public Row purge(DeletionPurger purger, long nowInSec, RowPurger rowPurger)
     {
-        return maybeWrapRow(row.purge(purger, nowInSec, enforceStrictLiveness));
+        return maybeWrapRow(row.purge(purger, nowInSec, rowPurger));
     }
 
     @Override
