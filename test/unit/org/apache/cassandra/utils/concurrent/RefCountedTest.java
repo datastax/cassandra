@@ -172,6 +172,42 @@ public class RefCountedTest
         Assert.assertTrue(visitor.iterations > (entryCount * 3) && visitor.iterations < (entryCount * 3) + fudgeFactor);
     }
 
+    @Test
+    public void testInterruptedVisit()
+    {
+        final List<Object> iterable = new LinkedList<>();
+        for (int i = 0; i < entryCount; i++)
+            iterable.add(new Object());
+        RefCounted.Tidy tidier = new RefCounted.Tidy()
+        {
+            final Object ref = iterable;
+
+            @Override
+            public void tidy()
+            {
+            }
+
+            @Override
+            public String name()
+            {
+                return "42";
+            }
+        };
+        Ref<Object> ref = new Ref<>(new Object(), tidier);
+        Visitor visitor = new Visitor();
+        Thread.currentThread().interrupt();
+        try
+        {
+            visitor.run();
+        }
+        finally
+        {
+            Assert.assertTrue(Thread.interrupted());
+            ref.close();
+        }
+        Assert.assertTrue(visitor.lastVisitedCount < fudgeFactor);
+    }
+
     /*
      * There was a traversal error terminating traversal for an object upon encountering a null
      * field. Test for the bug here using CLQ.
