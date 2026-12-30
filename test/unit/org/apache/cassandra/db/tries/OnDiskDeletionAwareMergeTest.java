@@ -125,6 +125,19 @@ public class OnDiskDeletionAwareMergeTest extends DeletionAwareTestBase
         }
     }
 
+    /// A merge of read-back tries written to disk, from the deletion-aware cursor of the merge and from its basic one.
+    @Test
+    public void testWriteMerge()
+    {
+        for (List<DataPoint> right : asList(overlappingRanges(), liveOnly(), List.<DataPoint>of()))
+        {
+            List<DataPoint> left = dataSet();
+            DeletionAwareTrie<LivePoint, DeletionMarker> merged = merge(onDisk(left), onDisk(right));
+            assertResultMatches("written merge", mergeLists(left, right), onDisk(merged, false), null);
+            assertResultMatches("merge written from its basic cursor", mergeLists(left, right), onDisk(merged, true), null);
+        }
+    }
+
     /// [DeletionAwareTrie#merge] over a collection, with the on-disk operand in each position in turn. The collection
     /// merge keeps its sources in a heap ordered by position, so which slot the read-back trie occupies decides when
     /// its position is read and which of its cursor's paths the merge takes.
@@ -225,11 +238,22 @@ public class OnDiskDeletionAwareMergeTest extends DeletionAwareTestBase
 
     private OnDiskDeletionAwareTrie<LivePoint, DeletionMarker> onDisk(List<DataPoint> points)
     {
+        return onDisk(inMemory(points), false);
+    }
+
+    /// Writes the trie from its deletion-aware cursor or from its basic one, which is walked forward, and returns a
+    /// trie that reads it back.
+    private OnDiskDeletionAwareTrie<LivePoint, DeletionMarker> onDisk(DeletionAwareTrie<LivePoint, DeletionMarker> trie, boolean fromBasicCursor)
+    {
         try (DataOutputBuffer out = kind.newOutput())
         {
-            OnDiskDeletionAwareTrieWriter.write(inMemory(points), LIVE, MARKER, out, kind.nodeWriterType);
+            if (fromBasicCursor)
+                OnDiskDeletionAwareTrieWriter.write((BasicDeletionAwareTrie<LivePoint, DeletionMarker>) trie, LIVE, MARKER, out, kind.nodeWriterType);
+            else
+                OnDiskDeletionAwareTrieWriter.write(trie, LIVE, MARKER, out, kind.nodeWriterType, kind.walkDirection);
+            OnDiskCursor.ChildOrder childOrder = kind.nodeWriterType.childOrder(fromBasicCursor ? Direction.FORWARD : kind.walkDirection);
             OnDiskDeletionAwareTrie<LivePoint, DeletionMarker> read =
-                OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, -1);
+                OnDiskDeletionAwareTrie.open(out.asNewBuffer(), LIVE, MARKER, VERSION, childOrder, -1);
             return read;
         }
         catch (IOException e)

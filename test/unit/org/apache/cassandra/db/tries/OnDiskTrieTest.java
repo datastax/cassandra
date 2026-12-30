@@ -388,7 +388,7 @@ public class OnDiskTrieTest
             byte[] bytes;
             try (DataOutputBuffer out = kind.newOutput())
             {
-                OnDiskTrieWriter.write(source, isOrdered, TrieUtil.STRING_SERDE, out, kind.nodeWriterType);
+                OnDiskTrieWriter.write(source, isOrdered, TrieUtil.STRING_SERDE, out, kind.nodeWriterType, kind.walkDirection);
                 bytes = out.toByteArray();
             }
             int flips = 1 + rand.nextInt(3);
@@ -396,7 +396,7 @@ public class OnDiskTrieTest
                 bytes[rand.nextInt(bytes.length)] = (byte) rand.nextInt(256);
 
             ByteBuffer buffer = ByteBuffer.wrap(bytes);
-            OnDiskTrie<String> trie = OnDiskTrie.open(buffer, TrieUtil.STRING_SERDE, VERSION, isOrdered, buffer.limit());
+            OnDiskTrie<String> trie = OnDiskTrie.open(buffer, TrieUtil.STRING_SERDE, VERSION, isOrdered, kind.childOrder(), buffer.limit());
             Direction direction = rand.nextBoolean() ? Direction.FORWARD : Direction.REVERSE;
             // Not verified: corrupt bytes can list transitions out of order, which the reader does not check.
             try (Cursor<String> cursor = trie.makeCursor(direction))
@@ -429,11 +429,11 @@ public class OnDiskTrieTest
         InMemoryTrie<String> source = isOrdered ? InMemoryTrie.shortLivedOrdered(VERSION) : InMemoryTrie.shortLived(VERSION);
         for (String key : new String[]{ "a", "ab", "abc", "abd", "b", "bb", "bbc", "c" })
             source.putRecursive(TrieUtil.directComparable(key), key, (x, y) -> y);
-        File file = OnDiskTrieWriter.write(source, isOrdered, TrieUtil.STRING_SERDE, new File(java.io.File.createTempFile("release", ".trie")), kind.nodeWriterType);
+        File file = OnDiskTrieWriter.write(source, isOrdered, TrieUtil.STRING_SERDE, new File(java.io.File.createTempFile("release", ".trie")), kind.nodeWriterType, kind.walkDirection);
 
         ChannelProxy channel = new ChannelProxy(file);
         TrieUtil.CountingRebuffererFactory factory = new TrieUtil.CountingRebuffererFactory(FileTries.openChunkReader(channel));
-        try (FileTries.Plain<String> trie = new FileTries.Plain<>(factory, channel, TrieUtil.STRING_SERDE, isOrdered))
+        try (FileTries.Plain<String> trie = new FileTries.Plain<>(factory, channel, TrieUtil.STRING_SERDE, isOrdered, kind.childOrder()))
         {
             ByteComparable.Preencoded a = TrieUtil.directComparable("a");
             ByteComparable.Preencoded b = TrieUtil.directComparable("b");
@@ -461,7 +461,7 @@ public class OnDiskTrieTest
             reads.put("write", () -> {
                 try (DataOutputBuffer out = kind.newOutput())
                 {
-                    OnDiskTrieWriter.write(trie, isOrdered, TrieUtil.STRING_SERDE, out, kind.nodeWriterType);
+                    OnDiskTrieWriter.write(trie, isOrdered, TrieUtil.STRING_SERDE, out, kind.nodeWriterType, kind.walkDirection);
                 }
                 catch (IOException e)
                 {

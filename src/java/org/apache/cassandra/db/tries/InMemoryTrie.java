@@ -214,7 +214,7 @@ public class InMemoryTrie<T> extends InMemoryBaseTrie<T, Cursor<T>, Trie<T>> imp
         {
             try
             {
-                start(mutation.basicCursor(Direction.FORWARD)).apply().complete();
+                start(mutation.basicCursor()).apply().complete();
                 completeMutation();
             }
             catch (Throwable t)
@@ -390,7 +390,7 @@ public class InMemoryTrie<T> extends InMemoryBaseTrie<T, Cursor<T>, Trie<T>> imp
         /// @param rangeTrie the ranges to be applied, given in the form of a range trie.
         public void apply(BasicRangeTrie<S> rangeTrie) throws TrieSpaceExhaustedException
         {
-            apply(rangeTrie.basicCursor(Direction.FORWARD));
+            apply(rangeTrie.basicCursor());
         }
 
         void apply(BasicRangeCursor<S> cursor) throws TrieSpaceExhaustedException

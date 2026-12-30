@@ -45,7 +45,17 @@ implements DeletionAwareTrie<T, D>
                             ByteComparable.Version byteComparableVersion,
                             long root)
     {
-        super(rebuffererFactory, contentDeserializer, byteComparableVersion, root);
+        this(rebuffererFactory, contentDeserializer, deletionDeserializer, byteComparableVersion, OnDiskCursor.ChildOrder.FIRST_CLOSEST, root);
+    }
+
+    OnDiskDeletionAwareTrie(RebuffererFactory rebuffererFactory,
+                            OnDiskCursor.DataDeserializer<T> contentDeserializer,
+                            OnDiskCursor.DataDeserializer<D> deletionDeserializer,
+                            ByteComparable.Version byteComparableVersion,
+                            OnDiskCursor.ChildOrder childOrder,
+                            long root)
+    {
+        super(rebuffererFactory, contentDeserializer, byteComparableVersion, childOrder, root);
         this.deletionDeserializer = deletionDeserializer;
     }
 
@@ -55,7 +65,7 @@ implements DeletionAwareTrie<T, D>
         if (root == 0)
             return new DeletionAwareCursor.Empty<>(direction, byteComparableVersion);
         return new OnDiskDeletionAwareCursor<>(deserializer, deletionDeserializer, rebuffererFactory,
-                                               byteComparableVersion, direction, root);
+                                               byteComparableVersion, direction, childOrder, root);
     }
 
     public ByteComparable.Version byteComparableVersion()
@@ -75,13 +85,26 @@ implements DeletionAwareTrie<T, D>
     /// `root` is the position the trie's root node ends at, as [OnDiskDeletionAwareTrieWriter#write] returns it. A
     /// negative value stands for the end of the buffer, which is where the root is when the trie takes up the whole
     /// buffer, since the writer emits the root last.
+    ///
+    /// The trie must have been written with the first child of every node closest to it.
     public static <T, D extends RangeState<D>> OnDiskDeletionAwareTrie<T, D> open(ByteBuffer buffer,
                                                                                   OnDiskCursor.DataDeserializer<T> contentDeserializer,
                                                                                   OnDiskCursor.DataDeserializer<D> deletionDeserializer,
                                                                                   ByteComparable.Version version,
                                                                                   long root)
     {
+        return open(buffer, contentDeserializer, deletionDeserializer, version, OnDiskCursor.ChildOrder.FIRST_CLOSEST, root);
+    }
+
+    /// As above, for a trie written with the given order of children.
+    public static <T, D extends RangeState<D>> OnDiskDeletionAwareTrie<T, D> open(ByteBuffer buffer,
+                                                                                  OnDiskCursor.DataDeserializer<T> contentDeserializer,
+                                                                                  OnDiskCursor.DataDeserializer<D> deletionDeserializer,
+                                                                                  ByteComparable.Version version,
+                                                                                  OnDiskCursor.ChildOrder childOrder,
+                                                                                  long root)
+    {
         return new OnDiskDeletionAwareTrie<>(new ByteBufferRebufferer(buffer), contentDeserializer, deletionDeserializer,
-                                             version, root);
+                                             version, childOrder, root);
     }
 }

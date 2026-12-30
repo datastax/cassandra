@@ -53,9 +53,9 @@ public class BasicCursorTest extends DeletionAwareTestBase
                     List<DataPoint> expected = Streams.stream(trie.mergedTrie(DataPoint::resolve).entryIterator(direction))
                                                       .map(en -> en.getValue().remap(en.getKey()))
                                                       .collect(Collectors.toList());
-                    List<BasicCursorWalks.Step> steps = BasicCursorWalks.walk(trie.basicCursor(direction));
+                    List<BasicCursorWalks.Step> steps = BasicCursorWalks.walk(new DeletionAwareCursor.AsBasic<>(trie.cursor(direction)));
                     assertEquals(direction.toString(), expected, toDataPoints(steps, direction));
-                    assertEquals(direction.toString(), steps, BasicCursorWalks.walkMultiple(trie.basicCursor(direction)));
+                    assertEquals(direction.toString(), steps, BasicCursorWalks.walkMultiple(new DeletionAwareCursor.AsBasic<>(trie.cursor(direction))));
                     assertEquals(direction.toString(), deletionBranchRoots(trie, direction), deletionBranchRoots(steps));
                 }
             });
@@ -82,7 +82,7 @@ public class BasicCursorTest extends DeletionAwareTestBase
                 ByteComparable root = rootAtRoot || deletionsAtFixedPoints ? ByteComparable.EMPTY : deletionsPrefix(update);
                 try
                 {
-                    mutator.apply(dir -> new ListCursor(update, root));
+                    mutator.apply(() -> new ListCursor(update, root));
                 }
                 catch (TrieSpaceExhaustedException e)
                 {
@@ -139,7 +139,7 @@ public class BasicCursorTest extends DeletionAwareTestBase
                                   },
                                   true,
                                   v1 -> false);
-        mutator[0].apply(dir -> new ListCursor(update, root));
+        mutator[0].apply(() -> new ListCursor(update, root));
 
         assertEquals(Arrays.asList("existingDeleter " + str(root),
                                    "liveTransformer " + str(root),
@@ -188,7 +188,7 @@ public class BasicCursorTest extends DeletionAwareTestBase
                                    v -> false,
                                    v -> false,
                                    null);
-        mutator.apply(dir -> new ListCursor(update, ByteComparable.EMPTY));
+        mutator.apply(() -> new ListCursor(update, ByteComparable.EMPTY));
 
         DeletionMarker covering10 = new DeletionMarker(before(10), 10, 10);
         DeletionMarker covering4 = new DeletionMarker(before(25), 4, 4);

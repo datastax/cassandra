@@ -961,7 +961,7 @@ public class InMemoryRangeTrie<S extends RangeState<S>> extends InMemoryBaseTrie
         {
             try
             {
-                start(mutation.basicCursor(Direction.FORWARD)).apply().complete();
+                start(mutation.basicCursor()).apply().complete();
                 completeMutation();
             }
             catch (Throwable t)

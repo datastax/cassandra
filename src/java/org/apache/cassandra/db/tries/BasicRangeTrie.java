@@ -21,6 +21,6 @@ package org.apache.cassandra.db.tries;
 /// @param <S> The range state type of the trie.
 public interface BasicRangeTrie<S extends RangeState<S>>
 {
-    /// Returns a cursor positioned at the root of the trie that walks it in the given direction.
-    BasicRangeCursor<S> basicCursor(Direction direction);
+    /// Returns a cursor positioned at the root of the trie that walks it forward.
+    BasicRangeCursor<S> basicCursor();
 }

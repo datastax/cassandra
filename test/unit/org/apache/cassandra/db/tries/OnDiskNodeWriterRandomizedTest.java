@@ -552,8 +552,9 @@ public class OnDiskNodeWriterRandomizedTest
 
     private interface Reader<T>
     {
-        /// Opens the trie in the given buffer, whose root is at the given position, or which is empty if that is 0.
-        BaseTrie<T, ?, ?> read(ByteBuffer buffer, long root);
+        /// Opens the trie in the given buffer, whose nodes list their children in the given order and whose root is at
+        /// the given position, or which is empty if that is 0.
+        BaseTrie<T, ?, ?> read(ByteBuffer buffer, OnDiskCursor.ChildOrder childOrder, long root);
     }
 
     private static Random generator(long seed, Shape shape, int repetition)
@@ -591,7 +592,7 @@ public class OnDiskNodeWriterRandomizedTest
                           trie,
                           OnDiskTrieWriter.plainStyle(ordered),
                           STRING_SERDE,
-                          (buffer, root) -> new OnDiskTrie<>(new ByteBufferRebufferer(buffer), STRING_SERDE, VERSION, ordered, root),
+                          (buffer, childOrder, root) -> new OnDiskTrie<>(new ByteBufferRebufferer(buffer), STRING_SERDE, VERSION, ordered, childOrder, root),
                           new ArrayList<>(keys.payloadSizes.keySet()));
     }
 
@@ -676,7 +677,7 @@ public class OnDiskNodeWriterRandomizedTest
                           trie,
                           OnDiskCursor.ContentStyle.RANGE,
                           RANGE_SERDE,
-                          (buffer, root) -> new OnDiskRangeTrie<>(new ByteBufferRebufferer(buffer), RANGE_SERDE, VERSION, root),
+                          (buffer, childOrder, root) -> new OnDiskRangeTrie<>(new ByteBufferRebufferer(buffer), RANGE_SERDE, VERSION, childOrder, root),
                           new ArrayList<>(keys.payloadSizes.keySet()));
     }
 
@@ -686,11 +687,14 @@ public class OnDiskNodeWriterRandomizedTest
     {
         final byte[] bytes;
         final long root;
+        /// The order in which the nodes list their children, which follows from the kind of writer.
+        final OnDiskCursor.ChildOrder childOrder;
 
-        Written(byte[] bytes, long root)
+        Written(byte[] bytes, long root, OnDiskCursor.ChildOrder childOrder)
         {
             this.bytes = bytes;
             this.root = root;
+            this.childOrder = childOrder;
         }
     }
 
@@ -706,17 +710,17 @@ public class OnDiskNodeWriterRandomizedTest
         {
             for (int i = 0; i < offset; ++i)
                 out.writeByte(TrieUtil.PagedDataOutputBuffer.PADDING);
-            long root = OnDiskTrieWriter.write(trie, testCase.contentStyle, testCase.serializer, out, kind.nodeWriterType);
+            long root = OnDiskTrieWriter.write(trie, testCase.contentStyle, testCase.serializer, out, kind.nodeWriterType, kind.walkDirection);
             byte[] bytes = out.toByteArray();
             assertEquals("Root position reported by " + kind, bytes.length == offset ? 0 : bytes.length, root);
-            return new Written(bytes, root);
+            return new Written(bytes, root, kind.childOrder());
         }
     }
 
     private static <T> BaseTrie<T, ?, ?> read(Case<T> testCase, Written written)
     {
         // an empty trie has no root, which the readers expect to be given as 0
-        return testCase.reader.read(ByteBuffer.wrap(written.bytes), Math.max(written.root, 0));
+        return testCase.reader.read(ByteBuffer.wrap(written.bytes), written.childOrder, Math.max(written.root, 0));
     }
 
     private static <T> void check(Case<T> testCase, TrieUtil.OnDiskWriterKind kind, int offset, Random rand) throws IOException
@@ -731,7 +735,7 @@ public class OnDiskNodeWriterRandomizedTest
         BaseTrie<T, ?, ?> readTested = read(testCase, tested);
         // All pointers are relative, so what the immediate writer makes does not depend on where it is written.
         if (!kind.isPageAware())
-            assertBytesEqual("the immediate writer at offset " + offset, immediate.bytes, Arrays.copyOfRange(tested.bytes, offset, tested.bytes.length));
+            assertBytesEqual("the immediate writer at offset " + offset, write(testCase.source, testCase, kind).bytes, Arrays.copyOfRange(tested.bytes, offset, tested.bytes.length));
 
         TrieUtil.assertTriesEqual(testCase.source, readTested);
         TrieUtil.assertTriesEqual(readImmediate, readTested);

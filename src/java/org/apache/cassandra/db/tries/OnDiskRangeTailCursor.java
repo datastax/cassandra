@@ -46,6 +46,7 @@ class OnDiskRangeTailCursor<S extends RangeState<S>> extends OnDiskBaseRangeCurs
                           RebuffererFactory rebuffererFactory,
                           ByteComparable.Version byteComparableVersion,
                           Direction direction,
+                          ChildOrder childOrder,
                           long rootPostCodePos,
                           int rootNodeCode,
                           boolean precedingStateKnown,
@@ -53,7 +54,7 @@ class OnDiskRangeTailCursor<S extends RangeState<S>> extends OnDiskBaseRangeCurs
     {
         // The superclass leaves the descent to us, so that getContentAtPos below is never called from inside its
         // constructor, and only answers for ROOT_ASCENT_CONTENT_POS once rootAscentContent has been set.
-        super(deserializer, rebuffererFactory, byteComparableVersion, direction);
+        super(deserializer, rebuffererFactory, byteComparableVersion, direction, childOrder);
         try
         {
             descendInto(Cursor.rootPosition(direction), rootPostCodePos, rootNodeCode);

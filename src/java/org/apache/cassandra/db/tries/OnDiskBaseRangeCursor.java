@@ -32,15 +32,15 @@ abstract class OnDiskBaseRangeCursor<S extends RangeState<S>> extends OnDiskCurs
     S prevContent;  // can only be non-null if activeIsSet
 
     /// A cursor positioned at `root`, the root of a range trie.
-    OnDiskBaseRangeCursor(DataDeserializer<S> deserializer, RebuffererFactory rebuffererFactory, ByteComparable.Version byteComparableVersion, Direction direction, long root)
+    OnDiskBaseRangeCursor(DataDeserializer<S> deserializer, RebuffererFactory rebuffererFactory, ByteComparable.Version byteComparableVersion, Direction direction, ChildOrder childOrder, long root)
     {
-        super(deserializer, rebuffererFactory, byteComparableVersion, direction, ContentStyle.RANGE, root);
+        super(deserializer, rebuffererFactory, byteComparableVersion, direction, ContentStyle.RANGE, childOrder, root);
     }
 
     /// A cursor that is not yet positioned; the subclass descends into its root itself.
-    OnDiskBaseRangeCursor(DataDeserializer<S> deserializer, RebuffererFactory rebuffererFactory, ByteComparable.Version byteComparableVersion, Direction direction)
+    OnDiskBaseRangeCursor(DataDeserializer<S> deserializer, RebuffererFactory rebuffererFactory, ByteComparable.Version byteComparableVersion, Direction direction, ChildOrder childOrder)
     {
-        super(deserializer, rebuffererFactory, byteComparableVersion, direction, ContentStyle.RANGE);
+        super(deserializer, rebuffererFactory, byteComparableVersion, direction, ContentStyle.RANGE, childOrder);
     }
 
     /// Set the active state from the content at the cursor's root, which the cursor must be positioned on.
@@ -148,7 +148,7 @@ abstract class OnDiskBaseRangeCursor<S extends RangeState<S>> extends OnDiskCurs
             return readNearestContent(this, direction);
 
         try (OnDiskCursor<S> reader = new OnDiskCursor<>(rdr.deserializer, rebuffererFactory, byteComparableVersion,
-                                                         direction, contentStyle))
+                                                         direction, contentStyle, childOrder))
         {
             return readNearestContent(reader, direction);
         }
@@ -185,7 +185,7 @@ abstract class OnDiskBaseRangeCursor<S extends RangeState<S>> extends OnDiskCurs
     public RangeCursor<S> tailCursor(Direction direction)
     {
         boolean precedingStateKnown = direction == direction() && activeIsSet && content == null;
-        return new OnDiskRangeTailCursor<>(rdr.deserializer, rebuffererFactory, byteComparableVersion, direction,
+        return new OnDiskRangeTailCursor<>(rdr.deserializer, rebuffererFactory, byteComparableVersion, direction, childOrder,
                                            currentFullNodePostCodePos, currentFullNodeCode,
                                            precedingStateKnown, precedingStateKnown ? activeRange : null);
     }

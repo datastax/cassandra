@@ -358,6 +358,10 @@ from a list of entries given in order, and `PartitionUpdateTrieView` uses it to 
 tries into trie memtables. The sources of basic cursors are `BasicTrie`, `BasicRangeTrie` and `BasicDeletionAwareTrie`,
 which the corresponding trie interfaces extend: every trie is also a basic trie, by default using its normal cursor.
 
+Basic tries are only walked forward, which is all that their consumers need and all that many sources can do. (A full
+cursor is a basic cursor whichever way it walks, and a consumer that is given one can take its direction from the
+encoded position, as the on-disk writers do for the tries they walk in reverse.)
+
 A basic range cursor presents only the boundaries of the ranges. Since the walk cannot skip, the state that applies
 between two boundaries is always the succeeding state of the first.
 

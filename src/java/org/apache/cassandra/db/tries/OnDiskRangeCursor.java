@@ -26,7 +26,12 @@ class OnDiskRangeCursor<S extends RangeState<S>> extends OnDiskBaseRangeCursor<S
 {
     OnDiskRangeCursor(DataDeserializer<S> deserializer, RebuffererFactory rebuffererFactory, ByteComparable.Version byteComparableVersion, Direction direction, long root)
     {
-        super(deserializer, rebuffererFactory, byteComparableVersion, direction, root);
+        this(deserializer, rebuffererFactory, byteComparableVersion, direction, ChildOrder.FIRST_CLOSEST, root);
+    }
+
+    OnDiskRangeCursor(DataDeserializer<S> deserializer, RebuffererFactory rebuffererFactory, ByteComparable.Version byteComparableVersion, Direction direction, ChildOrder childOrder, long root)
+    {
+        super(deserializer, rebuffererFactory, byteComparableVersion, direction, childOrder, root);
         initActiveState();
     }
 }

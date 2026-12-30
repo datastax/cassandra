@@ -799,10 +799,10 @@ extends BaseTrie<T, DeletionAwareCursor<T, D>, DeletionAwareTrie<T, D>>, BasicDe
     }
 
     /// @inheritDoc
-    /// By default this walks the deletion branches of the trie's [#cursor] together with its live content.
+    /// By default this walks the deletion branches of the trie's forward [#cursor] together with its live content.
     @Override
-    default BasicDeletionAwareCursor<T, D> basicCursor(Direction direction)
+    default BasicDeletionAwareCursor<T, D> basicCursor()
     {
-        return new DeletionAwareCursor.AsBasic<>(cursor(direction));
+        return new DeletionAwareCursor.AsBasic<>(cursor(Direction.FORWARD));
     }
 }

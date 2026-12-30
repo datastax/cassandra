@@ -46,7 +46,7 @@ public class EntryStreamTrie
     /// A source of entry streams, called to build a cursor when the [EntryStreamTrie] needs to be walked.
     public interface EntryStreamSource<T, D extends RangeState<D>>
     {
-        EntryStream<T, D> start(Direction direction);
+        EntryStream<T, D> start();
     }
 
     /// The entry stream to be converted into a cursor.
@@ -73,6 +73,6 @@ public class EntryStreamTrie
     /// Create a basic trie from a stream source.
     public static <T, D extends RangeState<D>> BasicDeletionAwareTrie<T, D> from(EntryStreamSource<T, D> stream, ByteComparable.Version byteComparableVersion)
     {
-        return dir -> new EntryStreamCursor<>(stream.start(dir), dir, byteComparableVersion);
+        return () -> new EntryStreamCursor<>(stream.start(), byteComparableVersion);
     }
 }

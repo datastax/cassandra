@@ -106,7 +106,7 @@ public class DeletionBranchRootReturnPathTest
     private static List<String> basicEntries(DeletionAwareTrie<String, TestRangeState> trie, Direction direction)
     {
         List<String> entries = new ArrayList<>();
-        for (BasicCursorWalks.Step step : BasicCursorWalks.walk(trie.basicCursor(direction)))
+        for (BasicCursorWalks.Step step : BasicCursorWalks.walk(new DeletionAwareCursor.AsBasic<>(trie.cursor(direction))))
         {
             TestRangeState deletion = (TestRangeState) step.deletion;
             assertEquals(deletion != null && !step.onReturnPath, step.isDeletionBranchRoot);

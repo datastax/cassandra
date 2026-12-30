@@ -643,7 +643,7 @@ extends InMemoryBaseTrie<T, DeletionAwareCursor<T, D>, DeletionAwareTrie<T, D>> 
             // TODO: track hasDeletions and do plain Trie merges if neither this nor mutation has deletions.
             try
             {
-                start(mutation.basicCursor(Direction.FORWARD)).apply().complete();
+                start(mutation.basicCursor()).apply().complete();
                 completeMutation();
             }
             catch (Throwable t)

@@ -198,7 +198,7 @@ public class RangesTrieSetTest
         InMemoryRangeTrie<TrieSetCursor.RangeState> inMem = InMemoryRangeTrie.shortLived(VERSION);
         try
         {
-            inMem.apply(dir -> ranges.cursor(dir),
+            inMem.apply(() -> ranges.cursor(Direction.FORWARD),
                         (x, y) -> x != null ? x.union(y) : y,
                         Predicates.alwaysFalse());
         }

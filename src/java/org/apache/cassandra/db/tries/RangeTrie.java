@@ -233,10 +233,10 @@ public interface RangeTrie<S extends RangeState<S>> extends BaseTrie<S, RangeCur
     }
 
     /// @inheritDoc
-    /// Range cursors are basic range cursors; by default this is the trie's [#cursor].
+    /// Range cursors are basic range cursors; by default this is the trie's forward [#cursor].
     @Override
-    default BasicRangeCursor<S> basicCursor(Direction direction)
+    default BasicRangeCursor<S> basicCursor()
     {
-        return cursor(direction);
+        return cursor(Direction.FORWARD);
     }
 }

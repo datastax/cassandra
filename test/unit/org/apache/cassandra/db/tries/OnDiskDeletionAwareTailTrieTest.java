@@ -80,8 +80,8 @@ public class OnDiskDeletionAwareTailTrieTest extends DeletionAwareTailTrieTest
     public void writeAndRead() throws IOException
     {
         DataOutputBuffer out = kind.newOutput();
-        OnDiskDeletionAwareTrieWriter.write(trie, STRING_SERDE, RANGE_SERDE, out, kind.nodeWriterType);
-        onDisk = OnDiskDeletionAwareTrie.open(out.asNewBuffer(), STRING_SERDE, RANGE_SERDE, VERSION, -1);
+        OnDiskDeletionAwareTrieWriter.write(trie, STRING_SERDE, RANGE_SERDE, out, kind.nodeWriterType, kind.walkDirection);
+        onDisk = OnDiskDeletionAwareTrie.open(out.asNewBuffer(), STRING_SERDE, RANGE_SERDE, VERSION, kind.childOrder(), -1);
     }
 
     @Override

@@ -28,22 +28,34 @@ public class OnDiskRangeTrie<S extends RangeState<S>> extends OnDiskBaseTrie<S, 
 {
     OnDiskRangeTrie(RebuffererFactory rebuffererFactory, OnDiskCursor.DataDeserializer<S> deserializer, ByteComparable.Version byteComparableVersion, long root)
     {
-        super(rebuffererFactory, deserializer, byteComparableVersion, root);
+        this(rebuffererFactory, deserializer, byteComparableVersion, OnDiskCursor.ChildOrder.FIRST_CLOSEST, root);
+    }
+
+    OnDiskRangeTrie(RebuffererFactory rebuffererFactory, OnDiskCursor.DataDeserializer<S> deserializer, ByteComparable.Version byteComparableVersion, OnDiskCursor.ChildOrder childOrder, long root)
+    {
+        super(rebuffererFactory, deserializer, byteComparableVersion, childOrder, root);
     }
 
     @Override
     public RangeCursor<S> makeCursor(Direction direction)
     {
         if (root != 0)
-            return new OnDiskRangeCursor<>(deserializer, rebuffererFactory, byteComparableVersion, direction, root);
+            return new OnDiskRangeCursor<>(deserializer, rebuffererFactory, byteComparableVersion, direction, childOrder, root);
         else
             return new RangeCursor.Empty<>(null, byteComparableVersion, direction);
     }
 
-    /// Open a trie that is already fully in memory rather than a file. The buffer must outlive every cursor taken from
-    /// the result.
+    /// Open a trie that is already fully in memory rather than a file, written with the first child of every node
+    /// closest to it. The buffer must outlive every cursor taken from the result.
     public static <S extends RangeState<S>> OnDiskRangeTrie<S> open(ByteBuffer buffer, OnDiskCursor.DataDeserializer<S> deserializer, ByteComparable.Version version, long root)
     {
-        return new OnDiskRangeTrie<>(new ByteBufferRebufferer(buffer), deserializer, version, root);
+        return open(buffer, deserializer, version, OnDiskCursor.ChildOrder.FIRST_CLOSEST, root);
+    }
+
+    /// Open a trie that is already fully in memory rather than a file, written with the given order of children. The
+    /// buffer must outlive every cursor taken from the result.
+    public static <S extends RangeState<S>> OnDiskRangeTrie<S> open(ByteBuffer buffer, OnDiskCursor.DataDeserializer<S> deserializer, ByteComparable.Version version, OnDiskCursor.ChildOrder childOrder, long root)
+    {
+        return new OnDiskRangeTrie<>(new ByteBufferRebufferer(buffer), deserializer, version, childOrder, root);
     }
 }
