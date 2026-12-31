@@ -165,8 +165,6 @@ public class ColumnFamilyStoreTest
                                            true,
                                            TableOperation.StopTrigger.UNIT_TESTS);
         });
-        task1.start();
-
         Thread task2 = new Thread(() -> {
             cfs.runWithCompactionsDisabled(() -> {
                                                task2StaredtLatch.countDown();
@@ -177,14 +175,22 @@ public class ColumnFamilyStoreTest
                                            true,
                                            TableOperation.StopTrigger.UNIT_TESTS);
         });
-        task2.start();
 
-        // Check that task1 started but task2 is waiting
-        assertTrue(task1StaredtLatch.await(30, TimeUnit.SECONDS));
-        assertEquals(1, task2StaredtLatch.getCount());
+        try
+        {
+            task1.start();
+            assertTrue(task1StaredtLatch.await(30, TimeUnit.SECONDS));
+            task2.start();
 
-        // Allow task1 to complete and check task2 completed next
-        task1FinishLatch.countDown();
+            Util.spinAssertEquals(Thread.State.WAITING, task2::getState, 30);
+            assertEquals(1, task2StaredtLatch.getCount());
+        }
+        finally
+        {
+            // release task1 even if an assertion failed, or it keeps the lock and later tests hang
+            task1FinishLatch.countDown();
+        }
+
         assertTrue(task2StaredtLatch.await(30, TimeUnit.SECONDS));
 
         task1.join();
