@@ -327,6 +327,7 @@ public class VectorLocalTest extends VectorTester.VersionedWithChecksums
         // query multiple on-disk indexes
         var testCount = 200;
         var start = getRandom().nextIntBetween(vectorCount, word2vec.size() - testCount);
+        double totalRecall = 0;
         for (int i = start; i < start + testCount; i++)
         {
             var q = word2vec.vector(word2vec.word(i));
@@ -337,9 +338,11 @@ public class VectorLocalTest extends VectorTester.VersionedWithChecksums
             List<float[]> resultVectors = getVectorsFromResult(result);
             assertDescendingScore(q, resultVectors);
 
-            double recall = bruteForceRecall(q, resultVectors, population, limit);
-            assertThat(recall).isGreaterThanOrEqualTo(0.8);
+            totalRecall += bruteForceRecall(q, resultVectors, population, limit);
         }
+
+        // a single missed vector can cost a query with a small limit several rows, so check the average
+        assertThat(totalRecall / testCount).isGreaterThanOrEqualTo(0.95);
     }
 
     private double bruteForceRecall(float[] q, List<float[]> resultVectors, List<float[]> population, int limit)
