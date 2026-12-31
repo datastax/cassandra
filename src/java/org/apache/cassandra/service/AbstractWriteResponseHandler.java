@@ -48,6 +48,7 @@ import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.RequestCallback;
 import org.apache.cassandra.sensors.RequestSensors;
 import org.apache.cassandra.sensors.RequestTracker;
+import org.apache.cassandra.service.paxos.Commit;
 import org.apache.cassandra.transport.Dispatcher;
 import org.apache.cassandra.utils.concurrent.Condition;
 import org.apache.cassandra.utils.concurrent.UncheckedInterruptedException;
@@ -391,7 +392,12 @@ public abstract class AbstractWriteResponseHandler<T> implements RequestCallback
             signal();
 
         if (hintOnFailure != null && StorageProxy.shouldHint(replicaPlan.lookup(from)) && requestTime.shouldSendHints())
-            StorageProxy.submitHint(hintOnFailure.get(), replicaPlan.lookup(from), null);
+        {
+            if (hintOnFailure instanceof Commit)
+                StorageProxy.submitHint((Commit) hintOnFailure, replicaPlan.lookup(from));
+            else
+                StorageProxy.submitHint(hintOnFailure.get(), replicaPlan.lookup(from), null);
+        }
     }
 
     @Override

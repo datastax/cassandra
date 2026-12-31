@@ -18,8 +18,13 @@
 
 package org.apache.cassandra.distributed.test;
 
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+
+import com.google.common.util.concurrent.Uninterruptibles;
 
 import org.junit.Assert;
 import org.junit.Before;
@@ -32,10 +37,14 @@ import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.Feature;
 import org.apache.cassandra.distributed.api.IInstanceConfig;
+import org.apache.cassandra.distributed.api.IMessageFilters;
 import org.apache.cassandra.service.paxos.PaxosCommit;
 import org.apache.cassandra.utils.ByteBufferUtil;
 
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.*;
+import static org.apache.cassandra.distributed.shared.AssertUtils.assertRows;
+import static org.apache.cassandra.distributed.shared.AssertUtils.row;
+import static org.apache.cassandra.net.Verb.PAXOS2_PROPOSE_REQ;
 
 public class CASMultiDCTest
 {
@@ -53,8 +62,8 @@ public class CASMultiDCTest
         Consumer<IInstanceConfig> conf = config -> config
                                                    .with(Feature.NETWORK)
                                                    .set("paxos_variant", "v2")
-                                                   .set("write_request_timeout_in_ms", 1000L)
-                                                   .set("cas_contention_timeout_in_ms", 1000L)
+                                                   .set("write_request_timeout_in_ms", 5000L)
+                                                   .set("cas_contention_timeout_in_ms", 5000L)
                                                    .set("request_timeout_in_ms", 1000L);
 
         Cluster.Builder builder = new Cluster.Builder();
@@ -137,6 +146,48 @@ public class CASMultiDCTest
     public void testSerialQuorumCommit()
     {
         testLocalSerialCommit(SERIAL, QUORUM, nextKey.getAndIncrement(), true);
+    }
+
+    @Test
+    public void testLocalSerialCommitAfterTruncate() throws Throwable
+    {
+        int key = nextKey.getAndIncrement();
+
+        // hold the proposal until the table is truncated, so its commit reaches the other datacenter after the truncation
+        CountDownLatch proposing = new CountDownLatch(1);
+        CountDownLatch truncated = new CountDownLatch(1);
+        IMessageFilters.Filter hold = CLUSTER.filters().verbs(PAXOS2_PROPOSE_REQ.id).from(1).messagesMatching((from, to, message) -> {
+            proposing.countDown();
+            Uninterruptibles.awaitUninterruptibly(truncated);
+            return false;
+        }).drop();
+        CompletableFuture<Object[][]> insert = CompletableFuture.supplyAsync(() -> CLUSTER.coordinator(1).execute("INSERT INTO " + KS_TBL + " (k, c, v) VALUES (?, ?, ?) IF NOT EXISTS", LOCAL_SERIAL, ALL, key, key, key));
+        try
+        {
+            Assert.assertTrue(proposing.await(1, TimeUnit.MINUTES));
+            CLUSTER.coordinator(2).execute("TRUNCATE " + KS_TBL, ALL);
+        }
+        finally
+        {
+            truncated.countDown();
+            hold.off();
+        }
+        assertRows(insert.get(1, TimeUnit.MINUTES), row(true));
+
+        for (int i = 1; i <= CLUSTER.size(); i++)
+            assertRows(CLUSTER.get(i).executeInternal("SELECT * FROM " + KS_TBL + " WHERE k = ?", key));
+    }
+
+    @Test
+    public void testLocalSerialDeleteAfterTruncate()
+    {
+        int key = nextKey.getAndIncrement();
+        CLUSTER.coordinator(2).execute("TRUNCATE " + KS_TBL, ALL);
+        CLUSTER.coordinator(1).execute("INSERT INTO " + KS_TBL + " (k, c, v) VALUES (?, ?, ?)", ALL, key, key, key);
+        assertRows(CLUSTER.coordinator(1).execute("DELETE FROM " + KS_TBL + " WHERE k = ? AND v = ? IF EXISTS", LOCAL_SERIAL, ALL, key, key), row(true));
+
+        for (int i = 1; i <= CLUSTER.size(); i++)
+            assertRows(CLUSTER.get(i).executeInternal("SELECT * FROM " + KS_TBL + " WHERE k = ?", key));
     }
 
     @Test

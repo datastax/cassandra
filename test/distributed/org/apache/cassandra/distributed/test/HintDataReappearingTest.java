@@ -19,6 +19,8 @@
 package org.apache.cassandra.distributed.test;
 
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -26,6 +28,7 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
+import com.google.common.util.concurrent.Uninterruptibles;
 
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.distributed.api.IIsolatedExecutor;
@@ -46,12 +49,17 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import static java.lang.String.format;
+import static java.util.concurrent.TimeUnit.MINUTES;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.LOCAL_QUORUM;
+import static org.apache.cassandra.distributed.api.ConsistencyLevel.QUORUM;
 import static org.apache.cassandra.distributed.api.Feature.GOSSIP;
 import static org.apache.cassandra.distributed.api.Feature.NATIVE_PROTOCOL;
 import static org.apache.cassandra.distributed.api.Feature.NETWORK;
+import static org.apache.cassandra.distributed.shared.AssertUtils.assertRows;
+import static org.apache.cassandra.distributed.shared.AssertUtils.row;
 import static org.apache.cassandra.utils.AssertionUtils.isThrowable;
+import static org.awaitility.Awaitility.await;
 
 public class HintDataReappearingTest extends AbstractHintWindowTest
 {
@@ -86,6 +94,64 @@ public class HintDataReappearingTest extends AbstractHintWindowTest
     public void demonstrateHintCausesDataReappearanceWriteTimeout() throws Exception
     {
         doHintReappearData(false, true);
+    }
+
+    @Test
+    public void testPaxosCommitHintAfterTruncate() throws Exception
+    {
+        doPaxosCommitHintAfterTruncate("v2");
+    }
+
+    @Test
+    public void testLegacyPaxosCommitHintAfterTruncate() throws Exception
+    {
+        doPaxosCommitHintAfterTruncate("v1");
+    }
+
+    private void doPaxosCommitHintAfterTruncate(String paxosVariant) throws Exception
+    {
+        try (Cluster cluster = init(Cluster.build(3)
+                                           .withConfig(config -> config.with(NETWORK, GOSSIP)
+                                                                       .set("paxos_variant", paxosVariant)
+                                                                       .set("hinted_handoff_enabled", true)
+                                                                       .set("write_request_timeout", "5000ms")
+                                                                       .set("cas_contention_timeout", "10000ms"))
+                                           .start()))
+        {
+            IInvokableInstance node1 = cluster.get(1);
+            IInvokableInstance node3 = cluster.get(3);
+            cluster.schemaChange(withKeyspace("CREATE TABLE %s.cf (k int PRIMARY KEY, v int)"));
+
+            // hold the proposal until the table is truncated, and drop the commit to node 3 so that it times out and
+            // is hinted after the truncation
+            CountDownLatch proposing = new CountDownLatch(1);
+            CountDownLatch truncated = new CountDownLatch(1);
+            cluster.filters().verbs(Verb.PAXOS2_PROPOSE_REQ.id, Verb.PAXOS_PROPOSE_REQ.id).from(1).messagesMatching((from, to, message) -> {
+                proposing.countDown();
+                Uninterruptibles.awaitUninterruptibly(truncated);
+                return false;
+            }).drop();
+            cluster.filters().verbs(Verb.PAXOS_COMMIT_REQ.id).from(1).to(3).drop();
+            CompletableFuture<Object[][]> insert = CompletableFuture.supplyAsync(() -> cluster.coordinator(1).execute(withKeyspace("INSERT INTO %s.cf (k, v) VALUES (1, 1) IF NOT EXISTS"), QUORUM));
+            try
+            {
+                Assert.assertTrue(proposing.await(1, MINUTES));
+                cluster.coordinator(2).execute(withKeyspace("TRUNCATE %s.cf"), ALL);
+            }
+            finally
+            {
+                truncated.countDown();
+            }
+            assertRows(insert.get(1, MINUTES), row(true));
+
+            await().atMost(1, MINUTES).until(() -> getTotalHintsCount(node1) > 0);
+            cluster.filters().reset();
+            UUID node3HostId = node3.callsOnInstance(SystemKeyspace::getLocalHostId).call();
+            node1.runOnInstance(() -> HintsService.instance.flushAndFsyncBlockingly(Collections.singleton(node3HostId)));
+            waitUntilNoHints(node1, node3HostId);
+
+            assertRows(node3.executeInternal(withKeyspace("SELECT * FROM %s.cf WHERE k = 1")));
+        }
     }
 
     public void doHintReappearData(final boolean preventReappearance, final boolean dropTwoWrites) throws Exception

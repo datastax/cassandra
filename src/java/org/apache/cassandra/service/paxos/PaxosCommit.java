@@ -261,7 +261,7 @@ public class PaxosCommit<OnDone extends Consumer<? super PaxosCommit.Status>> ex
         Replica replica = replicas.lookup(from);
 
         if (allowHints && shouldHint(replica))
-            submitHint(commit.makeMutation(), replica, null);
+            submitHint(commit, replica);
     }
 
     /**
