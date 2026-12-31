@@ -20,8 +20,11 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import org.junit.After;
+import org.junit.Assume;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -30,6 +33,7 @@ import org.junit.runner.RunWith;
 import org.apache.cassandra.SchemaLoader;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.Config;
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.PageSize;
 import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.QueryProcessor;
@@ -41,6 +45,7 @@ import org.apache.cassandra.db.RowUpdateBuilder;
 import org.apache.cassandra.db.marshal.AsciiType;
 import org.apache.cassandra.schema.KeyspaceParams;
 import org.apache.cassandra.service.QueryState;
+import org.apache.cassandra.service.StorageProxy;
 import org.apache.cassandra.service.StorageService;
 import org.apache.cassandra.service.paxos.Paxos;
 import org.apache.cassandra.transport.Dispatcher;
@@ -50,6 +55,7 @@ import org.jboss.byteman.contrib.bmunit.BMRules;
 import org.jboss.byteman.contrib.bmunit.BMUnitRunner;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Verifies that the coordinator correctly populates {@link Type#READ_EXECUTION_TIME} and
@@ -69,7 +75,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Each test injects a Byteman sleep inside {@code ReadCommand.executeLocally} to assert
  * the execution-time sensor gains at least that much time, and also asserts byte sensors are non-zero.
  * <p>
- * Five paths are covered:
+ * Query execution paths covered:
  * <ul>
  *   <li><b>Range read, non-paging</b> — {@code SELECT *} with no page size routes through
  *       {@link org.apache.cassandra.db.PartitionRangeReadCommand} →
@@ -89,6 +95,17 @@ import static org.assertj.core.api.Assertions.assertThat;
  *       {@code PageSize.inRows(1)} forces the {@code execute(Pager,...)} paging path, routing through
  *       {@code StorageProxy.read} → {@code LocalReadRunnable}.
  *       Verifies {@link Type#READ_EXECUTION_TIME} and {@link Type#READ_BYTES}.</li>
+ *   <li><b>Multi-partition read, paging</b> — {@code SELECT * WHERE key IN (...)} with
+ *       {@code PageSize.inRows(10)} forces the {@code MultiPartitionPager} path, verifying
+ *       {@link Type#READ_BYTES} accumulates across all queried partitions.</li>
+ *   <li><b>Multi-partition read, non-paging</b> — {@code SELECT * WHERE key IN (...)} with
+ *       no page size, taking the non-paging path.</li>
+ *   <li><b>Multi-partition read, GROUP BY</b> — {@code SELECT key, count(*) WHERE key IN (...) GROUP BY key}
+ *       exercises aggregation over multiple partitions, verifying {@link Type#READ_BYTES} accumulates across all partitions.</li>
+ *   <li><b>GROUP BY spanning several aggregation sub-pages</b> — with {@code aggregation_subpage_size} lowered to
+ *       1KiB, single-partition, multi-partition and range {@code GROUP BY} reads are split by
+ *       {@code AggregationQueryPager} into several sub-page reads; verifies {@link Type#READ_BYTES} covers all
+ *       sub-pages and not just the last one.</li>
  *   <li><b>SERIAL read (v1)</b> — exercises the v1 Paxos path ({@code paxos_variant=v1}).
  *       {@link Type#WRITE_EXECUTION_TIME} must be >= 50ms (Byteman sleeps in Prepare+Propose writes).
  *       {@link Type#READ_EXECUTION_TIME} must be >= 50ms (Byteman sleep in data fetch).</li>
@@ -103,11 +120,13 @@ public class CoordinatorReadSensorsTest
 {
     private static final String KEYSPACE = "coordinatorsensorstrackingtest";
     private static final String TABLE = "tbl";
+    private static final String TABLE_CLUSTERED = "tbl_clustered";
 
     /** Number of rows pre-loaded. A page size of 1 forces the paging path when all rows are requested. */
     private static final int NUM_ROWS = 5;
 
     private ColumnFamilyStore store;
+    private ColumnFamilyStore clusteredStore;
 
     @BeforeClass
     public static void defineSchema() throws Exception
@@ -120,15 +139,19 @@ public class CoordinatorReadSensorsTest
         SchemaLoader.createKeyspace(KEYSPACE,
                                     KeyspaceParams.simple(1),
                                     SchemaLoader.standardCFMD(KEYSPACE, TABLE,
-                                                              1, AsciiType.instance, AsciiType.instance, null));
+                                                              1, AsciiType.instance, AsciiType.instance, null),
+                                    SchemaLoader.standardCFMD(KEYSPACE, TABLE_CLUSTERED,
+                                                              1, AsciiType.instance, AsciiType.instance, AsciiType.instance));
     }
 
     @Before
     public void before()
     {
         store = Keyspace.open(KEYSPACE).getColumnFamilyStore(TABLE);
+        clusteredStore = Keyspace.open(KEYSPACE).getColumnFamilyStore(TABLE_CLUSTERED);
         SensorsRegistry.instance.onCreateKeyspace(Keyspace.open(KEYSPACE).getMetadata());
         SensorsRegistry.instance.onCreateTable(store.metadata());
+        SensorsRegistry.instance.onCreateTable(clusteredStore.metadata());
 
         for (int i = 0; i < NUM_ROWS; i++)
             new RowUpdateBuilder(store.metadata(), i, String.valueOf(i))
@@ -141,8 +164,46 @@ public class CoordinatorReadSensorsTest
     public void after()
     {
         store.truncateBlocking();
+        clusteredStore.truncateBlocking();
         RequestTracker.instance.set(null);
         SensorsRegistry.instance.clear();
+    }
+
+    /**
+     * Shared read sensors are not re-entrant: a nested {@code beginSharedReadSensors} on the same thread must be
+     * rejected, and must leave the outer instance in place so the outer query can still complete and clean up.
+     */
+    @Test
+    public void testNestedBeginSharedReadSensorsIsRejected()
+    {
+        boolean assertionsEnabled = false;
+        assert assertionsEnabled = true;
+        Assume.assumeTrue("requires -ea", assertionsEnabled);
+
+        RequestSensors outer = StorageProxy.beginSharedReadSensors(store.metadata(), ConsistencyLevel.ONE);
+        try
+        {
+            assertThatThrownBy(() -> StorageProxy.beginSharedReadSensors(store.metadata(), ConsistencyLevel.ONE))
+                    .isInstanceOf(AssertionError.class)
+                    .hasMessageContaining("already active");
+
+            assertThat(RequestTracker.instance.get()).as("the rejected nested begin must not replace the outer sensors")
+                                                     .isSameAs(outer);
+        }
+        finally
+        {
+            StorageProxy.endSharedReadSensors();
+        }
+
+        // once ended, a new begin is accepted again
+        try
+        {
+            assertThat(StorageProxy.beginSharedReadSensors(store.metadata(), ConsistencyLevel.ONE)).isNotNull();
+        }
+        finally
+        {
+            StorageProxy.endSharedReadSensors();
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -320,6 +381,202 @@ public class CoordinatorReadSensorsTest
         Sensor registryReadBytes = SensorsRegistry.instance.getOrCreateSensor(context, Type.READ_BYTES).get();
         assertThat(registryReadBytes.getValue()).as("registry READ_BYTES must equal request sensor")
                                                 .isEqualTo(readBytes);
+    }
+
+    // -------------------------------------------------------------------------
+    // Multi-partition read (SinglePartitionReadCommand.Group → StorageProxy.read)
+    // -------------------------------------------------------------------------
+
+    /**
+     * Multi-partition read, paging path: {@code SELECT * WHERE key IN ('0', '1')} with
+     * {@code PageSize.inRows(10)} forces the {@code MultiPartitionPager} path.
+     * Verifies that {@link Type#READ_BYTES} accumulates across all queried partitions.
+     */
+    @Test
+    public void testMultiPartitionReadWithPaging()
+    {
+        testReadBytesAccumulation(String.format("SELECT * FROM %s.%s WHERE key IN ('0', '1')", KEYSPACE, TABLE),
+                                  PageSize.inRows(10), "paged multi-partition read", "0", "1");
+    }
+
+    /**
+     * Multi-partition read, non-paging path (canSkipPaging == true, PageSize.NONE).
+     */
+    @Test
+    public void testMultiPartitionReadNonPaging()
+    {
+        testReadBytesAccumulation(String.format("SELECT * FROM %s.%s WHERE key IN ('0', '1')", KEYSPACE, TABLE),
+                                  PageSize.NONE, "unpaged multi-partition read", "0", "1");
+    }
+
+    /**
+     * Multi-partition read with GROUP BY: {@code SELECT key, count(*) WHERE key IN ('0', '1') GROUP BY key}
+     * forces the aggregation and paging path.
+     * Verifies that {@link Type#READ_BYTES} accumulates across all queried partitions.
+     */
+    @Test
+    public void testMultiPartitionReadGroupBy()
+    {
+        testReadBytesAccumulation(String.format("SELECT key, count(*) FROM %s.%s WHERE key IN ('0', '1') GROUP BY key", KEYSPACE, TABLE),
+                                  PageSize.inRows(10), "multi-partition read with GROUP BY", "0", "1");
+    }
+
+    // -------------------------------------------------------------------------
+    // GROUP BY reads spanning several aggregation sub-pages
+    //
+    // AggregationQueryPager splits a GROUP BY read into sub-pages of aggregation_subpage_size bytes and issues one
+    // underlying read (StorageProxy.read / getRangeSlice) per sub-page. The tests below lower the sub-page size to
+    // the 1KiB minimum and use rows large enough that the result spans many sub-pages.
+    // -------------------------------------------------------------------------
+
+    private static final int SUB_PAGE_ROWS = 30;
+    private static final String LARGE_VALUE = "x".repeat(400);
+
+    /**
+     * Single-partition read with GROUP BY on the clustering column: every sub-page is a separate
+     * {@code StorageProxy.read} call for the same partition.
+     */
+    @Test
+    public void testSinglePartitionReadGroupByAcrossSubPages()
+    {
+        for (int i = 0; i < SUB_PAGE_ROWS; i++)
+            new RowUpdateBuilder(clusteredStore.metadata(), 1, "p")
+            .clustering(String.format("c%02d", i))
+            .add("val", LARGE_VALUE)
+            .build()
+            .applyUnsafe();
+
+        assertReadBytesAcrossSubPages(clusteredStore,
+                                      String.format("SELECT key, name, val FROM %s.%s WHERE key = 'p' GROUP BY key, name", KEYSPACE, TABLE_CLUSTERED),
+                                      "single-partition read with GROUP BY");
+    }
+
+    /**
+     * Multi-partition read with GROUP BY: every sub-page reads several partitions, each through its own
+     * {@code StorageProxy.read} call.
+     */
+    @Test
+    public void testMultiPartitionReadGroupByAcrossSubPages()
+    {
+        insertLargePartitions();
+        String keys = IntStream.range(0, SUB_PAGE_ROWS).mapToObj(i -> "'big" + i + "'").collect(Collectors.joining(", "));
+
+        assertReadBytesAcrossSubPages(store,
+                                      String.format("SELECT key, val FROM %s.%s WHERE key IN (%s) GROUP BY key", KEYSPACE, TABLE, keys),
+                                      "multi-partition read with GROUP BY");
+    }
+
+    /**
+     * Range read with GROUP BY: every sub-page is a separate {@code StorageProxy.getRangeSlice} call.
+     */
+    @Test
+    public void testRangeReadGroupByAcrossSubPages()
+    {
+        insertLargePartitions();
+
+        assertReadBytesAcrossSubPages(store,
+                                      String.format("SELECT key, val FROM %s.%s GROUP BY key", KEYSPACE, TABLE),
+                                      "range read with GROUP BY");
+    }
+
+    private void insertLargePartitions()
+    {
+        for (int i = 0; i < SUB_PAGE_ROWS; i++)
+            new RowUpdateBuilder(store.metadata(), 1, "big" + i)
+            .add("val", LARGE_VALUE)
+            .build()
+            .applyUnsafe();
+    }
+
+    /**
+     * Runs {@code query} twice, once with the whole result fitting in a single aggregation sub-page and once with
+     * 1KiB sub-pages, and asserts the multi-sub-page run reports at least the {@link Type#READ_BYTES} of the
+     * single-sub-page run. The same query is used for both runs so the comparison does not depend on how the selected
+     * columns affect the byte count. The check is {@code >=} rather than {@code ==} so the test does not depend on
+     * whether sub-paging re-reads rows at sub-page boundaries; the bug being guarded against (only the last
+     * sub-page being reported) yields a value far below the single-sub-page figure.
+     */
+    private void assertReadBytesAcrossSubPages(ColumnFamilyStore cfs, String query, String description)
+    {
+        PageSize original = DatabaseDescriptor.getAggregationSubPageSize();
+        try
+        {
+            DatabaseDescriptor.setAggregationSubPageSize(PageSize.inBytes(1024 * 1024));
+            double singleSubPageBytes = executeAndGetReadBytes(cfs, query);
+
+            DatabaseDescriptor.setAggregationSubPageSize(PageSize.inBytes(1024));
+            double multiSubPageBytes = executeAndGetReadBytes(cfs, query);
+
+            assertThat(singleSubPageBytes)
+                    .as("%s: the data set must be several times larger than the 1KiB sub-page size", description)
+                    .isGreaterThan(4 * 1024.0);
+            assertThat(multiSubPageBytes)
+                    .as("%s: READ_BYTES must cover every sub-page, not only the last one", description)
+                    .isGreaterThanOrEqualTo(singleSubPageBytes);
+        }
+        finally
+        {
+            DatabaseDescriptor.setAggregationSubPageSize(original);
+        }
+    }
+
+    private double executeAndGetReadBytes(ColumnFamilyStore cfs, String query)
+    {
+        RequestTracker.instance.set(null);
+        SensorsRegistry.instance.clear();
+        SensorsRegistry.instance.onCreateKeyspace(Keyspace.open(KEYSPACE).getMetadata());
+        SensorsRegistry.instance.onCreateTable(store.metadata());
+        SensorsRegistry.instance.onCreateTable(clusteredStore.metadata());
+
+        SelectStatement select = (SelectStatement) QueryProcessor.prepareInternal(query).statement;
+        // A group page size larger than the number of groups returns the whole result in a single client page
+        select.execute(QueryState.forInternalCalls(), queryOptions(PageSize.inRows(1000)), Dispatcher.RequestTime.forImmediateExecution());
+
+        RequestSensors sensors = RequestTracker.instance.get();
+        assertThat(sensors).isNotNull();
+        return sensors.getSensor(Context.from(cfs.metadata()), Type.READ_BYTES).get().getValue();
+    }
+
+    private void testReadBytesAccumulation(String query, PageSize pageSize, String description, String... expectedKeys)
+    {
+        Context context = Context.from(store.metadata());
+
+        // Measure single partition reads for each expected key
+        double expectedTotal = 0;
+        for (String key : expectedKeys)
+        {
+            RequestTracker.instance.set(null);
+            QueryProcessor.Prepared prep = QueryProcessor.prepareInternal(
+                    String.format("SELECT * FROM %s.%s WHERE key = ?", KEYSPACE, TABLE));
+            SelectStatement stmt = (SelectStatement) prep.statement;
+            stmt.execute(QueryState.forInternalCalls(), queryOptionsWithValues(PageSize.NONE, key), Dispatcher.RequestTime.forImmediateExecution());
+            RequestSensors s = RequestTracker.instance.get();
+            assertThat(s).isNotNull();
+            double bytes = s.getSensor(context, Type.READ_BYTES).get().getValue();
+            assertThat(bytes).isGreaterThan(0.0);
+            expectedTotal += bytes;
+        }
+
+        RequestTracker.instance.set(null);
+        SensorsRegistry.instance.clear();
+        SensorsRegistry.instance.onCreateKeyspace(Keyspace.open(KEYSPACE).getMetadata());
+        SensorsRegistry.instance.onCreateTable(store.metadata());
+        QueryProcessor.Prepared prepared = QueryProcessor.prepareInternal(query);
+        SelectStatement select = (SelectStatement) prepared.statement;
+
+        select.execute(QueryState.forInternalCalls(), queryOptions(pageSize), Dispatcher.RequestTime.forImmediateExecution());
+
+        RequestSensors sensors = RequestTracker.instance.get();
+        assertThat(sensors).isNotNull();
+
+        double readBytes = sensors.getSensor(context, Type.READ_BYTES).get().getValue();
+        assertThat(readBytes)
+                .as("READ_BYTES must be the sum of all queried partitions for %s", description)
+                .isEqualTo(expectedTotal);
+        Sensor registryReadBytes = SensorsRegistry.instance.getOrCreateSensor(context, Type.READ_BYTES).get();
+        assertThat(registryReadBytes.getValue())
+                .as("registry READ_BYTES must equal request sensor")
+                .isEqualTo(readBytes);
     }
 
     // -------------------------------------------------------------------------

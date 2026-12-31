@@ -59,12 +59,15 @@ import static org.assertj.core.api.Assertions.assertThat;
  * </pre>
  * This lets tests assert exact cost values directly from the byte sensors.
  *
- * <p>Eight code paths are covered:
+ * <p>Query and mutation paths covered:
  * <ul>
  *   <li><b>Range SELECT</b> — exercises the read path; asserts READ_COST = READ_BYTES and
  *       TOTAL_COST = READ_COST.</li>
- *   <li><b>Single-partition SELECT</b> — same assertions on the single-partition read path; also asserts
- *       that a regular read has no WRITE_COST.</li>
+ *   <li><b>Single-partition SELECT</b> — same assertions on the single-partition read path.</li>
+ *   <li><b>Multi-partition SELECT</b> — exercises paged IN read path; asserts READ_COST = READ_BYTES (summed
+ *       across all partitions) and TOTAL_COST = READ_COST.</li>
+ *   <li><b>Multi-partition GROUP BY</b> — exercises multi-partition aggregation; asserts READ_COST = READ_BYTES
+ *       and TOTAL_COST = READ_COST.</li>
  *   <li><b>SERIAL / LOCAL_SERIAL read</b> — goes through {@code StorageProxy.readWithPaxos}, both without
  *       paging and with a defined page size (the paging path of {@code SelectStatement}); asserts
  *       WRITE_COST = WRITE_BYTES (Paxos writes) and TOTAL_COST = READ_COST + WRITE_COST.</li>
@@ -264,6 +267,84 @@ public class CoordinatorCostSensorsTest
         assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.WRITE_COST))
                 .isPresent()
                 .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(writeCost));
+        assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST))
+                .isPresent()
+                .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(totalCost));
+    }
+
+    // ── Multi-partition SELECT ─────────────────────────────────────────────────────
+
+    /**
+     * Multi-partition read, paging path: {@code SELECT * WHERE key IN ('row0', 'row1')} with
+     * {@code PageSize.inRows(10)} forces the {@code MultiPartitionPager} path.
+     * Verifies that {@link Type#READ_COST} and {@link Type#TOTAL_COST} accumulate across all queried partitions.
+     */
+    @Test
+    public void testCoordinatorAddsReadCostMultiPartitionRead()
+    {
+        testReadCostAccumulation(String.format("SELECT * FROM %s.%s WHERE key IN ('row0', 'row1')", KEYSPACE, TABLE),
+                                 PageSize.inRows(10), "paged multi-partition read", "row0", "row1");
+    }
+
+    /**
+     * Multi-partition read with GROUP BY: {@code SELECT key, count(*) WHERE key IN ('row0', 'row1') GROUP BY key}
+     * forces the aggregation and paging path.
+     * Verifies that {@link Type#READ_COST} and {@link Type#TOTAL_COST} accumulate across all queried partitions.
+     */
+    @Test
+    public void testCoordinatorAddsReadCostMultiPartitionReadGroupBy()
+    {
+        testReadCostAccumulation(String.format("SELECT key, count(*) FROM %s.%s WHERE key IN ('row0', 'row1') GROUP BY key", KEYSPACE, TABLE),
+                                 PageSize.inRows(10), "multi-partition read with GROUP BY", "row0", "row1");
+    }
+
+    private void testReadCostAccumulation(String query, PageSize pageSize, String description, String... expectedKeys)
+    {
+        // Pre-load a second row
+        new RowUpdateBuilder(store.metadata(), 1, "row1")
+                .add("val", "value1")
+                .build()
+                .applyUnsafe();
+
+        Context context = Context.from(store.metadata());
+
+        // Measure single-partition read bytes for each expected key
+        double expectedTotalBytes = 0;
+        for (String key : expectedKeys)
+        {
+            RequestTracker.instance.set(null);
+            QueryProcessor.Prepared prep = QueryProcessor.prepareInternal(
+                    String.format("SELECT * FROM %s.%s WHERE key = '%s'", KEYSPACE, TABLE, key));
+            SelectStatement stmt = (SelectStatement) prep.statement;
+            stmt.execute(QueryState.forInternalCalls(), queryOptions(PageSize.NONE), Dispatcher.RequestTime.forImmediateExecution());
+            double bytes = RequestTracker.instance.get().getSensor(context, Type.READ_BYTES).get().getValue();
+            assertThat(bytes).isGreaterThan(0.0);
+            expectedTotalBytes += bytes;
+        }
+
+        RequestTracker.instance.set(null);
+        SensorsRegistry.instance.clear();
+        SensorsRegistry.instance.onCreateKeyspace(Keyspace.open(KEYSPACE).getMetadata());
+        SensorsRegistry.instance.onCreateTable(store.metadata());
+        QueryProcessor.Prepared prepared = QueryProcessor.prepareInternal(query);
+        SelectStatement select = (SelectStatement) prepared.statement;
+        select.execute(QueryState.forInternalCalls(), queryOptions(pageSize), Dispatcher.RequestTime.forImmediateExecution());
+
+        RequestSensors sensors = RequestTracker.instance.get();
+        assertThat(sensors).isNotNull();
+
+        double readBytes = sensors.getSensor(context, Type.READ_BYTES).get().getValue();
+        assertThat(readBytes).as("READ_BYTES must be the sum of all queried partitions for %s", description).isEqualTo(expectedTotalBytes);
+
+        double readCost = sensors.getSensor(Context.from(sensors), Type.READ_COST).get().getValue();
+        assertThat(readCost).as("READ_COST must equal READ_BYTES").isEqualTo(readBytes);
+
+        double totalCost = sensors.getSensor(Context.from(sensors), Type.TOTAL_COST).get().getValue();
+        assertThat(totalCost).as("TOTAL_COST must equal READ_COST for a pure read").isEqualTo(readCost);
+
+        assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.READ_COST))
+                .isPresent()
+                .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(readCost));
         assertThat(SensorsRegistry.instance.getSensor(Context.from(sensors), Type.TOTAL_COST))
                 .isPresent()
                 .hasValueSatisfying(s -> assertThat(s.getValue()).isEqualTo(totalCost));
