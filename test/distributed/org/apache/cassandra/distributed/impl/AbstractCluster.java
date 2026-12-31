@@ -1198,9 +1198,11 @@ public abstract class AbstractCluster<I extends IInstance> implements ICluster<I
             if (isolated.contains(s))
                 return false;
 
+            // the AWS CRT (ChecksumType) registers a JVM shutdown hook, which would keep each instance's loader reachable
             return shared.contains(s) ||
                    InstanceClassLoader.getDefaultLoadSharedFilter().test(s) ||
-                   s.startsWith("org.jboss.byteman");
+                   s.startsWith("org.jboss.byteman") ||
+                   s.startsWith("software.amazon.awssdk.crt.");
         };
     }
 
