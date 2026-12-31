@@ -54,8 +54,7 @@ public class CASMultiDCTest
                                                    .with(Feature.NETWORK)
                                                    .set("paxos_variant", "v2")
                                                    .set("write_request_timeout_in_ms", 1000L)
-                                                   .set("cas_contention_timeout_in_ms", 1000L)
-                                                   .set("request_timeout_in_ms", 1000L);
+                                                   .set("cas_contention_timeout_in_ms", 1000L);
 
         Cluster.Builder builder = new Cluster.Builder();
         builder.withNodes(4);
