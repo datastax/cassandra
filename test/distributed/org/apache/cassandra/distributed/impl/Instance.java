@@ -899,6 +899,13 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
                 JVMStabilityInspector.removeShutdownHooks();
             }
 
+            // trigger init early or else it could try to init and touch a thread pool that got shutdown
+            HintsService hints = HintsService.instance;
+
+            // A running optional task (such as the default role setup) may write, so let it finish while the stages and
+            // the commit log are up.
+            error = parallelRun(error, executor, () -> ExecutorUtils.shutdownAndWait(1L, MINUTES, ScheduledExecutors.optionalTasks));
+
             error = parallelRun(error, executor, StorageService.instance::disableAutoCompaction);
             while (CompactionManager.instance.hasOngoingOrPendingTasks() && !Thread.currentThread().isInterrupted())
             {
@@ -906,8 +913,6 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
                 Uninterruptibles.sleepUninterruptibly(1, TimeUnit.SECONDS);
             }
 
-            // trigger init early or else it could try to init and touch a thread pool that got shutdown
-            HintsService hints = HintsService.instance;
             ThrowingRunnable shutdownHints = () -> {
                 // this is to allow shutdown in the case hints were halted already
                 try
