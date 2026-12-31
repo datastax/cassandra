@@ -188,8 +188,9 @@ public class DsePaxosRowsTest extends CQLTester
         withTimestamp.putLong(16, Ballot.fromUuid(emptyRound.mostRecentCommitAt).unixMicros()).flip();
         assertTrue(PartitionUpdate.PartitionUpdateSerializer.isEmpty(withTimestamp, local, emptyKey, dse68));
         assertTrue(PartitionUpdate.fromBytes(withTimestamp.duplicate(), dse68).isEmpty());
-        // read as this software's own layout, the empty DSE update looks non-empty
-        assertFalse(PartitionUpdate.PartitionUpdateSerializer.isEmpty(emptyRound.proposal.duplicate(), local, emptyKey, MessagingService.current_version));
+        // read as this software's own layout (at 12; from VERSION_DS_21 on the layout has a format byte, which this
+        // update's maximum timestamp fails), the empty DSE update looks non-empty
+        assertFalse(PartitionUpdate.PartitionUpdateSerializer.isEmpty(emptyRound.proposal.duplicate(), local, emptyKey, MessagingService.VERSION_40));
         // the table id and the maximum timestamp only
         ByteBuffer truncated = lwt.mostRecentCommit.duplicate().limit(24);
         try

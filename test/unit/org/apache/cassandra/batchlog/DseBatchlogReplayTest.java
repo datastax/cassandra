@@ -100,8 +100,8 @@ public class DseBatchlogReplayTest extends CQLTester
     /** The table of the batches of aReceivedBatchIsStoredAtTheStorageVersionAndReplayedInEveryMode. */
     private static final String RECEIVED_TABLE_ID = "5c1a0e20-0000-4000-8000-000000000001";
     /**
-     * The mutation of such a batch as the batchlog stores it, {@code KKKKKKKK} its key: the same at 110 and 12, and at
-     * 12 in a DSE mode with the LIVE complex deletion of {@code s2} in the form a 32-bit reader takes for LIVE
+     * The mutation of such a batch as the batchlog stores it at 12, {@code KKKKKKKK} its key, and at 12 in a DSE mode
+     * with the LIVE complex deletion of {@code s2} in the form a 32-bit reader takes for LIVE
      * ({@code f01aac0eff}, {@code Integer.MAX_VALUE} less the minimum deletion time, where the others write the zero
      * delta {@code 00}). {@link #STORED_DSE} is also the serialization of DSE 5.1.51 for the same mutation, as checked
      * with its classes.
@@ -271,15 +271,15 @@ public class DseBatchlogReplayTest extends CQLTester
 
     /**
      * A batch this node receives is stored, under the storage messaging version of the mode, and replayed. Outside the
-     * DSE 6 modes one that arrives at the current version (110) keeps its bytes, also where the storage version is 12
-     * ({@code HCD_1}, {@code CASSANDRA_4}, {@code DSE_5_1}), as {@link #STORED}. In {@code HCD_1} and
-     * {@code CASSANDRA_4} those are the bytes serialization at 12 gives: the layout of a mutation does not depend on
-     * the version between 12 and 110 there, and those modes cap deletion times at 2038. In {@code DSE_5_1} they differ
-     * from them only in the zero delta of the LIVE complex deletion, which DSE 5.1 reads as the LIVE form, so the kept
-     * bytes are those DSE 5.1 accepts. A batch at another version (12, HCD 1.x's 101, DSE's 11 in the DSE modes) is
-     * decoded and encoded again: in the DSE modes in the LIVE form DSE reads ({@link #STORED_DSE}). In a DSE 6 mode
-     * one received at 12, the storage version, keeps its bytes (here from a sender in the same mode, so in that form),
-     * and one received at any other version is encoded again in it.
+     * DSE 6 modes one that arrives at the current version (111) keeps its bytes only where that is also the storage
+     * version ({@code NONE}, {@code UPGRADING}): from 111 on a mutation is serialized with a format byte, so where the
+     * storage version is 12 ({@code HCD_1}, {@code CASSANDRA_4}, {@code DSE_5_1}) it is decoded and encoded again, as
+     * {@link #STORED}, in {@code DSE_5_1} in the LIVE form DSE reads ({@link #STORED_DSE}). A batch at another version
+     * (12, HCD 1.x's 101, DSE's 11 in the DSE modes) is decoded and encoded again too. In a DSE 6 mode one received at
+     * 12, the storage version, keeps its bytes (here from a sender in the same mode, so in that form), and one received
+     * at any other version is encoded again in it. At 111 the bytes also depend on the class of the update (a trie
+     * partition update is written in the trie encoding), so where the storage version is 111 the stored mutation is
+     * checked encoded again at 12.
      */
     @Test
     public void aReceivedBatchIsStoredAtTheStorageVersionAndReplayedInEveryMode() throws Throwable
@@ -292,7 +292,7 @@ public class DseBatchlogReplayTest extends CQLTester
             boolean current = mode == StorageCompatibilityMode.NONE || mode == StorageCompatibilityMode.UPGRADING;
             int storage = current ? MessagingService.current_version : MessagingService.VERSION_40;
             assertEquals(mode.name(), storage, mode.storageMessagingVersion());
-            int kept = mode.isDse6() ? storage : MessagingService.current_version;
+            int kept = mode.isDse6() || storage == MessagingService.current_version ? storage : -1;
             int k = mode.ordinal();
             Mutation mutation = receivedBatchMutation(metadata, k);
             List<Integer> versions = new ArrayList<>(List.of(MessagingService.current_version,
@@ -316,8 +316,12 @@ public class DseBatchlogReplayTest extends CQLTester
                 assertEquals(what, storage, row.getInt("version"));
                 List<ByteBuffer> mutations = row.getList("mutations", BytesType.instance);
                 assertEquals(what, 1, mutations.size());
+                ByteBuffer stored = mutations.get(0);
+                if (storage != MessagingService.VERSION_40)
+                    stored = ByteBuffer.wrap(serializedAt(deserializedAt(stored, storage),
+                                                          MessagingService.VERSION_40));
                 assertEquals(what, expected.replace("KKKKKKKK", String.format("%08x", k)),
-                             ByteBufferUtil.bytesToHex(mutations.get(0)));
+                             ByteBufferUtil.bytesToHex(stored));
             }
 
             BatchlogManager.instance.resetLastReplayedUuid();
@@ -331,8 +335,7 @@ public class DseBatchlogReplayTest extends CQLTester
 
     /**
      * The batches received and stored in {@code HCD_1}, {@code DSE_5_1}, {@code DSE_6_8} and {@code DSE_6_9} (at 12,
-     * kept as received at 110 or encoded again for DSE) are replayed after the switch to {@code UPGRADING}, and to
-     * {@code NONE}.
+     * encoded again, for DSE in its LIVE form) are replayed after the switch to {@code UPGRADING}, and to {@code NONE}.
      */
     @Test
     public void receivedBatchesAreReplayedAfterTheSwitchOfTheMode() throws Throwable
@@ -402,6 +405,23 @@ public class DseBatchlogReplayTest extends CQLTester
     private void assertReceivedBatchReplayed(int k) throws Throwable
     {
         assertRows(execute("SELECT s1, s2 FROM rb.t WHERE k = ? AND c = 1", k), row(set(1), set(2)));
+    }
+
+    private static Mutation deserializedAt(ByteBuffer bytes, int version) throws IOException
+    {
+        try (DataInputBuffer in = new DataInputBuffer(bytes, true))
+        {
+            return Mutation.serializer.deserialize(in, version);
+        }
+    }
+
+    private static byte[] serializedAt(Mutation mutation, int version) throws IOException
+    {
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            Mutation.serializer.serialize(mutation, out, version);
+            return out.toByteArray();
+        }
     }
 
     /** {@code batch} serialized at {@code version} and deserialized as this node receives it. */

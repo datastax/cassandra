@@ -46,9 +46,12 @@ import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.FileInputStreamPlus;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.KeyspaceParams;
+import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.TableId;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.utils.TimeUUID;
 
 import static org.apache.cassandra.utils.ByteBufferUtil.bytes;
@@ -68,18 +71,19 @@ public class BatchlogTest
     public static void defineSchema() throws ConfigurationException
     {
         SchemaLoader.prepareServer();
+        // the corpus table is in the schema, so that a batch received with its mutations can be decoded
         SchemaLoader.createKeyspace(KEYSPACE,
                                     KeyspaceParams.simple(1),
-                                    SchemaLoader.standardCFMD(KEYSPACE, CF_STANDARD, 1, BytesType.instance));
-        CORPUS_TABLE = TableMetadata.builder(KEYSPACE, "corpus")
-                                    .addPartitionKeyColumn("k", Int32Type.instance)
-                                    .addClusteringColumn("c", Int32Type.instance)
-                                    .addStaticColumn("s", Int32Type.instance)
-                                    .addRegularColumn("v", Int32Type.instance)
-                                    .addRegularColumn("l", ListType.getInstance(Int32Type.instance, true))
-                                    .addRegularColumn("m", MapType.getInstance(Int32Type.instance,
-                                                                               Int32Type.instance, true))
-                                    .build();
+                                    SchemaLoader.standardCFMD(KEYSPACE, CF_STANDARD, 1, BytesType.instance),
+                                    TableMetadata.builder(KEYSPACE, "corpus")
+                                                 .addPartitionKeyColumn("k", Int32Type.instance)
+                                                 .addClusteringColumn("c", Int32Type.instance)
+                                                 .addStaticColumn("s", Int32Type.instance)
+                                                 .addRegularColumn("v", Int32Type.instance)
+                                                 .addRegularColumn("l", ListType.getInstance(Int32Type.instance, true))
+                                                 .addRegularColumn("m", MapType.getInstance(Int32Type.instance,
+                                                                                            Int32Type.instance, true)));
+        CORPUS_TABLE = Schema.instance.getTableMetadata(KEYSPACE, "corpus");
     }
 
     @Test
@@ -115,13 +119,21 @@ public class BatchlogTest
 
         assertEquals(batch1.id, batch2.id);
         assertEquals(batch1.creationTime, batch2.creationTime);
-        assertEquals(batch1.decodedMutations.size(), batch2.encodedMutations.size());
+        assertEquals(batch1.decodedMutations.size(), batch2.size());
+        // the mutations stay encoded only when the current and the storage versions agree
+        assertEquals(version == StorageCompatibilityMode.current().storageMessagingVersion(), !batch2.isLocal());
 
         Iterator<Mutation> it1 = batch1.decodedMutations.iterator();
-        Iterator<ByteBuffer> it2 = batch2.encodedMutations.iterator();
+        Iterator<Mutation> it2 = batch2.decodedMutations.iterator();
+        Iterator<ByteBuffer> it3 = batch2.encodedMutations.iterator();
         while (it1.hasNext())
         {
-            try (DataInputBuffer in = new DataInputBuffer(it2.next().array()))
+            if (batch2.isLocal())
+            {
+                assertEquals(it1.next().toString(), it2.next().toString());
+                continue;
+            }
+            try (DataInputBuffer in = new DataInputBuffer(it3.next().array()))
             {
                 assertEquals(it1.next().toString(), Mutation.serializer.deserialize(in, version).toString());
             }
@@ -129,16 +141,16 @@ public class BatchlogTest
     }
 
     /**
-     * {@link Mutation#serializer} writes the same bytes at 12 and at the current version, whatever the mutation holds.
-     * The batchlog relies on it: in the storage compatibility modes HCD_1 and CASSANDRA_4 it stores a batch received at
-     * the current version as it arrived, under the version 12 (see {@link BatchlogManager#store}), which is right only
-     * because both versions serialize a mutation to the same bytes. In DSE_5_1 it does the same, and only a LIVE
-     * complex deletion differs: at 12 it takes the form a 32-bit reader takes for LIVE, which both read as LIVE (see
-     * {@code SerializationHeader.writeDeletionTime}). If this test fails, the two versions have diverged and such a
-     * batch has to be decoded and encoded again before it is stored.
+     * A batch received at the current version is stored with the bytes its mutation has at the storage version,
+     * whatever the mutation holds. From VERSION_DS_21 on, the current version serializes a mutation to other bytes than
+     * 12 (a format byte after the table id, and the trie encoding for a trie partition update), so in the storage
+     * compatibility modes that store at 12 (HCD_1, CASSANDRA_4, the DSE modes) {@link Batch#serializer} decodes such a
+     * batch and {@link BatchlogManager#store} encodes its mutations again at 12, rather than storing the bytes as they
+     * arrived under the version 12. In DSE_5_1 a LIVE complex deletion then takes at 12 the form a 32-bit reader takes
+     * for LIVE (see {@code SerializationHeader.writeDeletionTime}).
      */
     @Test
-    public void testMutationBytesDoNotDependOnTheVersion() throws IOException
+    public void testReceivedMutationsAreStoredAtTheStorageVersion() throws IOException
     {
         // given: one mutation for each kind of content a mutation can hold
         long timestamp = FBUtilities.timestampMicros();
@@ -167,15 +179,37 @@ public class BatchlogTest
         assertEquals(2, markers);
         assertEquals(3, rows);
 
+        int storage = StorageCompatibilityMode.current().storageMessagingVersion();
         for (Mutation mutation : corpus)
         {
-            // when: it is serialized at 12 and at the current version
-            byte[] at12 = serialized(mutation, MessagingService.VERSION_40);
-            byte[] atCurrent = serialized(mutation, MessagingService.current_version);
+            // when: a batch of it is received at the current version
+            Batch received = received(mutation, MessagingService.current_version);
 
-            // then: the bytes are the same
-            assertArrayEquals(mutation.toString(), at12, atCurrent);
+            // then: the batchlog stores the bytes of the mutation at the storage version
+            assertArrayEquals(mutation.toString(), serialized(mutation, storage), stored(received, storage));
         }
+    }
+
+    /** A batch of {@code mutation} serialized at {@code version} and deserialized as this node receives it. */
+    private static Batch received(Mutation mutation, int version) throws IOException
+    {
+        Batch batch = Batch.createLocal(nextTimeUUID(), FBUtilities.timestampMicros(), List.of(mutation));
+        try (DataOutputBuffer out = new DataOutputBuffer())
+        {
+            Batch.serializer.serialize(batch, out, version);
+            try (DataInputBuffer in = new DataInputBuffer(out.buffer(), false))
+            {
+                return Batch.serializer.deserialize(in, version);
+            }
+        }
+    }
+
+    /** The bytes {@link BatchlogManager#store} stores at {@code storage} for the single mutation of {@code batch}. */
+    private static byte[] stored(Batch batch, int storage) throws IOException
+    {
+        if (!batch.isLocal())
+            return ByteBufferUtil.getArray(batch.encodedMutations.iterator().next());
+        return serialized(batch.decodedMutations.iterator().next(), storage);
     }
 
     /** Partition 1: a row with a simple cell, and a row that also sets a list and a map. */

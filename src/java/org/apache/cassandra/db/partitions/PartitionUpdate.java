@@ -112,6 +112,7 @@ public interface PartitionUpdate extends Partition
     @Override
     RegularAndStaticColumns columns();
 
+    /** Its minimum timestamp is at or below every timestamp of the update, or unknown; see {@link EncodingStats}. */
     @Override
     EncodingStats stats();
 
@@ -486,15 +487,47 @@ public interface PartitionUpdate extends Partition
             this.tableMetadataResolver = tableMetadataResolver;
         }
 
+        /// Whether a partition update serialized at this version carries the format byte [#serialize] describes.
+        /// [MessagingService#VERSION_DSE_68] is numerically above the DS versions but has no format byte.
+        static boolean hasFormatByte(int version)
+        {
+            return version >= MessagingService.VERSION_DS_21 && version != MessagingService.VERSION_DSE_68;
+        }
+
+        /// From [MessagingService#VERSION_DS_21] on, a format byte after the table id says which encoding follows:
+        /// 1 for the trie encoding, which a [TriePartitionUpdate] is always written in, and 0 for the BTree encoding,
+        /// which every other update is written in. The encoding is a property of the update's class, not of its
+        /// content, so [#serialize] and [#serializedSize] reach the same answer whichever of them runs first, and two
+        /// threads serializing one update cannot write different formats -- which is what makes the size handed to
+        /// [org.apache.cassandra.db.Mutation] and the commit log the size of the bytes that are then written.
         public void serialize(PartitionUpdate update, DataOutputPlus out, int version) throws IOException
         {
             Preconditions.checkArgument(version != MessagingService.VERSION_DSE_68,
                                         "Can't serialize to version " + version);
+            update.metadata().id.serialize(out);
+
+            if (!hasFormatByte(version))
+            {
+                serializeBTree(update, out, version);
+            }
+            else if (update instanceof TriePartitionUpdate)
+            {
+                out.writeByte(1);
+                TriePartitionUpdateSerializer.serialize((TriePartitionUpdate) update, out, version);
+            }
+            else
+            {
+                out.writeByte(0);
+                serializeBTree(update, out, version);
+            }
+        }
+
+        private static void serializeBTree(PartitionUpdate update, DataOutputPlus out, int version) throws IOException
+        {
             try (UnfilteredRowIterator iter = update.unfilteredIterator())
             {
                 assert !iter.isReverseOrder();
 
-                update.metadata().id.serialize(out);
                 UnfilteredRowIteratorSerializer.serializer.serialize(iter, null, out, version, update.rowCount());
             }
         }
@@ -502,6 +535,23 @@ public interface PartitionUpdate extends Partition
         public PartitionUpdate deserialize(DataInputPlus in, int version, DeserializationHelper.Flag flag) throws IOException
         {
             TableMetadata metadata = tableMetadataResolver.apply(TableId.deserialize(in));
+            if (!hasFormatByte(version))
+                return deserializeBTree(in, version, flag, metadata);
+
+            int format = in.readByte();
+            switch (format)
+            {
+                case 0:
+                    return deserializeBTree(in, version, flag, metadata);
+                case 1:
+                    return TriePartitionUpdateSerializer.deserialize(in, version, flag, metadata);
+                default:
+                    throw new IOException("Unknown PartitionUpdate format byte: " + format);
+            }
+        }
+
+        private static PartitionUpdate deserializeBTree(DataInputPlus in, int version, DeserializationHelper.Flag flag, TableMetadata metadata) throws IOException
+        {
             if (version == MessagingService.VERSION_DSE_68)
             {
                 // ignore maxTimestamp
@@ -526,7 +576,11 @@ public interface PartitionUpdate extends Partition
             return isEmpty(in, flag, key, MessagingService.current_version);
         }
 
-        /** At {@link MessagingService#VERSION_DSE_68} the table id is followed by DSE's maximum timestamp. */
+        /**
+         * Whether the update serialized at {@code version} in {@code in} is empty, read without deserializing it. At
+         * {@link MessagingService#VERSION_DSE_68} the table id is followed by DSE's maximum timestamp; from
+         * {@link MessagingService#VERSION_DS_21} on, by the format byte.
+         */
         public static boolean isEmpty(ByteBuffer in, DeserializationHelper.Flag flag, DecoratedKey key, int version)
         throws IOException
         {
@@ -536,21 +590,44 @@ public interface PartitionUpdate extends Partition
                 position += TypeSizes.LONG_SIZE; // the maxTimestamp deserialize() skips
             if (position >= in.limit())
                 throw new EOFException();
+
+            if (hasFormatByte(version))
+            {
+                int format = in.get(position++);
+                if (format != 0 && format != 1)
+                    throw new IOException("Unknown PartitionUpdate format byte: " + format);
+                if (position >= in.limit())
+                    throw new EOFException();
+            }
+
             // DecoratedKey key = metadata.decorateKey(ByteBufferUtil.readWithVIntLength(in));
             int keyLength = VIntCoding.getUnsignedVInt32(in, position);
             position += keyLength + VIntCoding.computeUnsignedVIntSize(keyLength);
             if (position >= in.limit())
                 throw new EOFException();
+
+            // Both encodings follow the key with flags, and set the same one, IS_EMPTY, if the update is empty.
             int flags = in.get(position) & 0xff;
             return (flags & IS_EMPTY) != 0;
         }
 
         public long serializedSize(PartitionUpdate update, int version)
         {
+            long size = update.metadata().id.serializedSize();
+
+            if (!hasFormatByte(version))
+                return size + serializedSizeBTree(update, version);
+            else if (update instanceof TriePartitionUpdate)
+                return size + 1L + TriePartitionUpdateSerializer.serializedSize((TriePartitionUpdate) update, version);
+            else
+                return size + 1L + serializedSizeBTree(update, version);
+        }
+
+        private static long serializedSizeBTree(PartitionUpdate update, int version)
+        {
             try (UnfilteredRowIterator iter = update.unfilteredIterator())
             {
-                return update.metadata().id.serializedSize()
-                       + (version == MessagingService.VERSION_DSE_68 ? TypeSizes.LONG_SIZE : 0)
+                return (version == MessagingService.VERSION_DSE_68 ? TypeSizes.LONG_SIZE : 0)
                        + UnfilteredRowIteratorSerializer.serializer.serializedSize(iter, null, version, update.rowCount());
             }
         }
