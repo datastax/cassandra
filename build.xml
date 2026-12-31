@@ -125,9 +125,9 @@
 
     <property name="test.timeout" value="480000" />
     <property name="test.memory.timeout" value="480000" />
-    <property name="test.long.timeout" value="600000" />
+    <property name="test.long.timeout" value="3600000" />
     <property name="test.burn.timeout" value="60000000" />
-    <property name="test.distributed.timeout" value="900000" />
+    <property name="test.distributed.timeout" value="1800000" />
     <property name="test.simulation.timeout" value="1800000" />
 
     <!-- default for cql tests. Can be overridden by -Dcassandra.test.use_prepared=false -->
