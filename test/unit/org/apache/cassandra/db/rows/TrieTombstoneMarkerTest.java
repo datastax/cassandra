@@ -59,10 +59,11 @@ public class TrieTombstoneMarkerTest
                              (ts, ldt) -> DeletionTime.build(ts, ldt));
     }
 
+    // Few distinct values, so that live sides and equal deletion times are common
     private Gen<DeletionTime> deletionTimeOrLiveGen()
     {
-        return integers().between(0, MAX_TIMESTAMP)
-                        .zip(integers().between(0, MAX_LOCAL_DELETION_TIME),
+        return integers().between(0, 4)
+                        .zip(integers().between(1, 2),
                              (ts, ldt) -> ts == 0 ? DeletionTime.LIVE : DeletionTime.build(ts, ldt));
     }
 
@@ -233,10 +234,11 @@ public class TrieTombstoneMarkerTest
                 
                 assertNotNull(merged);
 
-                DeletionTime leftMax = DeletionTime.merge(left1, left2);
-                DeletionTime rightMax = DeletionTime.merge(right1, right2);
-                assertEquals(leftMax, merged.leftDeletion());
-                assertEquals(rightMax, merged.rightDeletion());
+                DeletionTime leftMax = DeletionTime.merge(dt1, dt3);
+                DeletionTime rightMax = DeletionTime.merge(dt2, dt4);
+                assertEquals(leftMax.isLive() ? null : leftMax, merged.leftDeletion());
+                assertEquals(rightMax.isLive() ? null : rightMax, merged.rightDeletion());
+                assertEquals(!leftMax.equals(rightMax), merged.isBoundary());
             });
     }
 
