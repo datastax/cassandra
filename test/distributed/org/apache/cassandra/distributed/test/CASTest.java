@@ -259,10 +259,11 @@ public class CASTest extends CASCommonTestCases
             dropProposeFilter.off();
         }
 
-        THREE_NODES.coordinator(1).execute("SELECT * FROM " + table + " WHERE k = 1", SERIAL);
-
+        // The recovery read only needs a quorum to accept its empty proposal. Use that quorum for the fast reads.
+        IMessageFilters.Filter ignoreNode3Filter = THREE_NODES.filters().verbs(paxosAndReadVerbs()).to(3).drop();
         try
         {
+            THREE_NODES.coordinator(1).execute("SELECT * FROM " + table + " WHERE k = 1", SERIAL);
             dropProposeFilter.on();
             // shouldn't timeout
             THREE_NODES.coordinator(1).execute("SELECT * FROM " + table + " WHERE k = 1", SERIAL);
@@ -272,6 +273,7 @@ public class CASTest extends CASCommonTestCases
         finally
         {
             dropProposeFilter.off();
+            ignoreNode3Filter.off();
         }
     }
 
