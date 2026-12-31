@@ -90,7 +90,9 @@ public class IPMembershipTest extends TestBaseImpl
         {
             IInvokableInstance nodeToReplace = cluster.get(3);
 
-            ToolRunner.invokeCassandraStress("write", "n=10000", "-schema", "replication(factor=3)", "-port", "native=9042").assertOnExitCode();
+            // The read after the restart can go to any replica.
+            ToolRunner.invokeCassandraStress("write", "n=10000", "cl=ALL", "-schema", "replication(factor=3)",
+                                             "-port", "native=9042").assertOnExitCode();
 
             stopUnchecked(nodeToReplace);
 
