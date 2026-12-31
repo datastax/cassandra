@@ -942,10 +942,10 @@ public class VectorUpdateDeleteTest extends VectorTester.VersionedWithChecksums
         createTable("CREATE TABLE %s (pk int primary key, val vector<float, 3>)");
         var indexName = createVectorIndex("%s", "val");
 
-        execute("INSERT INTO %s (pk, val) VALUES (0, [1.0, 2.0, 3.0]) USING TTL 1");
+        execute("INSERT INTO %s (pk, val) VALUES (0, [1.0, 2.0, 3.0]) USING TTL 2");
 
         // Let the ttl expire
-        Thread.sleep(1000);
+        Thread.sleep(2000);
 
         execute("INSERT INTO %s (pk, val) VALUES (0, [2, 3, 4])");
 
