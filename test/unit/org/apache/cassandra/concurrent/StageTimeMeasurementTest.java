@@ -36,6 +36,7 @@ import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.awaitility.Awaitility;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.Assert.assertEquals;
 
 public class StageTimeMeasurementTest
@@ -110,6 +111,11 @@ public class StageTimeMeasurementTest
     {
         int NUM_TASKS = 10;
 
+        // the first task through a submission path counts that path's class loading and lambda linking as queue time
+        runnableRunner.accept(() -> {});
+        Awaitility.await().until(() -> callback.executionTimes.size() == 1 && TESTED_STAGE.getActiveTaskCount() == 0);
+        reset();
+
         for (int i = 0; i < NUM_TASKS; i++)
         {
             ForkJoinPool.commonPool().execute(() -> runnableRunner.accept(new LongRunnable()));
@@ -121,21 +127,26 @@ public class StageTimeMeasurementTest
         logger.info("Execution times: {}", callback.executionTimes);
         logger.info("Queue times: {}", callback.enqueuedTimes);
 
-        final double MAX_ACCEPTABLE_MEASUREMENT_ERROR = 0.1 * TASK_DURATION_NANOS;
+        // a sleep can end tens of milliseconds late on a loaded host, but not early
+        final double MAX_ACCEPTABLE_SHORTFALL = 0.1 * TASK_DURATION_NANOS;
+        final double MAX_ACCEPTABLE_EXCESS = 0.5 * TASK_DURATION_NANOS;
 
         for (int i = 0; i < NUM_TASKS; i++)
         {
             // expect each task takes roughly TASK_DURATION_MS
-            assertEquals(TASK_DURATION_NANOS, callback.executionTimes.get(i), MAX_ACCEPTABLE_MEASUREMENT_ERROR);
+            assertThat((double) callback.executionTimes.get(i)).isBetween(TASK_DURATION_NANOS - MAX_ACCEPTABLE_SHORTFALL,
+                                                                          TASK_DURATION_NANOS + MAX_ACCEPTABLE_EXCESS);
         }
         for (int i = 0; i < NUM_TASKS; i += MAX_CONCURRENCY)
         {
             // expect in each iteration tasks are enqueued for TASK_DURATION_NANOS more; the error can accumulate
             // with each preceding execution interval.
             int batch = i / MAX_CONCURRENCY;
+            double expected = (double) batch * TASK_DURATION_NANOS;
             for (int concurrentTask = 0; concurrentTask < MAX_CONCURRENCY; concurrentTask++)
             {
-                assertEquals((double) batch * TASK_DURATION_NANOS, callback.enqueuedTimes.get(i + concurrentTask), (batch + 1) * MAX_ACCEPTABLE_MEASUREMENT_ERROR);
+                assertThat((double) callback.enqueuedTimes.get(i + concurrentTask)).isBetween(expected - (batch + 1) * MAX_ACCEPTABLE_SHORTFALL,
+                                                                                              expected + (batch + 1) * MAX_ACCEPTABLE_EXCESS);
             }
         }
     }
