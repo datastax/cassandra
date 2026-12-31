@@ -33,7 +33,6 @@ import net.bytebuddy.implementation.MethodDelegation;
 import net.bytebuddy.implementation.bind.annotation.SuperCall;
 import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.cql3.Ordering;
-import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.ReadExecutionController;
 import org.apache.cassandra.db.monitoring.MonitoringTask;
@@ -44,17 +43,16 @@ import org.apache.cassandra.distributed.api.ConsistencyLevel;
 import org.apache.cassandra.distributed.api.ICoordinator;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
 import org.apache.cassandra.distributed.test.TestBaseImpl;
-import org.apache.cassandra.index.SecondaryIndexManager;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.plan.QueryMonitorableExecutionInfo;
 import org.assertj.core.api.Assertions;
-import org.awaitility.Awaitility;
 
 import static java.util.regex.Pattern.quote;
 import static net.bytebuddy.matcher.ElementMatchers.named;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
 import static org.apache.cassandra.distributed.test.SlowQueryLoggerTest.assertLogsContain;
 import static org.apache.cassandra.distributed.test.SlowQueryLoggerTest.assertLogsDoNotContain;
+import static org.apache.cassandra.distributed.test.SlowQueryLoggerTest.waitForIndexes;
 import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
 
 /**
@@ -132,6 +130,7 @@ public class SlowSAIQueryLoggerTest extends TestBaseImpl
         cluster.schemaChange(format("CREATE CUSTOM INDEX ON %s.%s (n) USING 'StorageAttachedIndex'"));
         cluster.schemaChange(format("CREATE CUSTOM INDEX ON %s.%s (s) USING 'StorageAttachedIndex'"));
         cluster.schemaChange(format("CREATE CUSTOM INDEX ON %s.%s (v) USING 'StorageAttachedIndex'"));
+        waitForIndexes(cluster, table);
 
         // insert some data
         coordinator.execute(format("INSERT INTO %s.%s (k, c, n, s, v, l) VALUES (1, 1, 1, 's_1', [1, 1], 1)"), ConsistencyLevel.ONE);
@@ -457,11 +456,7 @@ public class SlowSAIQueryLoggerTest extends TestBaseImpl
 
         // test with a legacy index, there should be no SAI execution info
         cluster.schemaChange(format("CREATE INDEX legacy_idx ON %s.%s (l) USING 'legacy_local_table'"));
-        final String t = table;
-        Awaitility.waitAtMost(1, TimeUnit.MINUTES).until(() -> cluster.get(1).callOnInstance(() -> {
-            SecondaryIndexManager sim = Keyspace.open(KEYSPACE).getColumnFamilyStore(t).indexManager;
-            return sim.isIndexQueryable("legacy_idx");
-        }));
+        waitForIndexes(cluster, table);
         mark = node.logs().mark();
         String legacyIndexQuery = format("SELECT * FROM %s.%s WHERE l = 1");
         coordinator.execute(legacyIndexQuery, ConsistencyLevel.ONE);
@@ -523,6 +518,7 @@ public class SlowSAIQueryLoggerTest extends TestBaseImpl
         cluster.schemaChange(format("CREATE CUSTOM INDEX ON %s.%s (KEYS(m)) USING 'StorageAttachedIndex'"));
         cluster.schemaChange(format("CREATE CUSTOM INDEX ON %s.%s (VALUES(m)) USING 'StorageAttachedIndex'"));
         cluster.schemaChange(format("CREATE CUSTOM INDEX ON %s.%s (ENTRIES(m)) USING 'StorageAttachedIndex'"));
+        waitForIndexes(cluster, table);
 
         int numPartitions = 10;
         int numClusterings = 10;
@@ -849,6 +845,7 @@ public class SlowSAIQueryLoggerTest extends TestBaseImpl
         cluster.schemaChange(withKeyspace("CREATE TYPE %s.udt (x int, y int, z int)"));
         cluster.schemaChange(format("CREATE TABLE %s.%s (k int, c int, v int, u udt, fu frozen<udt>, PRIMARY KEY(k, c))"));
         cluster.schemaChange(format("CREATE CUSTOM INDEX ON %s.%s (v) USING 'StorageAttachedIndex'"));
+        waitForIndexes(cluster, table);
         int numPartitions = 10;
         int numClusterings = 10;
         int numRows = 0;
@@ -909,6 +906,7 @@ public class SlowSAIQueryLoggerTest extends TestBaseImpl
                                     "v int static, l list<int> static, s set<int> static, m map<int, int> static, " +
                                     "PRIMARY KEY(k, c))"));
         cluster.schemaChange(format("CREATE CUSTOM INDEX ON %s.%s (v) USING 'StorageAttachedIndex'"));
+        waitForIndexes(cluster, table);
 
         String query = format("SELECT * FROM %s.%s WHERE v = 0");
         String loggedQuery = quote(format("SELECT * FROM %s.%s WHERE v = ? ALLOW FILTERING"));

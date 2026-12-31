@@ -35,6 +35,7 @@ import net.bytebuddy.dynamic.loading.ClassLoadingStrategy;
 import net.bytebuddy.implementation.MethodDelegation;
 import net.bytebuddy.implementation.bind.annotation.SuperCall;
 import org.apache.cassandra.config.CassandraRelevantProperties;
+import org.apache.cassandra.db.Keyspace;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.db.ReadExecutionController;
 import org.apache.cassandra.db.monitoring.MonitoringTask;
@@ -42,10 +43,12 @@ import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.ICoordinator;
 import org.apache.cassandra.distributed.api.IInvokableInstance;
+import org.apache.cassandra.index.SecondaryIndexManager;
 import org.apache.cassandra.utils.Throwables;
 import org.assertj.core.api.AbstractIterableAssert;
 import org.assertj.core.api.Assertions;
 import org.assertj.core.api.ListAssert;
+import org.awaitility.Awaitility;
 
 import static java.util.regex.Pattern.quote;
 
@@ -153,6 +156,7 @@ public class SlowQueryLoggerTest extends TestBaseImpl
         cluster.schemaChange(format("CREATE TABLE %s.%s (k int, c int, v int, l int, s int, PRIMARY KEY (k, c))"));
         cluster.schemaChange(format("CREATE INDEX legacy_idx ON %s.%s (l) USING 'legacy_local_table'"));
         cluster.schemaChange(format("CREATE CUSTOM INDEX sai_idx ON %s.%s (s) USING 'StorageAttachedIndex'"));
+        waitForIndexes(cluster, table);
         int numPartitions = 10;
         int numClusterings = 10;
         int numRows = 0;
@@ -640,6 +644,17 @@ public class SlowQueryLoggerTest extends TestBaseImpl
     private static String format(String query)
     {
         return String.format(query, KEYSPACE, table);
+    }
+
+    /**
+     * Waits until all indexes of the table are queryable on all nodes.
+     */
+    public static void waitForIndexes(Cluster cluster, String table)
+    {
+        cluster.forEach(node -> Awaitility.waitAtMost(1, TimeUnit.MINUTES).until(() -> node.callOnInstance(() -> {
+            SecondaryIndexManager indexManager = Keyspace.open(KEYSPACE).getColumnFamilyStore(table).indexManager;
+            return indexManager.listIndexes().stream().allMatch(indexManager::isIndexQueryable);
+        })));
     }
 
     public static void assertLogsContain(long mark, IInvokableInstance node, String... lines)
