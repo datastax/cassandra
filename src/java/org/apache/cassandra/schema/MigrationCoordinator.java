@@ -657,6 +657,12 @@ public class MigrationCoordinator
             }
         }
 
+        @Override
+        public boolean invokeOnFailure()
+        {
+            return true;
+        }
+
         public boolean isLatencyForSnitch()
         {
             return false;
