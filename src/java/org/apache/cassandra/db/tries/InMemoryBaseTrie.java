@@ -1451,6 +1451,7 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
 
         Mutator<T, U, C, A> start(C mutationCursor)
         {
+            assert state.currentDepth == -1 : "State is not empty for Mutation.apply. Concurrent or nested trie modification?";
             return start(state.trie.root, mutationCursor, Integer.MAX_VALUE);
         }
 
@@ -1622,13 +1623,15 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
         catch (Throwable t)
         {
             abortMutation();
+            state.currentDepth = -1;
             throw t;
         }
     }
 
     private <R> void putSingleton(ApplyState<T> state, ByteSource key, R contentBeforeBranch, R contentAfterBranch, final UpsertTransformer<T, R> transformer) throws TrieSpaceExhaustedException
     {
-        assert state.currentDepth == -1 : "State is not empty for putSingleton. Concurrent trie modification?";
+        assert state.currentDepth == -1 : "State is not empty for putSingleton. Concurrent or nested trie modification?";
+        state.currentDepth = 0; // Mark insert in progress
         int node = root;
         // descend along the key
         int transition = key.next();
@@ -1653,7 +1656,7 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
             if (statePos == 0)
             {
                 root = newNode;
-                return;
+                break;
             }
             statePos -= 2;
             node = state.data[statePos + 0];
@@ -1666,6 +1669,8 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
 
             newNode = preservePrefix(node, skippedContent, attachedChild, false);
         }
+        // Mark insert complete
+        state.currentDepth = -1;
     }
 
     /// Applies the given content to the node at the end of the key, and returns the node to attach in its place.

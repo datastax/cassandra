@@ -894,6 +894,7 @@ public class InMemoryRangeTrie<S extends RangeState<S>> extends InMemoryBaseTrie
             catch (Throwable t)
             {
                 abortMutation();
+                state.currentDepth = -1;
                 throw t;
             }
         }

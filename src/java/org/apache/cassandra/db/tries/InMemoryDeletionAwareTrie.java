@@ -499,6 +499,7 @@ extends InMemoryBaseTrie<T> implements DeletionAwareTrie<T, D>
             catch (Throwable t)
             {
                 abortMutation();
+                state.currentDepth = -1;
                 throw t;
             }
         }
@@ -529,6 +530,7 @@ extends InMemoryBaseTrie<T> implements DeletionAwareTrie<T, D>
             catch (Throwable t)
             {
                 abortMutation();
+                state.currentDepth = -1;
                 throw t;
             }
         }

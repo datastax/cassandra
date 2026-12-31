@@ -634,6 +634,28 @@ public class TrieUtil
             }
     }
 
+    /// Assert two tries are equal, performing exactly the same walks in both cursor directions.
+    public static<T> void assertTriesEqual(Trie<T> expected, Trie<T> actual)
+    {
+        if (expected == null || actual == null)
+        {
+            assertEquals(expected, actual);
+            return;
+        }
+
+        for (Direction dir : Direction.values())
+            try
+            {
+                assertCursorWalksEqual(expected.cursor(dir), actual.cursor(dir));
+            }
+            catch (Throwable t)
+            {
+                System.err.println("Expected\n" + expected.dump());
+                System.err.println("Actual\n" + actual.dump());
+                throw t;
+            }
+    }
+
     public static<T, D extends RangeState<D>> void assertCursorWalksEqual(DeletionAwareCursor<T, D> expected, DeletionAwareCursor<T, D> actual)
     {
         long expectedPos = expected.encodedPosition();

@@ -211,6 +211,7 @@ public class InMemoryTrie<T> extends InMemoryBaseTrie<T> implements Trie<T>
             catch (Throwable t)
             {
                 abortMutation();
+                state.currentDepth = -1;
                 throw t;
             }
         }
@@ -397,6 +398,7 @@ public class InMemoryTrie<T> extends InMemoryBaseTrie<T> implements Trie<T>
             catch (Throwable t)
             {
                 state.trie.abortMutation();
+                state.currentDepth = -1;
                 throw t;
             }
         }
