@@ -35,6 +35,8 @@ import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.CompositeType;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.dht.Murmur3Partitioner.LongToken;
+import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.io.sstable.SequenceBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
@@ -46,6 +48,7 @@ import org.apache.cassandra.service.paxos.Ballot;
 import org.apache.cassandra.service.paxos.Commit;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.MD5Digest;
+import org.apache.cassandra.utils.Pair;
 import org.apache.cassandra.utils.TimeUUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -101,8 +104,8 @@ public abstract class DseFlushedSystemTablesTestBase extends CQLTester
         }
         // compaction_history and sstable_activity
         compact();
-        SSTableReader sstable = user.getLiveSSTables().iterator().next();
-        SystemKeyspace.persistSSTableReadMeter(KEYSPACE, currentTable(), sstable.descriptor.id,
+        // for a generation that no sstable has, because the TRUNCATE below deletes the meters of the table's sstables
+        SystemKeyspace.persistSSTableReadMeter(KEYSPACE, currentTable(), new SequenceBasedSSTableId(0),
                                                new RestorableMeter(1.0, 2.0));
         // batches and paxos (a statement with a condition run here does not go through Paxos)
         PartitionUpdate.SimpleBuilder builder = PartitionUpdate.simpleBuilder(currentTableMetadata(), 7)
@@ -121,7 +124,9 @@ public abstract class DseFlushedSystemTablesTestBase extends CQLTester
                                               FBUtilities.timestampMicros());
         InetAddressAndPort peer = InetAddressAndPort.getByName("127.0.0.42");
         SystemKeyspace.updateHintsDropped(peer, TimeUUID.Generator.nextTimeUUID(), 3);
-        SystemKeyspace.updateSizeEstimates(KEYSPACE, currentTable(), new HashMap<>());
+        // with an estimate, because the range tombstone alone is fully expired and compaction could drop its sstable
+        SystemKeyspace.updateSizeEstimates(KEYSPACE, currentTable(),
+                                           Map.of(new Range<>(new LongToken(0), new LongToken(1)), Pair.create(1L, 1L)));
         // system.local, with a truncation record, and the peers
         execute("TRUNCATE %s");
         NodesPersistence persistence = new NodesPersistence();
