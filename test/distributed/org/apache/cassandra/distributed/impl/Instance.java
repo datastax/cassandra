@@ -119,6 +119,7 @@ import org.apache.cassandra.net.Message;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.net.NoPayload;
 import org.apache.cassandra.net.Verb;
+import org.apache.cassandra.nodes.Nodes;
 import org.apache.cassandra.schema.MigrationCoordinator;
 import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
@@ -970,6 +971,9 @@ public class Instance extends IsolatedExecutor implements IInvokableInstance
             // compaction's committed transaction log stay on disk after the stop.
             error = parallelRun(error, executor, () -> waitForDeletions(1L, MINUTES));
             error = parallelRun(error, executor, () -> SSTableReader.shutdownBlocking(1L, MINUTES));
+
+            // before the commit log, which its writes go through
+            error = parallelRun(error, executor, () -> Nodes.getInstance().shutdownNowAndWait(1L, MINUTES));
 
             // CommitLog must shut down after Stage, or threads from the latter may attempt to use the former.
             // (ex. A Mutation stage thread may attempt to add a mutation to the CommitLog.)
