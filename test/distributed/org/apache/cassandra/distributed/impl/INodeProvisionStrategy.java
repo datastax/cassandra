@@ -62,7 +62,7 @@ public interface INodeProvisionStrategy
                     {
                         if (portMap != null)
                         {
-                            return portMap.computeIfAbsent("storagePort@node" + nodeNum, key -> SocketUtils.findAvailablePort(seedIp(), 7011 + nodeNum));
+                            return allocatePort(portMap, "storagePort@node" + nodeNum, seedIp(), 7011 + nodeNum);
                         }
                         return 7011 + nodeNum;
                     }
@@ -72,7 +72,7 @@ public interface INodeProvisionStrategy
                     {
                         if (portMap != null)
                         {
-                            return portMap.computeIfAbsent("nativeTransportPort@node" + nodeNum, key -> SocketUtils.findAvailablePort(seedIp(), 9041 + nodeNum));
+                            return allocatePort(portMap, "nativeTransportPort@node" + nodeNum, seedIp(), 9041 + nodeNum);
                         }
                         return 9041 + nodeNum;
                     }
@@ -82,7 +82,7 @@ public interface INodeProvisionStrategy
                     {
                         if (portMap != null)
                         {
-                            return portMap.computeIfAbsent("jmxPort@node" + nodeNum, key -> SocketUtils.findAvailablePort(seedIp(), 7199 + nodeNum));
+                            return allocatePort(portMap, "jmxPort@node" + nodeNum, seedIp(), 7199 + nodeNum);
                         }
                         return 7199 + nodeNum;
                     }
@@ -121,7 +121,7 @@ public interface INodeProvisionStrategy
                     {
                         if (portMap != null)
                         {
-                            return portMap.computeIfAbsent("storagePort@node" + nodeNum, key -> SocketUtils.findAvailablePort(ipAddress(nodeNum), 7012));
+                            return allocatePort(portMap, "storagePort@node" + nodeNum, ipAddress(nodeNum), 7012);
                         }
                         return 7012;
                     }
@@ -131,7 +131,7 @@ public interface INodeProvisionStrategy
                     {
                         if (portMap != null)
                         {
-                            return portMap.computeIfAbsent("nativeTransportPort@node" + nodeNum, key -> SocketUtils.findAvailablePort(ipAddress(nodeNum), 9042));
+                            return allocatePort(portMap, "nativeTransportPort@node" + nodeNum, ipAddress(nodeNum), 9042);
                         }
                         return 9042;
                     }
@@ -141,13 +141,30 @@ public interface INodeProvisionStrategy
                     {
                         if (portMap != null)
                         {
-                            return portMap.computeIfAbsent("jmxPort@node" + nodeNum, key -> SocketUtils.findAvailablePort(ipAddress(nodeNum), 7199));
+                            return allocatePort(portMap, "jmxPort@node" + nodeNum, ipAddress(nodeNum), 7199);
                         }
                         return 7199;
                     }
                 };
             }
         };
+
+        private static int allocatePort(Map<String, Integer> portMap, String key, String address, int fallbackPort)
+        {
+            synchronized (portMap)
+            {
+                return portMap.computeIfAbsent(key, ignored -> {
+                    // The socket is closed before the node starts, so the OS can offer the same port again.
+                    int port;
+                    do
+                    {
+                        port = SocketUtils.findAvailablePort(address, fallbackPort);
+                    }
+                    while (port != fallbackPort && portMap.containsValue(port));
+                    return port;
+                });
+            }
+        }
 
         INodeProvisionStrategy create(int subnet)
         {
