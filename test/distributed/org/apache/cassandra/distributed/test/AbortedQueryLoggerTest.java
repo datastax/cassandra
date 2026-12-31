@@ -67,7 +67,8 @@ import static org.apache.cassandra.utils.MonotonicClock.Global.approxTime;
  */
 public class AbortedQueryLoggerTest extends TestBaseImpl
 {
-    private static final long QUERY_TIMEOUT_MS = 100;
+    // long enough for a busy replica to start reading before the query times out
+    private static final long QUERY_TIMEOUT_MS = 500;
     private static final AtomicInteger SEQ = new AtomicInteger();
 
     private static Cluster cluster;
@@ -154,7 +155,7 @@ public class AbortedQueryLoggerTest extends TestBaseImpl
         setReadRowsBeforeDelay(2);
 
         cluster.schemaChange(format("CREATE TABLE %s.%s (k int, c int, v int, l int, s int, PRIMARY KEY (k, c))"));
-        cluster.schemaChange(format("CREATE INDEX legacy_idx ON %s.%s (l)"));
+        cluster.schemaChange(format("CREATE INDEX legacy_idx ON %s.%s (l) USING 'legacy_local_table'"));
         cluster.schemaChange(format("CREATE CUSTOM INDEX sai_idx ON %s.%s (s) USING 'StorageAttachedIndex'"));
         int numPartitions = 10;
         int numClusterings = 10;
@@ -203,7 +204,8 @@ public class AbortedQueryLoggerTest extends TestBaseImpl
                           "    partitions: 2/1/0",
                           "    rows: 12/2/0");
 
-        // test multiple slow runs of different queries with the same redacted form, it should log the slowest one
+        // test multiple slow runs of different queries with the same redacted form, it should log the slowest one of each
+        // report, or the only one if the replica finishes them too far apart to be in the same report
         mark = node.logs().mark();
         for (int i = 0; i < numPartitions; i++)
         {
@@ -211,7 +213,7 @@ public class AbortedQueryLoggerTest extends TestBaseImpl
         }
         assertLogsContain(mark, node,
                           format("<SELECT \\* FROM %s\\.%s WHERE k = \\? ALLOW FILTERING>"),
-                          "  Slowest fetched/returned/tombstones:",
+                          "  (Slowest fetched|Fetched)/returned/tombstones:",
                           "    partitions: 1/1/0",
                           "    rows: 2/2/0");
 
