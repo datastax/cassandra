@@ -106,6 +106,26 @@ abstract class TrieDumper<T> implements Cursor.Walker<T, String>
         }
     }
 
+    static class DeletionAwareBasic<T, D extends RangeState<D>> extends Plain<T>
+    implements BasicDeletionAwareTrie.DeletionAwareWalker<T, D, String>
+    {
+        final Function<D, String> rangeToString;
+
+        public DeletionAwareBasic(Function<T, String> contentToString, Function<D, String> rangeToString)
+        {
+            super(contentToString);
+            this.rangeToString = rangeToString;
+        }
+
+        @Override
+        public void deletion(D deletion)
+        {
+            b.append(" D> ");
+            b.append(rangeToString.apply(deletion));
+            endLineAndSetIndent(currentLength);
+        }
+    }
+
     static class DeletionAware<T, D extends RangeState<D>> extends Plain<T>
     implements DeletionAwareCursor.DeletionAwareWalker<T, D, String>
     {

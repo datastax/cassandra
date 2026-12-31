@@ -50,6 +50,7 @@ import org.apache.cassandra.db.tries.DeletionAwareTrie;
 import org.apache.cassandra.db.tries.Direction;
 import org.apache.cassandra.db.tries.InMemoryBaseTrie;
 import org.apache.cassandra.db.tries.InMemoryDeletionAwareTrie;
+import org.apache.cassandra.db.tries.InMemoryRangeTrie;
 import org.apache.cassandra.db.tries.RangeTrie;
 import org.apache.cassandra.db.tries.TrieSet;
 import org.apache.cassandra.db.tries.TrieSpaceExhaustedException;
@@ -716,12 +717,12 @@ public class TrieBackedPartition implements Partition
 
     /// Tombstone merging resolver. Even though we don't support overwrites, we get requests to add the two sides
     /// of a boundary separately and must join them.
-    private static final InMemoryBaseTrie.UpsertTransformer<TrieTombstoneMarker, TrieTombstoneMarker> MERGE_TOMBSTONE_RANGES =
+    private static final InMemoryRangeTrie.UpsertTransformerWithoutReturnPath<TrieTombstoneMarker, TrieTombstoneMarker> MERGE_TOMBSTONE_RANGES =
         (existing, update) -> existing != null ? existing.mergeWith(update) : update;
 
     /// Tombstone merging resolver. Even though we don't support overwrites, we get requests to add the two sides
     /// of a boundary separately and must join them.
-    public static InMemoryBaseTrie.UpsertTransformer<TrieTombstoneMarker, TrieTombstoneMarker> mergeTombstoneRanges()
+    public static InMemoryRangeTrie.UpsertTransformerWithoutReturnPath<TrieTombstoneMarker, TrieTombstoneMarker> mergeTombstoneRanges()
     {
         return MERGE_TOMBSTONE_RANGES;
     }

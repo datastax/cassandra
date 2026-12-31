@@ -274,7 +274,7 @@ public class OnDiskDeletionAwareTrieTest
         }
     }
 
-    /// The shape of a partition deletion: no live content at all, so the data trie is a single node that carries a
+    /// The shape of a partition deletion: no live content at all, so the live trie is a single node that carries a
     /// deletion branch and has no children. Walking it, the cursor runs out of the data node at once, and the walks that
     /// drive several cursors in parallel read the exhausted position back from [Cursor#encodedPosition] rather than
     /// from the return value -- a cursor still reporting the node there makes them go round forever.
@@ -787,7 +787,7 @@ public class OnDiskDeletionAwareTrieTest
         }
     }
 
-    /// Two cursors are live over one trie at the same time: the parent walking the data trie, and the deletion
+    /// Two cursors are live over one trie at the same time: the parent walking the live trie, and the deletion
     /// branch cursor taken from it. Each holds on to the data it was given while the other reads elsewhere in the
     /// file. The trie built here deliberately spans more than one buffer, which is the condition the tests above
     /// miss -- theirs all fit in a single one, where any two cursors are handed the same bytes anyway.
@@ -933,10 +933,9 @@ public class OnDiskDeletionAwareTrieTest
     }
 
     /// A mutator is kept for further mutations -- a partition updater holds one per shard -- so once a mutation has
-    /// been applied it must not keep any of its cursors, including the deletion branch cursors handed to the mutators
-    /// it uses for the branches. A closed cursor over a file-backed trie still references that trie.
+    /// been applied it must not keep its cursor. A closed cursor over a file-backed trie still references that trie.
     @Test
-    public void testMutatorDoesNotKeepTheMutationCursors() throws IOException, TrieSpaceExhaustedException
+    public void testMutatorDoesNotKeepTheMutationCursor() throws IOException, TrieSpaceExhaustedException
     {
         List<DataPoint> points = points(live("aa", 1), marker("abc", -1, 5), marker("abd", 5, -1), live("abz", 3),
                                         marker("xbc", -1, 6), marker("xbd", 6, -1), live("xyz", 3));
@@ -955,9 +954,7 @@ public class OnDiskDeletionAwareTrieTest
                                false,
                                v -> false);
             mutator.apply(read);
-            assertNull("data mutation cursor", mutator.mutationCursor);
-            assertNull("deletion branch cursor applied to the data", mutator.deleter.mutationCursor);
-            assertNull("deletion branch cursor merged into the deletions", mutator.deletionMutator.mutationCursor);
+            assertNull(mutator.mutationCursor);
         }
     }
 
@@ -1147,7 +1144,7 @@ public class OnDiskDeletionAwareTrieTest
             }
     }
 
-    /// Walks the data trie, and at every position walks to exhaustion the deletion branch it introduces and the tails
+    /// Walks the live trie, and at every position walks to exhaustion the deletion branch it introduces and the tails
     /// of both, while the data cursor stays where it is. The keys here are long enough for the walk to stop in the
     /// middle of a chain node, where the tail's root has no code byte of its own in the file; the shorter keys used
     /// by [#testTailsOfADeletionBranch] never land there.

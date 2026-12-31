@@ -1585,7 +1585,7 @@ public class OnDiskRelayTest
         return new OnDiskRangeCursor<>(RANGE_CONTENT, new ByteBufferRebufferer(vector), VERSION, direction, vector.limit());
     }
 
-    /// A cursor over the data trie of a deletion-aware trie, as [OnDiskDeletionAwareTrie] makes it.
+    /// A cursor over the live trie of a deletion-aware trie, as [OnDiskDeletionAwareTrie] makes it.
     private static OnDiskCursor<Integer> dataCursor(ByteBuffer vector, Direction direction)
     {
         return new OnDiskCursor<>(INT_CONTENT, new ByteBufferRebufferer(vector), VERSION, direction, OnDiskCursor.ContentStyle.ALTERNATE_BRANCH, vector.limit());
@@ -1608,7 +1608,7 @@ public class OnDiskRelayTest
         return walk(cursor, show, false);
     }
 
-    /// As [#walk] for the data trie of a deletion-aware trie, also listing the positions of the deletion branches.
+    /// As [#walk] for the live trie of a deletion-aware trie, also listing the positions of the deletion branches.
     private static List<String> walkWithBranches(OnDiskCursor<Integer> cursor)
     {
         return walk(cursor, String::valueOf, true);

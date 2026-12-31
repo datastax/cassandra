@@ -155,9 +155,9 @@ class RangeApplyCursor<T, S extends RangeState<S>> implements Cursor<T>
         }
     }
 
-    static class DeletionAwareDataBranch<T, D extends RangeState<D>> extends RangeApplyCursor<T, D> implements DeletionAwareCursor<T, D>
+    static class DeletionAwareLiveBranch<T, D extends RangeState<D>> extends RangeApplyCursor<T, D> implements DeletionAwareCursor<T, D>
     {
-        DeletionAwareDataBranch(BiFunction<D, T, T> resolver, RangeCursor<D> range, Cursor<T> data)
+        DeletionAwareLiveBranch(BiFunction<D, T, T> resolver, RangeCursor<D> range, Cursor<T> data)
         {
             super(resolver, range, data);
         }
@@ -173,14 +173,14 @@ class RangeApplyCursor<T, S extends RangeState<S>> implements Cursor<T>
         {
             if (atRange)
             {
-                return new DeletionAwareDataBranch<>(resolver, range.tailCursor(direction), data.tailCursor(direction));
+                return new DeletionAwareLiveBranch<>(resolver, range.tailCursor(direction), data.tailCursor(direction));
             }
             else
             {
                 RangeCursor<D> r = range.precedingStateCursor(direction);
                 if (r == null)
                     r = RangeCursor.empty(direction, byteComparableVersion());
-                return new DeletionAwareDataBranch<>(resolver, r, data.tailCursor(direction));
+                return new DeletionAwareLiveBranch<>(resolver, r, data.tailCursor(direction));
             }
         }
     }

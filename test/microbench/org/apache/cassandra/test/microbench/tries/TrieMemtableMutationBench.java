@@ -32,9 +32,12 @@ import org.apache.cassandra.db.commitlog.CommitLogPosition;
 import org.apache.cassandra.db.memtable.Memtable;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.memtable.TrieMemtable;
+import org.apache.cassandra.db.partitions.PartitionUpdateTrieView;
 import org.apache.cassandra.db.partitions.TriePartitionUpdate;
+import org.apache.cassandra.db.partitions.TriePartitionUpdateStage2;
 import org.apache.cassandra.db.partitions.TriePartitionUpdater;
 import org.apache.cassandra.db.rows.TrieTombstoneMarker;
+import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.db.tries.InMemoryDeletionAwareTrie;
 import org.apache.cassandra.db.tries.TrieSpaceExhaustedException;
 import org.apache.cassandra.index.transactions.UpdateTransaction;
@@ -56,8 +59,8 @@ import org.openjdk.jmh.annotations.Threads;
 import org.openjdk.jmh.annotations.Warmup;
 
 /// Measures the time to apply partition updates to a trie memtable, i.e. the deletion-aware in-memory trie mutation
-/// path, with and without deletions in the updates and in the memtable. The updates are prepared in trie form, so that
-/// the conversion of the updates is not included.
+/// path, with and without deletions in the updates and in the memtable. The updates are given either as trie updates
+/// or in the legacy form, which is merged through [PartitionUpdateTrieView] (see [#trieUpdates]).
 @BenchmarkMode(Mode.AverageTime)
 @OutputTimeUnit(TimeUnit.MILLISECONDS)
 @Warmup(iterations = 5, time = 2)
@@ -100,12 +103,19 @@ public class TrieMemtableMutationBench extends CQLTester
         /// Apply the updates using `Memtable.put`.
         PUT,
         /// Apply the updates directly to one memtable shard's trie using its updater. This excludes the memtable's
-        /// locking and memory accounting, and measures the trie mutation (including the updater's callbacks) only.
+        /// locking and memory accounting, and measures the work done while holding the shard lock only: the trie
+        /// mutation, including the updater's callbacks and the generation of the content of non-trie updates.
         MERGE
     }
 
     @Param({"PUT", "MERGE"})
     Mode mode;
+
+    /// If true, the updates are trie updates, which is what the memtable normally receives from writes. Otherwise they
+    /// are [TriePartitionUpdateStage2] updates, the form writes create in storage compatibility mode, which have no
+    /// trie and are merged through their trie view.
+    @Param({"true", "false"})
+    boolean trieUpdates;
 
     ColumnFamilyStore cfs;
     List<PartitionUpdate> existing;
@@ -179,7 +189,7 @@ public class TrieMemtableMutationBench extends CQLTester
                           scenario, existing.size(), updates.size(), partitions);
     }
 
-    private static PartitionUpdate rowsUpdate(TableMetadata metadata, long pk, long ckStart, long ckEnd, long timestamp)
+    private PartitionUpdate rowsUpdate(TableMetadata metadata, long pk, long ckStart, long ckEnd, long timestamp)
     {
         PartitionUpdate.SimpleBuilder builder = PartitionUpdate.simpleBuilder(metadata, pk).timestamp(timestamp);
         for (long ck = ckStart; ck < ckEnd; ++ck)
@@ -187,9 +197,15 @@ public class TrieMemtableMutationBench extends CQLTester
         return asTrie(builder.build());
     }
 
-    private static PartitionUpdate asTrie(PartitionUpdate update)
+    private PartitionUpdate asTrie(PartitionUpdate update)
     {
-        return TriePartitionUpdate.asTrieUpdate(update);
+        if (trieUpdates)
+            return TriePartitionUpdate.asTrieUpdate(update);
+
+        try (UnfilteredRowIterator iterator = update.unfilteredIterator())
+        {
+            return TriePartitionUpdateStage2.FACTORY.fromIterator(iterator);
+        }
     }
 
     @Setup(Level.Invocation)
@@ -317,7 +333,7 @@ public class TrieMemtableMutationBench extends CQLTester
             {
                 opOrderGroupField.set(cellDataBufferManager, opGroup);
                 for (PartitionUpdate update : list)
-                    updater.mergeUpdate(TriePartitionUpdate.asMergableTrie(update));
+                    updater.mergeUpdate(PartitionUpdateTrieView.mergableTrie(update));
                 opOrderGroupField.set(cellDataBufferManager, null);
             }
         }

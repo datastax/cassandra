@@ -1952,7 +1952,7 @@ public class OnDiskNodeWriterPageAwareTest
 
     /// An output in which positions can be skipped. The skipped regions stand for data that something else has
     /// written to the same output while a trie is being written to it, which is what the deletion branches of a
-    /// deletion-aware trie are to its data trie. They take no memory, which makes it possible to have distances in
+    /// deletion-aware trie are to its live trie. They take no memory, which makes it possible to have distances in
     /// the trie that need pointers of any size.
     static class SkippingOutput extends TrieUtil.PagedDataOutputBuffer
     {
@@ -2672,7 +2672,7 @@ public class OnDiskNodeWriterPageAwareTest
 
     // Deletion-aware tries
 
-    /// The data trie of a deletion-aware trie stores the position of a node's deletion branch in the ascent-side slot
+    /// The live trie of a deletion-aware trie stores the position of a node's deletion branch in the ascent-side slot
     /// of the node. Here the root has content `CC`, the child "a" with content `AA`, and a deletion branch at 4 that
     /// has the content `D1` at "x".
     @Test
@@ -2697,7 +2697,7 @@ public class OnDiskNodeWriterPageAwareTest
         assertFalse(result.isValid());
         assertTrue(result.describeProblems(), result.describeProblems().contains("the bytes [0,4) are not part of any reachable node"));
 
-        // a branch pointer that leads into a node of the data trie
+        // a branch pointer that leads into a node of the live trie
         result = new OnDiskTrieVerifier(hex("D1 01 78 40  AA 01 61 40  02 01 CC 01 F7")).deletionAware().verify(data.length);
         assertFalse(result.isValid());
         // a branch pointer of more bytes than it needs
