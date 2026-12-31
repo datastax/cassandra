@@ -164,6 +164,8 @@ public class Dse6CommitLogVersionTest extends CQLTester
         {
             DatabaseDescriptor.setStorageCompatibilityMode(mode);
             CommitLog.instance.resetUnsafe(true);
+            // the write fails before it takes a segment, so nothing else waits for one
+            CommitLog.instance.getSegmentManager().awaitManagementTasksCompletion();
             assertThatThrownBy(() -> past2038.apply())
             .as(mode.name())
             .isInstanceOf(IllegalStateException.class)
