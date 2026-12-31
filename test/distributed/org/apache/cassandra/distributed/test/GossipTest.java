@@ -216,6 +216,8 @@ public class GossipTest extends TestBaseImpl
                 while (null == (ep = Gossiper.instance.getEndpointStateForEndpoint(endpoint))
                        || !ep.getApplicationState(ApplicationState.STATUS_WITH_PORT).value.startsWith("MOVING"))
                     LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(100L));
+                // Gossip publishes the state before StorageService adds the tokens, in the same task of its stage.
+                Gossiper.runInGossipStageBlocking(() -> {});
             }).accept(failAddress);
 
             Collection<String> tokens =
