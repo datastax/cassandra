@@ -53,8 +53,10 @@ import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 import org.apache.cassandra.utils.bytecomparable.ByteSource;
 
 import static org.apache.cassandra.db.tries.TrieUtil.VERSION;
+import static org.apache.cassandra.db.tries.TrieUtil.assertTriesEqual;
 import static org.apache.cassandra.utils.bytecomparable.ByteComparable.Preencoded;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 @RunWith(Parameterized.class)
@@ -218,6 +220,63 @@ public abstract class InMemoryTrieTestBase
                                .map(x -> values[x])
                                .reduce("", (x, y) -> "" + x + y),
                          trie.get(TrieUtil.comparable(test)));
+        }
+    }
+
+    @Test
+    public void testAbortAndRetry()
+    {
+        String[] tests = new String[] {"testing", "tests", "trials", "trial", "testing", "trial", "trial"};
+        String[] values = new String[] {"testing", "tests", "trials", "trial", "t2", "x2", "y2"};
+        InMemoryTrie<String> expected = strategy.create();
+        InMemoryTrie<String> withAborts = strategy.create();
+        for (int i = 0; i < tests.length; ++i)
+        {
+            String test = tests[i];
+            String v = values[i];
+            Preencoded e = TrieUtil.comparable(test);
+            System.out.println("Adding " + asString(e) + ": " + v);
+            // Fail a write, but mix apply and put to catch either not clearing its state properly
+            boolean usePut = usePut() ^ ((i & 1) != 0);
+            assertThrows(AssertionError.class, () -> {
+                putSingleton(withAborts, e, v, (x, y) -> { throw new AssertionError("test"); }, usePut);
+            });
+            // Nothing should have changed.
+            assertTriesEqual(expected, withAborts);
+            putSimpleResolve(expected, e, v, (x, y) -> "" + x + y);
+            putSimpleResolve(withAborts, e, v, (x, y) -> "" + x + y);
+            // Retried update should have succeeded.
+            assertTriesEqual(expected, withAborts);
+        }
+    }
+
+    @Test
+    public void testEmbeddedPut()
+    {
+        String[] tests = new String[] {"testing", "tests", "trials", "trial", "testing", "trial", "trial"};
+        String[] values = new String[] {"testing", "tests", "trials", "trial", "t2", "x2", "y2"};
+        InMemoryTrie<String> expected = strategy.create();
+        InMemoryTrie<String> withAborts = strategy.create();
+        for (int i = 0; i < tests.length; ++i)
+        {
+            String test = tests[i];
+            String v = values[i];
+            Preencoded e = TrieUtil.comparable(test);
+            System.out.println("Adding " + asString(e) + ": " + v);
+            // Try writing within the write (with both methods), which should fail.
+            boolean usePut = usePut() ^ ((i & 1) != 0);
+            assertThrows(AssertionError.class, () -> {
+                putSingleton(withAborts, e, v, (x, y) -> {
+                    putSimpleResolve(withAborts, e, v, (xx, yy) -> "" + xx + yy, usePut);
+                    return y;
+                });
+            });
+            // Nothing should have changed.
+            assertTriesEqual(expected, withAborts);
+            putSimpleResolve(expected, e, v, (x, y) -> "" + x + y);
+            putSimpleResolve(withAborts, e, v, (x, y) -> "" + x + y);
+            // Retried update should have succeeded.
+            assertTriesEqual(expected, withAborts);
         }
     }
 
@@ -758,17 +817,35 @@ public abstract class InMemoryTrieTestBase
     }
 
     static <T> void putSimpleResolve(InMemoryTrie<T> trie,
-                                        Preencoded key,
-                                        T value,
-                                        Trie.MergeResolver<T> resolver,
-                                        boolean usePut)
+                                     Preencoded key,
+                                     T value,
+                                     Trie.MergeResolver<T> resolver,
+                                     boolean usePut)
+    {
+        putSingleton(trie, key, value, (existing, update) -> existing != null ? resolver.resolve(existing, update) : update, usePut);
+    }
+
+    <T, U> void putSingleton(InMemoryTrie<T> trie,
+                             Preencoded key,
+                             U value,
+                             InMemoryBaseTrie.UpsertTransformer<T, U> transformer)
+    {
+        putSingleton(trie, key, value, transformer, usePut());
+    }
+
+    static <T, U> void putSingleton(InMemoryTrie<T> trie,
+                                    Preencoded key,
+                                    U value,
+                                    InMemoryBaseTrie.UpsertTransformer<T, U> transformer,
+                                    boolean usePut)
     {
         try
         {
-            trie.putSingleton(key,
-                              value,
-                              (existing, update) -> existing != null ? resolver.resolve(existing, update) : update,
-                              usePut);
+            if (usePut)
+                trie.putSingleton(key, value, transformer);
+            else
+                trie.mutator(transformer, Predicates.alwaysFalse())
+                    .apply(Trie.singleton((ByteComparable) key, trie.byteComparableVersion, value));
         }
         catch (TrieSpaceExhaustedException e)
         {
@@ -786,10 +863,12 @@ public abstract class InMemoryTrieTestBase
     {
         try
         {
-            trie.putSingleton(key,
-                              Boolean.TRUE,
-                              (existing, update) -> update ? null : existing,
-                              usePut);
+            InMemoryBaseTrie.UpsertTransformer<T, Boolean> transformer = (existing, update) -> update ? null : existing;
+            if (usePut)
+                trie.putSingleton(key, Boolean.TRUE, transformer);
+            else
+                trie.mutator(transformer, Predicates.alwaysFalse())
+                    .apply(Trie.singleton(key, trie.byteComparableVersion, Boolean.TRUE));
         }
         catch (TrieSpaceExhaustedException e)
         {

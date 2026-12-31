@@ -396,7 +396,7 @@ public class TrieUtil
     {
         InMemoryTrie<String> trie = InMemoryTrie.shortLived(VERSION);
         for (String s : points)
-            trie.putRecursive(directComparable(s), s, (ex, n) -> n);
+            trie.putSingleton(directComparable(s), s, (ex, n) -> n);
         return trie;
     }
 
@@ -630,6 +630,28 @@ public class TrieUtil
             {
                 System.err.println("Expected\n" + expected.cursor(dir).process(new TrieDumper.DeletionAware<>(Object::toString, Object::toString)));
                 System.err.println("Actual\n" + actual.cursor(dir).process(new TrieDumper.DeletionAware<>(Object::toString, Object::toString)));
+                throw t;
+            }
+    }
+
+    /// Assert two tries are equal, performing exactly the same walks in both cursor directions.
+    public static<T> void assertTriesEqual(Trie<T> expected, Trie<T> actual)
+    {
+        if (expected == null || actual == null)
+        {
+            assertEquals(expected, actual);
+            return;
+        }
+
+        for (Direction dir : Direction.values())
+            try
+            {
+                assertCursorWalksEqual(expected.cursor(dir), actual.cursor(dir));
+            }
+            catch (Throwable t)
+            {
+                System.err.println("Expected\n" + expected.dump());
+                System.err.println("Actual\n" + actual.dump());
                 throw t;
             }
     }

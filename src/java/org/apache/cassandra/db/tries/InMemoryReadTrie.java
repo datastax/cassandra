@@ -288,10 +288,10 @@ public abstract class InMemoryReadTrie<T>
     /// Get a node's child for the given transition character
     int getChild(int node, int trans)
     {
+        node = followPrefixTransition(node);
+
         if (isNullOrLeaf(node))
             return NONE;
-
-        node = followPrefixTransition(node);
 
         switch (offset(node))
         {
@@ -332,9 +332,6 @@ public abstract class InMemoryReadTrie<T>
     /// returned.
     int getNextTransition(int node, int trans)
     {
-        if (isNullOrLeaf(node))
-            return Integer.MAX_VALUE;
-
         node = followPrefixTransition(node);
 
         if (isNullOrLeaf(node))
@@ -389,10 +386,10 @@ public abstract class InMemoryReadTrie<T>
     /// as the input source matches.
     int advance(int node, int first, ByteSource rest)
     {
+        node = followPrefixTransition(node);
+
         if (isNullOrLeaf(node))
             return NONE;
-
-        node = followPrefixTransition(node);
 
         switch (offset(node))
         {

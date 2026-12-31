@@ -529,10 +529,10 @@ trie is built to support this by making sure that any modification of a node is 
 concurrently.
 
 The main method for mutating a `InMemoryTrie` is `apply`, which merges the structure of another `Trie` in. 
-`InMemoryTrie` also provides simpler recursive method of modification, `putRecursive`, which creates a single 
-`key -> value` mapping in the trie. We will describe the mutation process starting with a `putRecursive` example.
+`InMemoryTrie` also provides simpler recursive method of modification, `putSingleton`, which creates a single 
+`key -> value` mapping in the trie. We will describe the mutation process starting with a `putSingleton` example.
 
-### Adding a new key -> value mapping using `putRecursive`
+### Adding a new key -> value mapping using `putSingleton`
 
 Suppose we want to insert the value `traverse` into the trie described in the previous paragraph. The recursive
 insertion process walks the trie to find corresponding existing nodes for the ones in the path to be inserted.
@@ -785,7 +785,7 @@ Atomicity of writes is usually a desirable property. Atomicity means that reader
 of a mutation, or all of them, i.e. that they can never see some part of an update and miss another.
 
 We can achieve this by making sure that the application of a mutation has only one attachment point. This is always the
-case for single-path updates (`putRecursive` or `apply` where no mutation node has more than one child). We can achieve
+case for single-path updates (`putSingleton` or `apply` where no mutation node has more than one child). We can achieve
 the same for branching updates if we "force-copy" all memtable trie nodes at or below the topmost branching node of
 the mutation trie.
 
@@ -1022,13 +1022,19 @@ know whether to present it on the descent or ascend path of the iteration. This 
 content encoding that specifies the modifier. If something needs to be presented on the return path, its pointer is put
 in the backtracking state to be returned after the branch is exhausted instead of being reported immediately. Some nodes
 will contain both left- and right-side boundaries, in which case we use a prefix node where both the content and
-alternate fields are set.
+alternate fields are set (note that this means some prefix nodes can be childless).
 
 Because all trie application may affect covered state, even if they are a singleton, all insertions into a range trie
-are done using the `apply` method. The application itself is more elaborate than the case of simple data tries:
-when `apply` is called with a range trie argument, the in-memory trie has to walk all existing positions that fall under
-ranges of the trie and apply the active state to them. Additionally, it must track any active existing range to combine
-it with incoming content.
+are almost always done using the `apply` method. The application itself is more elaborate than the case of simple data 
+tries: when `apply` is called with a range trie argument, the in-memory trie has to walk all existing positions that 
+fall under ranges of the trie and apply the active state to them. Additionally, it must track any active existing 
+range to combine it with incoming content, and make sure that all ranges are applied atomically to ensure all 
+intermediately visible state is valid by force-copying any node on the affected paths.
+
+Modifying a range trie with a sequence of `putSingleton` calls is possible, but in this case the caller must maintain 
+the validity of the range trie and any such modifications must be done only while a trie is not visible to readers,
+as the intermediate states, including when using the two-slot `putSingleton` variation (which is not applied 
+atomically), are not guaranteed to be valid range tries.
 
 Because the incoming content is often expected to be a (newer) deletion, the resolver is expected to often return null
 for combined content. This triggers removal of nodes and paths up the relevant branch (which may also result in changing
