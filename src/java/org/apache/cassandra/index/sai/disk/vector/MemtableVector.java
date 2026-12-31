@@ -73,7 +73,9 @@ public final class MemtableVector implements VectorFloat<float[]>, FloatArray
     /** Orders vectors by dimension, then by their floats, so equal vectors compare equal whichever copy each reads. */
     public static int compare(MemtableVector a, MemtableVector b)
     {
-        int c = a == b ? 0 : Integer.compare(a.dimension, b.dimension);
+        if (a == b)
+            return 0;
+        int c = Integer.compare(a.dimension, b.dimension);
         for (int i = 0; c == 0 && i < a.dimension; i++)
             c = Integer.compare(Float.floatToIntBits(a.get(i)), Float.floatToIntBits(b.get(i)));
         return c;
