@@ -89,6 +89,8 @@ import org.apache.cassandra.index.sai.disk.StorageAttachedIndexWriter;
 import org.apache.cassandra.index.sai.disk.format.IndexDescriptor;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.v1.IndexWriterConfig;
+import org.apache.cassandra.index.sai.disk.vector.VectorMemtableIndex;
+import org.apache.cassandra.index.sai.memory.MemtableIndex;
 import org.apache.cassandra.index.sai.utils.TypeUtil;
 import org.apache.cassandra.index.sai.view.View;
 import org.apache.cassandra.index.transactions.IndexTransaction;
@@ -924,6 +926,8 @@ public class StorageAttachedIndex implements Index
         // We use the clusterings to look up the stored vectors in the memtable, so the index reads each vector from
         // its cell and releases its own copy. Null until the first such row.
         private List<Clustering<?>> vectorRows;
+        // the memtable index vectorRows were written to; rows are collected only for one that reads stored cells
+        private VectorMemtableIndex vectorIndex;
 
         UpdateIndexer(DecoratedKey key, Memtable mt, WriteContext writeContext)
         {
@@ -935,21 +939,22 @@ public class StorageAttachedIndex implements Index
         @Override
         public void insertRow(Row row)
         {
-            addVectorRow(row);
-            indexContext.index(key, row, mt, CassandraWriteContext.fromContext(writeContext).getGroup());
+            addVectorRow(indexContext.index(key, row, mt, CassandraWriteContext.fromContext(writeContext).getGroup()), row);
         }
 
         @Override
         public void updateRow(Row oldRow, Row newRow)
         {
-            addVectorRow(newRow);
-            indexContext.update(key, oldRow, newRow, mt, CassandraWriteContext.fromContext(writeContext).getGroup());
+            addVectorRow(indexContext.update(key, oldRow, newRow, mt, CassandraWriteContext.fromContext(writeContext).getGroup()), newRow);
         }
 
-        private void addVectorRow(Row row)
+        private void addVectorRow(MemtableIndex target, Row row)
         {
-            if (!indexContext.isVector() || row.getCell(indexContext.getDefinition()) == null)
+            if (!(target instanceof VectorMemtableIndex)
+                || !((VectorMemtableIndex) target).readsStoredCells()
+                || row.getCell(indexContext.getDefinition()) == null)
                 return;
+            vectorIndex = (VectorMemtableIndex) target;
             if (vectorRows == null)
                 vectorRows = new ArrayList<>(1);
             vectorRows.add(row.clustering());
@@ -959,7 +964,7 @@ public class StorageAttachedIndex implements Index
         public void finish()
         {
             if (vectorRows != null)
-                indexContext.attachStoredCells(key, vectorRows, mt);
+                vectorIndex.attachStoredCells(key, vectorRows);
         }
 
         @Override

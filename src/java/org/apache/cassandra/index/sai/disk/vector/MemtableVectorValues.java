@@ -40,7 +40,7 @@ public class MemtableVectorValues implements RamAwareVectorValues, InPlaceVector
 
     private final int dimension;
     private final DenseIntMap<MemtableVector> values = new DenseIntMap<>(1024);
-    // heap held by incoming vectors not yet attached to the memtable's stored copies
+    // heap charged for incoming vectors not yet attached to the memtable's stored copies
     private final AtomicLong incomingBytes = new AtomicLong();
 
     public MemtableVectorValues(int dimension)
@@ -49,16 +49,27 @@ public class MemtableVectorValues implements RamAwareVectorValues, InPlaceVector
     }
 
     /**
-     * @return the heap the new entry holds: its reference, the memtable vector, and the incoming vector it keeps
-     *         until {@link #attach} releases it
+     * @return the heap the new entry holds: its reference and the memtable vector, without the incoming vector, which
+     *         {@link #chargeIncoming} counts
      */
     public long add(int ordinal, MemtableVector vector)
     {
         if (!values.compareAndPut(ordinal, null, vector))
             throw new IllegalStateException("Vector already exists for ordinal " + ordinal);
-        long incoming = vector.ramBytesUsed() - MemtableVector.SHALLOW_SIZE;
+        return RamUsageEstimator.NUM_BYTES_OBJECT_REF + MemtableVector.SHALLOW_SIZE;
+    }
+
+    /**
+     * Counts the incoming vector that {@code vector} keeps until {@link #attach} releases it. Called once the vector is
+     * added to the graph: a write that fails before is charged nothing, so nothing may be released for it.
+     *
+     * @return the heap of the incoming vector, for the caller to charge to the memtable
+     */
+    public long chargeIncoming(MemtableVector vector)
+    {
+        long incoming = vector.chargeIncoming();
         incomingBytes.addAndGet(incoming);
-        return RamUsageEstimator.NUM_BYTES_OBJECT_REF + MemtableVector.SHALLOW_SIZE + incoming;
+        return incoming;
     }
 
     /**

@@ -40,8 +40,11 @@ public abstract class EnsureOnHeap extends Transformation
     public abstract Iterator<Row> applyToPartition(Iterator<Row> partition);
     public abstract DeletionInfo applyToDeletionInfo(DeletionInfo deletionInfo);
     public abstract Row applyToRow(Row row);
-    /** {@code cell} as {@link #applyToRow} would leave it in a row; null stays null. */
-    public abstract Cell<?> applyToCell(Cell<?> cell);
+    /** {@code cell} as {@link #applyToRow} would leave it in a row; null stays null. Copies the cell by default. */
+    public Cell<?> applyToCell(Cell<?> cell)
+    {
+        return cell == null ? null : cell.clone(HeapCloner.instance);
+    }
     public abstract Row applyToStatic(Row row);
     public abstract RangeTombstoneMarker applyToMarker(RangeTombstoneMarker marker);
 
@@ -65,11 +68,6 @@ public abstract class EnsureOnHeap extends Transformation
             if (row == null || row == Rows.EMPTY_STATIC_ROW)
                 return row;
             return row.clone(HeapCloner.instance);
-        }
-
-        public Cell<?> applyToCell(Cell<?> cell)
-        {
-            return cell == null ? null : cell.clone(HeapCloner.instance);
         }
 
         public Row applyToStatic(Row row)
@@ -142,6 +140,7 @@ public abstract class EnsureOnHeap extends Transformation
             return row;
         }
 
+        @Override
         public Cell<?> applyToCell(Cell<?> cell)
         {
             return cell;

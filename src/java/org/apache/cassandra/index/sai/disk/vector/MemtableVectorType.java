@@ -18,6 +18,10 @@ package org.apache.cassandra.index.sai.disk.vector;
 
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import io.github.jbellis.jvector.vector.VectorUtil;
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -40,6 +44,9 @@ public enum MemtableVectorType
     AINT8(true, true),
     /** Affine INT8 codes, reranked with the full-precision vectors in the memtable's stored cells. */
     AINT8_RERANK_FP32(true, false);
+
+    private static final Logger logger = LoggerFactory.getLogger(MemtableVectorType.class);
+    private static final AtomicBoolean unknownTypeLogged = new AtomicBoolean();
 
     /** Whether the index reads the memtable's stored vectors, through a streaming index, rather than its own copies. */
     final boolean readsMemtableVectors;
@@ -70,15 +77,27 @@ public enum MemtableVectorType
 
     /**
      * The type memtable indexes use: the one that is set, except that {@link #FP32} becomes {@link #FP32_COPY} where
-     * vectors can't be scored in place, since every score would first copy its vector out of the memtable.
+     * vectors can't be scored in place, since every score would first copy its vector out of the memtable. A setting
+     * that names no type, which the startup check refuses, is {@link #FP32_COPY}: writes must not fail for it.
      */
     public static MemtableVectorType effective()
     {
-        MemtableVectorType type = configured();
+        MemtableVectorType type;
+        try
+        {
+            type = configured();
+        }
+        catch (IllegalArgumentException e)
+        {
+            if (unknownTypeLogged.compareAndSet(false, true))
+                logger.error("{}; memtable vector indexes use fp32_copy", e.getMessage());
+            return FP32_COPY;
+        }
         return type == FP32 && !canScoreInPlace() ? FP32_COPY : type;
     }
 
-    private static boolean canScoreInPlace()
+    /** Whether the memtable's stored vectors can be scored where they are: only in native memory, on JDK 22 or later. */
+    static boolean canScoreInPlace()
     {
         return VectorUtil.supportsInPlaceScoring()
                && DatabaseDescriptor.getMemtableAllocationType().toBufferType() == BufferType.OFF_HEAP;

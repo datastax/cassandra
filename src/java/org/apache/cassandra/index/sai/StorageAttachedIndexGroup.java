@@ -37,6 +37,7 @@ import javax.annotation.concurrent.ThreadSafe;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.Iterables;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 
@@ -100,6 +101,8 @@ public class StorageAttachedIndexGroup implements Index.Group, INotificationCons
     private final IndexGroupMetrics groupMetrics;
 
     private final Set<StorageAttachedIndex> indices = ConcurrentHashMap.newKeySet();
+    // removed from indices, but still to be told when a memtable is discarded, as their background work may read it
+    private final Set<StorageAttachedIndex> stopping = ConcurrentHashMap.newKeySet();
     private final ColumnFamilyStore baseCfs;
 
     private final SSTableContextManager contextManager;
@@ -150,8 +153,11 @@ public class StorageAttachedIndexGroup implements Index.Group, INotificationCons
     public void removeIndex(Index index)
     {
         assert index instanceof StorageAttachedIndex;
+        stopping.add((StorageAttachedIndex) index);
         boolean removed = indices.remove(index);
         assert removed : "Cannot remove non-existing index " + index;
+        ((StorageAttachedIndex) index).getIndexContext().stopStreamingIndexes();
+        stopping.remove(index);
         /*
          * per index files are dropped via {@link StorageAttachedIndex#getInvalidateTask()}
          */
@@ -378,7 +384,8 @@ public class StorageAttachedIndexGroup implements Index.Group, INotificationCons
             // every index stops reading the memtable before its memory is freed, even if another index fails to
             Memtable discarded = ((MemtableDiscardedNotification) notification).memtable;
             Throwable failure = null;
-            for (StorageAttachedIndex index : indices)
+            // stopping last: an index is added to it before it leaves indices
+            for (StorageAttachedIndex index : Iterables.concat(indices, stopping))
             {
                 try
                 {

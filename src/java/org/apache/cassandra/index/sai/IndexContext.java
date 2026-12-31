@@ -22,7 +22,6 @@ import java.nio.ByteBuffer;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
-import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -44,7 +43,6 @@ import io.github.jbellis.jvector.vector.VectorSimilarityFunction;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
-import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.ClusteringComparator;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
@@ -170,6 +168,7 @@ public class IndexContext
     private final int maxTermSize;
 
     private volatile boolean dropped = false;
+    private volatile boolean streamingIndexesStopped = false;
 
     public IndexContext(@Nonnull String keyspace,
                         @Nonnull String table,
@@ -308,13 +307,18 @@ public class IndexContext
             Version version = group == null ? Version.current(keyspace) : group.memtableVersion(mt);
             return MemtableIndex.createIndex(this, mt, version.canWrite(this) ? version : Version.LATEST);
         });
-        // a write racing a drop may register an index after invalidate() closed the others
+        // a write racing a drop may register an index after the drop closed the others
+        if (streamingIndexesStopped)
+            closeStreamingIndex(index);
         if (dropped)
-            discardMemtable(memtable);
+            liveMemtables.remove(memtable, index);
         return index;
     }
 
-    public void index(DecoratedKey key, Row row, Memtable mt, OpOrder.Group opGroup)
+    /**
+     * @return the memtable index the row was written to
+     */
+    public MemtableIndex index(DecoratedKey key, Row row, Memtable mt, OpOrder.Group opGroup)
     {
         MemtableIndex target = initializeMemtableIndex(mt);
 
@@ -339,6 +343,7 @@ public class IndexContext
         }
         indexMetrics.flatMap(metrics -> metrics.memtableIndexWriteLatency).ifPresent(timer ->
                 timer.update(nanoTime() - start, TimeUnit.NANOSECONDS));
+        return target;
     }
 
     /**
@@ -444,17 +449,20 @@ public class IndexContext
         return true;
     }
 
-    public void update(DecoratedKey key, Row oldRow, Row newRow, Memtable memtable, OpOrder.Group opGroup)
+    /**
+     * @return the memtable index the update was written to, or null if there is none
+     */
+    @Nullable
+    public MemtableIndex update(DecoratedKey key, Row oldRow, Row newRow, Memtable memtable, OpOrder.Group opGroup)
     {
         MemtableIndex target = liveMemtables.get(memtable);
         if (target == null)
-            return;
+            return null;
 
         if (target.version().equals(Version.AA))
         {
             // AA cannot handle updates because it indexes partition keys instead of fully qualified primary keys.
-            index(key, newRow, memtable, opGroup);
-            return;
+            return index(key, newRow, memtable, opGroup);
         }
 
         // Use 0 for nowInSecs to get the value(s) from the oldRow regardless of its liveness status. To get to this point,
@@ -473,17 +481,7 @@ public class IndexContext
             ByteBuffer newValue = getValueOf(key, newRow, FBUtilities.nowInSeconds());
             target.update(key, oldRow.clustering(), oldValue, newValue, memtable, opGroup);
         }
-    }
-
-    /**
-     * Called once a write to {@code memtable} completes, with the rows of partition {@code key} it wrote, so a vector
-     * index can read the vectors the memtable stored.
-     */
-    void attachStoredCells(DecoratedKey key, List<Clustering<?>> clusterings, Memtable memtable)
-    {
-        MemtableIndex target = liveMemtables.get(memtable);
-        if (target instanceof VectorMemtableIndex)
-            ((VectorMemtableIndex) target).attachStoredCells(key, clusterings);
+        return target;
     }
 
     public void renewMemtable(Memtable renewed)
@@ -499,7 +497,22 @@ public class IndexContext
 
     public void discardMemtable(Memtable discarded)
     {
-        closeStreamingIndex(liveMemtables.remove(discarded));
+        // closed before it is removed: whoever finds no index frees the memtable without waiting for its background work
+        MemtableIndex index = liveMemtables.get(discarded);
+        if (index == null)
+            return;
+        closeStreamingIndex(index);
+        liveMemtables.remove(discarded, index);
+    }
+
+    /**
+     * Stops the background work of every memtable vector index, also of those created later. Called before the index
+     * leaves its group, which tells its indexes when a memtable is discarded.
+     */
+    void stopStreamingIndexes()
+    {
+        streamingIndexesStopped = true;
+        liveMemtables.values().forEach(IndexContext::closeStreamingIndex);
     }
 
     /** Stops a memtable vector index's background work, which reads the memtable's vectors, before they are freed. */
@@ -806,8 +819,9 @@ public class IndexContext
      */
     public void invalidate(boolean obsolete)
     {
+        stopStreamingIndexes();
         dropped = true;
-        liveMemtables.keySet().forEach(this::discardMemtable);
+        liveMemtables.clear();
         viewManager.invalidate(obsolete);
         indexMetrics.ifPresent(AbstractMetrics::release);
         if (columnQueryMetrics != null)

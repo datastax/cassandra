@@ -925,7 +925,8 @@ public class StartupChecks
             CassandraRelevantProperties vectorType = CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_VECTOR_TYPE;
             try
             {
-                if (MemtableVectorType.effective() != MemtableVectorType.configured())
+                MemtableVectorType configured = MemtableVectorType.configured();
+                if (MemtableVectorType.effective() != configured)
                     logger.warn("{}={} needs JDK 22 or later and an off-heap memtable_allocation_type; memtable vector indexes will keep their own copy of each vector",
                                 vectorType.getKey(), vectorType.getString());
             }
