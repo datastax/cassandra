@@ -73,6 +73,7 @@ public class MemtableReclaimTest extends CQLTester
         Memtable.MemoryUsage usage1 = Memtable.newMemoryUsage();
         Memtable.MemoryUsage usage2 = null;
         long usedOnHeap = 0, usedOffHeap = 0;
+        int discardsBeforeRelease;
 
         try (OpOrder.Group stopReclaim = memtable1.readOrdering().start())
         {
@@ -103,6 +104,7 @@ public class MemtableReclaimTest extends CQLTester
                 flush(keyspace, table2);
 
                 assertTrue("Memtable from independent table should have been discarded", waitUntil(() -> discards.get() > prevDiscards, 2000));
+                awaitReclaim(keyspace, table2);
                 System.out.println("discards: " + discards.get());
 
                 long usedOnHeapAfter = AbstractAllocatorMemtable.MEMORY_POOL.onHeap.used();
@@ -113,9 +115,10 @@ public class MemtableReclaimTest extends CQLTester
                 usedOnHeap = usedOnHeapAfter;
                 usedOffHeap = usedOffHeapAfter;
             }
+            discardsBeforeRelease = discards.get();
         }
-        int prevDiscards = discards.get();
-        assertTrue("Memtables should have been discarded after opOrder release", waitUntil(() -> discards.get() >= prevDiscards + REPS, 2000));
+        assertTrue("Memtables should have been discarded after opOrder release", waitUntil(() -> discards.get() >= discardsBeforeRelease + REPS, 2000));
+        awaitReclaim(keyspace, table1);
         System.out.println("discards: " + discards.get());
 
         long usedOnHeapAfter = AbstractAllocatorMemtable.MEMORY_POOL.onHeap.used();
@@ -123,6 +126,12 @@ public class MemtableReclaimTest extends CQLTester
         System.out.println("Total on " + FBUtilities.prettyPrintMemory(usedOnHeapAfter) + " off " + FBUtilities.prettyPrintMemory(usedOffHeapAfter));
         assertEquals(usedOffHeap - usage1.ownsOffHeap, usedOffHeapAfter, 100000.0);
         assertEquals(usedOnHeap - usage1.ownsOnHeap, usedOnHeapAfter, 100000.0);
+    }
+
+    // The counted discards have started on the table's reclaim executor; wait for them to release their memory.
+    private void awaitReclaim(String keyspace, String table)
+    {
+        FBUtilities.waitOnFuture(getColumnFamilyStore(keyspace, table).reclaimExecutor().submit(() -> {}));
     }
 
     private boolean waitUntil(BooleanSupplier check, long millis) throws InterruptedException
