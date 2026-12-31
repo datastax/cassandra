@@ -55,6 +55,7 @@ import org.apache.cassandra.dht.ByteOrderedPartitioner;
 import org.apache.cassandra.dht.IPartitioner;
 import org.apache.cassandra.dht.RandomPartitioner;
 import org.apache.cassandra.io.compress.CorruptBlockException;
+import org.apache.cassandra.io.sstable.CorruptSSTableException;
 import org.apache.cassandra.io.sstable.metadata.ZeroCopyMetadata;
 import org.apache.cassandra.io.tries.TrieNode;
 import org.apache.cassandra.io.util.File;
@@ -162,6 +163,36 @@ public class PartitionIndexTest
         }
 
         assertThatThrownBy(() -> testGetEq(data)).satisfies(t -> Throwables.assertAnyCause(t, AssertionError.class, IndexOutOfBoundsException.class, IllegalArgumentException.class, CorruptBlockException.class));
+    }
+
+    @Test
+    public void testDamagedFooter() throws IOException
+    {
+        // position of the first key, key count and position of the root
+        assertDamagedFooter(Long.MAX_VALUE, 1, 0);
+        assertDamagedFooter(-1, 1, 0);
+        assertDamagedFooter(8, 1, Long.MAX_VALUE);
+        assertDamagedFooter(8, 1, -1);
+        assertDamagedFooter(8, 1, 8);
+        assertDamagedFooter();
+    }
+
+    private void assertDamagedFooter(long... footer) throws IOException
+    {
+        File file = FileUtils.createTempFile("testDamagedFooter", "index");
+        FileHandle.Builder fhBuilder = makeHandle(file);
+        try (SequentialWriter writer = makeWriter(file))
+        {
+            writer.write(new byte[16]);
+            writer.establishEndAddressablePosition(footer.length * Long.BYTES);
+            for (long value : footer)
+                writer.writeLong(value);
+            writer.sync();
+            writer.updateFileHandle(fhBuilder);
+
+            assertThatThrownBy(() -> loadPartitionIndex(fhBuilder, writer)).isInstanceOf(CorruptSSTableException.class)
+                                                                           .hasMessageContaining(file.path());
+        }
     }
 
     @Test
