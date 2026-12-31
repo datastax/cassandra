@@ -87,7 +87,7 @@ class ViewBuilder
         {
             logger.debug("View already marked built for {}.{}", ksName, view.name);
             if (!SystemKeyspace.isViewStatusReplicated(ksName, view.name))
-                updateDistributed();
+                ScheduledExecutors.optionalTasks.execute(this::updateDistributed);
         }
         else
         {
@@ -207,19 +207,28 @@ class ViewBuilder
     {
         logger.debug("Marking view({}.{}) as built after covering {} keys ", ksName, view.name, keysBuilt);
         SystemKeyspace.finishViewBuildStatus(ksName, view.name);
-        updateDistributed();
+        // the distributed write can take up to its timeout, and stop() waits for this builder's lock, held here
+        ScheduledExecutors.optionalTasks.execute(this::updateDistributed);
     }
 
     private void updateDistributed()
     {
+        // a builder stopped since, as by a rebuild, leaves the build status to the builder that replaced it
+        if (isStopped)
+            return;
         try
         {
             SystemDistributedKeyspace.successfulViewBuild(ksName, view.name, localHostId);
-            SystemKeyspace.setViewBuiltReplicated(ksName, view.name);
+            synchronized (this)
+            {
+                if (isStopped)
+                    return;
+                SystemKeyspace.setViewBuiltReplicated(ksName, view.name);
+            }
         }
         catch (Exception e)
         {
-            ScheduledExecutors.nonPeriodicTasks.schedule(this::updateDistributed, 5, TimeUnit.MINUTES);
+            ScheduledExecutors.optionalTasks.schedule(this::updateDistributed, 5, TimeUnit.MINUTES);
             logger.warn("Failed to update the distributed status of view, sleeping 5 minutes before retrying", e);
         }
     }

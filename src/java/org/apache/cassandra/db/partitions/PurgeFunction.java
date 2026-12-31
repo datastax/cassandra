@@ -28,20 +28,20 @@ public abstract class PurgeFunction extends Transformation<UnfilteredRowIterator
     private final DeletionPurger purger;
     private final long nowInSec;
 
-    private final boolean enforceStrictLiveness;
+    private final RowPurger rowPurger;
     private boolean isReverseOrder;
 
     private boolean ignoreGcGraceSeconds;
 
     public PurgeFunction(long nowInSec, long gcBefore, long oldestUnrepairedTombstone, boolean onlyPurgeRepairedTombstones,
-                         boolean enforceStrictLiveness)
+                         RowPurger rowPurger)
     {
         this.nowInSec = nowInSec;
         this.purger = (timestamp, localDeletionTime) ->
                       !(onlyPurgeRepairedTombstones && localDeletionTime >= oldestUnrepairedTombstone)
                       && (localDeletionTime < gcBefore || ignoreGcGraceSeconds)
                       && getPurgeEvaluator().test(timestamp);
-        this.enforceStrictLiveness = enforceStrictLiveness;
+        this.rowPurger = rowPurger;
     }
 
     protected abstract LongPredicate getPurgeEvaluator();
@@ -102,14 +102,14 @@ public abstract class PurgeFunction extends Transformation<UnfilteredRowIterator
     protected Row applyToStatic(Row row)
     {
         updateProgress();
-        return row.purge(purger, nowInSec, enforceStrictLiveness);
+        return row.purge(purger, nowInSec, rowPurger);
     }
 
     @Override
     protected Row applyToRow(Row row)
     {
         updateProgress();
-        return row.purge(purger, nowInSec, enforceStrictLiveness);
+        return row.purge(purger, nowInSec, rowPurger);
     }
 
     @Override

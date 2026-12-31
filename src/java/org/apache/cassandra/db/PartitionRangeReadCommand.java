@@ -458,7 +458,7 @@ public class PartitionRangeReadCommand extends ReadCommand implements PartitionR
                                                                  limits(),
                                                                  cached,
                                                                  nowInSec(),
-                                                                 iter.metadata().enforceStrictLiveness()))
+                                                                 iter.metadata().rowPurger()))
                 {
                     // We won't use 'iter' so close it now.
                     iter.close();

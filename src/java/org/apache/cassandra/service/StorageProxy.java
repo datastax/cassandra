@@ -43,6 +43,7 @@ import javax.annotation.Nullable;
 
 import com.google.common.base.Preconditions;
 import com.google.common.cache.CacheLoader;
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -78,6 +79,7 @@ import org.apache.cassandra.db.partitions.PartitionIterators;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.db.rows.RowIterator;
+import org.apache.cassandra.db.rows.RowPurger;
 import org.apache.cassandra.db.view.ViewUtils;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.exceptions.CasWriteTimeoutException;
@@ -1472,18 +1474,25 @@ public class StorageProxy implements StorageProxyMBean
      * across all replicas.
      *
      * @param mutations the mutations to be applied across the replicas
+     * @param allReplicaMutations the mutations that go to every natural and pending replica of the view, as an
+     * ordinary write does, as DSE sends them
      * @param writeOptions describes desired write properties
      * @param baseComplete time from epoch in ms that the local base mutation was(or will be) completed
      * @param requestTime object holding times when request got enqueued and started execution
      */
-    public static void mutateMV(ByteBuffer dataKey, Collection<Mutation> mutations, WriteOptions writeOptions, AtomicLong baseComplete, Dispatcher.RequestTime requestTime)
+    public static void mutateMV(ByteBuffer dataKey,
+                                Collection<Mutation> mutations,
+                                Collection<Mutation> allReplicaMutations,
+                                WriteOptions writeOptions,
+                                AtomicLong baseComplete,
+                                Dispatcher.RequestTime requestTime)
             throws UnavailableException, OverloadedException, WriteTimeoutException
     {
         Tracing.trace("Determining replicas for mutation");
         final String localDataCenter = DatabaseDescriptor.getEndpointSnitch().getLocalDatacenter();
 
         long startTime = nanoTime();
-        String ks = mutations.iterator().next().getKeyspaceName();
+        String ks = Iterables.concat(mutations, allReplicaMutations).iterator().next().getKeyspaceName();
         ClientRequestsMetrics metrics = ClientRequestsMetricsProvider.instance.metrics(ks);
 
         try
@@ -1493,23 +1502,22 @@ public class StorageProxy implements StorageProxyMBean
 
             if (StorageService.instance.isStarting() || StorageService.instance.isJoining() || StorageService.instance.isMoving())
             {
-                BatchlogManager.store(Batch.createLocal(batchUUID, FBUtilities.timestampMicros(), mutations), writeOptions);
+                BatchlogManager.store(Batch.createLocal(batchUUID, FBUtilities.timestampMicros(), ImmutableList.copyOf(Iterables.concat(mutations, allReplicaMutations))), writeOptions);
             }
             else
             {
                 List<WriteResponseHandlerWrapper> wrappers = new ArrayList<>(mutations.size());
                 //non-local mutations rely on the base mutation commit-log entry for eventual consistency
                 Set<Mutation> nonLocalMutations = new HashSet<>(mutations);
+                nonLocalMutations.addAll(allReplicaMutations);
                 Token baseToken = StorageService.instance.getTokenMetadataForKeyspace(ks).partitioner.getToken(dataKey);
-
-                ConsistencyLevel consistencyLevel = ConsistencyLevel.ONE;
 
                 //Since the base -> view replication is 1:1 we only need to store the BL locally
                 ReplicaPlan.ForWrite replicaPlan = ReplicaPlans.forLocalBatchlogWrite();
-                BatchlogCleanup cleanup = new BatchlogCleanup(mutations.size(),
+                BatchlogCleanup cleanup = new BatchlogCleanup(mutations.size() + allReplicaMutations.size(),
                                                               () -> asyncRemoveFromBatchlog(replicaPlan, batchUUID, requestTime));
 
-                // add a handler for each mutation - includes checking availability, but doesn't initiate any writes, yet
+                // add a handler for each mutation, but don't initiate any writes yet
                 for (Mutation mutation : mutations)
                 {
                     String keyspaceName = mutation.getKeyspaceName();
@@ -1556,15 +1564,25 @@ public class StorageProxy implements StorageProxyMBean
                                                                                               EndpointsForToken.of(tk, pairedEndpoint.get()),
                                                                                               pendingReplicas);
                         wrappers.add(wrapViewBatchResponseHandler(mutation,
-                                                                  consistencyLevel,
-                                                                  consistencyLevel,
                                                                   liveAndDown,
                                                                   baseComplete,
-                                                                  WriteType.BATCH,
                                                                   cleanup,
                                                                   requestTime,
                                                                   metrics));
                     }
+                }
+
+                for (Mutation mutation : allReplicaMutations)
+                {
+                    ReplicaLayout.ForTokenWrite liveAndDown =
+                        ReplicaLayout.forTokenWriteLiveAndDown(Keyspace.open(mutation.getKeyspaceName()),
+                                                               mutation.key().getToken());
+                    wrappers.add(wrapViewBatchResponseHandler(mutation,
+                                                              liveAndDown,
+                                                              baseComplete,
+                                                              cleanup,
+                                                              requestTime,
+                                                              metrics));
                 }
 
                 // Apply to local batchlog memtable in this thread
@@ -1836,27 +1854,24 @@ public class StorageProxy implements StorageProxyMBean
     }
 
     /**
-     * Same as performWrites except does not initiate writes (but does perform availability checks).
-     * Keeps track of ViewWriteMetrics
+     * Same as performWrites except does not initiate writes.
+     * Keeps track of ViewWriteMetrics. The batchlog entry waits for every replica of {@code liveAndDown}.
      */
     private static WriteResponseHandlerWrapper wrapViewBatchResponseHandler(Mutation mutation,
-                                                                            ConsistencyLevel consistencyLevel,
-                                                                            ConsistencyLevel batchConsistencyLevel,
                                                                             ReplicaLayout.ForTokenWrite liveAndDown,
                                                                             AtomicLong baseComplete,
-                                                                            WriteType writeType,
                                                                             BatchlogResponseHandler.BatchlogCleanup cleanup,
                                                                             Dispatcher.RequestTime requestTime,
                                                                             ClientRequestsMetrics metrics)
     {
         Keyspace keyspace = Keyspace.open(mutation.getKeyspaceName());
-        ReplicaPlan.ForWrite replicaPlan = ReplicaPlans.forWrite(keyspace, consistencyLevel, liveAndDown, ReplicaPlans.writeAll);
+        ReplicaPlan.ForWrite replicaPlan = ReplicaPlans.forViewWrite(keyspace, liveAndDown);
         AbstractReplicationStrategy replicationStrategy = replicaPlan.replicationStrategy();
         AbstractWriteResponseHandler<IMutation> writeHandler = replicationStrategy.getWriteResponseHandler(replicaPlan, () -> {
             long delay = Math.max(0, currentTimeMillis() - baseComplete.get());
             metrics.viewWriteMetrics.viewWriteLatency.update(delay, MILLISECONDS);
-        }, writeType, mutation, requestTime);
-        BatchlogResponseHandler<IMutation> batchHandler = new ViewWriteMetricsWrapped(writeHandler, batchConsistencyLevel.blockFor(replicationStrategy), cleanup, requestTime, metrics);
+        }, WriteType.BATCH, mutation, requestTime);
+        BatchlogResponseHandler<IMutation> batchHandler = new ViewWriteMetricsWrapped(writeHandler, replicaPlan.liveAndDown().size(), cleanup, requestTime, metrics);
         return new WriteResponseHandlerWrapper(batchHandler, mutation);
     }
 
@@ -2641,11 +2656,11 @@ public class StorageProxy implements StorageProxyMBean
 
             // Note that the only difference between the command in a group must be the partition key on which
             // they applied.
-            boolean enforceStrictLiveness = group.queries.get(0).metadata().enforceStrictLiveness();
+            RowPurger rowPurger = group.queries.get(0).metadata().rowPurger();
             // If we have more than one command, then despite each read command honoring the limit, the total result
             // might not honor it and so we should enforce it
             if (group.queries.size() > 1)
-                result = group.limits().filter(result, group.nowInSec(), group.selectsFullPartition(), enforceStrictLiveness);
+                result = group.limits().filter(result, group.nowInSec(), group.selectsFullPartition(), rowPurger);
             return result;
         }
         catch (UnavailableException e)

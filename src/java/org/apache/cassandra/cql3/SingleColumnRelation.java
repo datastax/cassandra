@@ -214,14 +214,17 @@ public final class SingleColumnRelation extends Relation
     }
 
     @Override
-    protected Restriction newEQRestriction(TableMetadata table, VariableSpecifications boundNames, IndexHints indexHints)
+    protected Restriction newEQRestriction(TableMetadata table, VariableSpecifications boundNames, IndexRegistry indexRegistry, IndexHints indexHints)
     {
         ColumnMetadata columnDef = table.getExistingColumn(entity);
         if (mapKey == null)
         {
             Term term = toTerm(toReceivers(columnDef), value, table.keyspace, boundNames);
+            // a statement without indexes, as a view's filter, compares raw values
+            if (indexRegistry == null)
+                return new SingleColumnRestriction.EQRestriction(columnDef, term);
             // Leave the restriction as EQ if no analyzed index in backwards compatibility mode is present
-            IndexRegistry.EqBehaviorIndexes ebi = IndexRegistry.obtain(table).getEqBehavior(columnDef, indexHints);
+            IndexRegistry.EqBehaviorIndexes ebi = indexRegistry.getEqBehavior(columnDef, indexHints);
             // The primary key always has ambiguous EQ behavior and we have to defer to later logic to decide
             // whether the EQ is analayzed or not. This is a legacy behavior that "does the right thing" when
             // there is a fully restricted partition key or not.

@@ -94,7 +94,7 @@ public class DsePreflightToolTest extends OfflineToolUtils
         assertThat(report.findings).filteredOn(f -> f.severity == Finding.Severity.BLOCKING)
                                    .extracting(f -> f.code)
                                    .containsExactlyInAnyOrder("THRIFT", "COMPACT_STORAGE", "UNLOADABLE_CLASS",
-                                                              "ROW_LEVEL_ACCESS", "MATERIALIZED_VIEW",
+                                                              "ROW_LEVEL_ACCESS", "VIEW_BUILD",
                                                               "VIEW_TABLE_ROW");
         assertThat(report.node.hostId).isEqualTo(Dse51Fixtures.HOST_IDS.get(0).toString());
 

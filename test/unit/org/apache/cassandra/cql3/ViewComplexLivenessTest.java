@@ -137,11 +137,14 @@ public class ViewComplexLivenessTest extends ViewAbstractParameterizedTest
 
         Thread.sleep(5500); // after expired, before gc_grace_second
         cfs.forceMajorCompaction();// before ttl+gc_grace_second, strict-liveness ttled dead row remains
-        assertEquals(1, cfs.getLiveSSTables().size());
+        // the liveness of a row in DSE's format is a cell's, whose ttl counts towards gc_grace_second
+        if (!dseFormat)
+            assertEquals(1, cfs.getLiveSSTables().size());
         assertRowsIgnoringOrder(executeView("SELECT p, v1, v2 from %s"));
 
         Thread.sleep(5500); // after expired + gc_grace_second
-        assertEquals(1, cfs.getLiveSSTables().size()); // no auto compaction.
+        if (!dseFormat)
+            assertEquals(1, cfs.getLiveSSTables().size()); // no auto compaction.
 
         cfs.forceMajorCompaction(); // after gc grace second, no data left
         assertEquals(0, cfs.getLiveSSTables().size());

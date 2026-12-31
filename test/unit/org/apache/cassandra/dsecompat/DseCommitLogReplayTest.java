@@ -208,15 +208,14 @@ public class DseCommitLogReplayTest extends CQLTester
         assertThat(unknown).containsEntry(TableId.fromUUID(DseFixtures.NODESYNC_STATUS_TABLE_ID), 350)
                            .containsEntry(TableId.fromUUID(DseFixtures.ROLE_PERMISSIONS_TABLE_ID), 3)
                            .containsEntry(TableId.fromUUID(DseFixtures.NODESYNC_CHECKPOINTS_TABLE_ID), 175)
-                           // system_schema.edges, vertices and hidden_columns
+                           // system_schema.edges and vertices
                            .containsEntry(TableId.fromString("0fb31699-813e-336f-be0a-81c75670cbcc"), 2)
                            .containsEntry(TableId.fromString("17d1d931-9590-371b-ae20-ff78d3c9ca0c"), 2)
-                           .containsEntry(TableId.fromString("2461e8b2-8f6a-31a1-ac72-30b9cd9c6ca5"), 2)
                            // three tables of the test cluster's other keyspaces, created before the fixture keyspace
                            .containsEntry(TableId.fromString("1dcbe004-bb0f-11f1-91d0-b3b5fc586fca"), 1)
                            .containsEntry(TableId.fromString("1e795e11-bb0f-11f1-91d0-b3b5fc586fca"), 8)
                            .containsEntry(TableId.fromString("246701b0-bb0f-11f1-91d0-b3b5fc586fca"), 12)
-                           .hasSize(9);
+                           .hasSize(8);
     }
 
     /**
@@ -849,6 +848,7 @@ public class DseCommitLogReplayTest extends CQLTester
         tables.put("system_schema.columns", 5);
         tables.put("system_schema.dropped_columns", 3);
         tables.put("system_schema.functions", 2);
+        tables.put("system_schema.hidden_columns", 2);
         tables.put("system_schema.indexes", 3);
         tables.put("system_schema.keyspaces", 8);
         tables.put("system_schema.tables", 6);

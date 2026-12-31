@@ -20,7 +20,10 @@ package org.apache.cassandra.cql3;
 import java.util.ArrayList;
 import java.util.List;
 
+import javax.annotation.Nullable;
+
 import org.apache.cassandra.db.filter.IndexHints;
+import org.apache.cassandra.index.IndexRegistry;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.cql3.restrictions.Restriction;
 import org.apache.cassandra.cql3.statements.Bound;
@@ -175,19 +178,23 @@ public abstract class Relation
      *
      * @param table the Column Family meta data
      * @param boundNames the variables specification where to collect the bind variables
+     * @param indexRegistry the indexes the statement can use, or {@code null} if it uses none, as a view's filter
      * @param indexHints the query index hints, that should be considered for relation operators producing different
      * restrictions depending on the supporting indexes, such as EQ on analyzed columns.
      * @return the <code>Restriction</code> corresponding to this <code>Relation</code>
      * @throws InvalidRequestException if this <code>Relation</code> is not valid
      */
-    public final Restriction toRestriction(TableMetadata table, VariableSpecifications boundNames, IndexHints indexHints)
+    public final Restriction toRestriction(TableMetadata table,
+                                           VariableSpecifications boundNames,
+                                           @Nullable IndexRegistry indexRegistry,
+                                           IndexHints indexHints)
     {
         switch (relationType)
         {
             case EQ:
                 // EQ can be ambiguous between EQ and ANALYZER_MATCHES depending on the restriction and on indexes and
                 // their configuration (see equals_behaviour_when_analyzed for SAI)
-                return newEQRestriction(table, boundNames, indexHints);
+                return newEQRestriction(table, boundNames, indexRegistry, indexHints);
             case NEQ: return newNEQRestriction(table, boundNames);
             case LT: return newSliceRestriction(table, boundNames, Bound.END, false);
             case LTE: return newSliceRestriction(table, boundNames, Bound.END, true);
@@ -221,11 +228,15 @@ public abstract class Relation
      *
      * @param table the table metadata
      * @param boundNames the variables specification where to collect the bind variables
+     * @param indexRegistry the indexes the statement can use, or {@code null} if it uses none
      * @param indexHints the user-provided index hints, used to choose behaviour on analyzed columns
      * @return a new EQ restriction instance.
      * @throws InvalidRequestException if the relation cannot be converted into an EQ restriction.
      */
-    protected abstract Restriction newEQRestriction(TableMetadata table, VariableSpecifications boundNames, IndexHints indexHints);
+    protected abstract Restriction newEQRestriction(TableMetadata table,
+                                                    VariableSpecifications boundNames,
+                                                    @Nullable IndexRegistry indexRegistry,
+                                                    IndexHints indexHints);
 
     /**
      * Creates a new NEQ restriction instance.

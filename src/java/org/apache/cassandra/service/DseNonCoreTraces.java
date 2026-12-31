@@ -39,17 +39,15 @@ import org.apache.cassandra.schema.Schema;
 import org.apache.cassandra.schema.SchemaConstants;
 import org.apache.cassandra.schema.SchemaKeyspaceTables;
 import org.apache.cassandra.schema.TableMetadata;
-import org.apache.cassandra.schema.ViewMetadata;
 
 import static org.apache.cassandra.net.DseCompatRefusals.Reason.NOT_SUPPORTED;
 
 /**
  * Refuses the start of a node in a DSE compatibility mode on any trace of the DSE features this software does not
  * support: a workload other than Cassandra in this node's {@code nodes/local}, the keyspaces of DSE Graph, Analytics,
- * DSEFS, CFS and Advanced Replication, DSE Search indexes and {@code solr.data} directories, materialized views. It
- * runs once the schema is loaded and before the keyspaces are opened. In {@code DSE_5_1} also the keyspaces of DSE
- * 5.1's Analytics and Search and the keyspaces of a DSE 5.1 graph; the workloads of DSE 5.1 nodes are checked by the
- * preflight only.
+ * DSEFS, CFS and Advanced Replication, DSE Search indexes and {@code solr.data} directories. It runs once the schema is
+ * loaded and before the keyspaces are opened. In {@code DSE_5_1} also the keyspaces of DSE 5.1's Analytics and Search
+ * and the keyspaces of a DSE 5.1 graph; the workloads of DSE 5.1 nodes are checked by the preflight only.
  */
 public final class DseNonCoreTraces
 {
@@ -110,8 +108,6 @@ public final class DseNonCoreTraces
                     if (index.isCustom() && index.options.containsKey(IndexTarget.CUSTOM_INDEX_OPTION_NAME) &&
                         isSearchIndexClass(index.getIndexClassName()))
                         found.add("search index " + table.keyspace + '.' + table.name + '.' + index.name);
-            for (ViewMetadata view : keyspace.views)
-                found.add("materialized view " + view.keyspace() + '.' + view.name());
         }
         for (File directory : DatabaseDescriptor.getAllDataFileLocations())
             if (new File(directory, SOLR_DATA).isDirectory())

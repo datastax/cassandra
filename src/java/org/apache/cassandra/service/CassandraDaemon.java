@@ -602,6 +602,7 @@ public class CassandraDaemon
     public void verifyDseSchemaAtStartup() throws StartupException
     {
         DseNonCoreTraces.verifyAtStartup();
+        DseViews.verifyAtStartup();
         Dse51Compressors.verifyAtStartup();
         Dse51ColumnTypes.verifyAtStartup();
     }

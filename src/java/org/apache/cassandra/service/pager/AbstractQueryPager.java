@@ -45,7 +45,7 @@ abstract class AbstractQueryPager<T extends ReadQuery> implements QueryPager
     // the limits provided as a part of the query
     protected final DataLimits limits;
     protected final ProtocolVersion protocolVersion;
-    private final boolean enforceStrictLiveness;
+    private final RowPurger rowPurger;
 
     // This is the counter which was used for the last page we fetched. It can be used to obtain the number of
     // fetched rows or bytes.
@@ -76,7 +76,7 @@ abstract class AbstractQueryPager<T extends ReadQuery> implements QueryPager
         this.query = query;
         this.protocolVersion = protocolVersion;
         this.limits = query.limits();
-        this.enforceStrictLiveness = query.metadata().enforceStrictLiveness();
+        this.rowPurger = query.metadata().rowPurger();
 
         this.remaining = limits.count();
         this.remainingInPartition = limits.perPartitionCount();
@@ -192,7 +192,7 @@ abstract class AbstractQueryPager<T extends ReadQuery> implements QueryPager
 
         private PagerTransformation(DataLimits pageLimits, long nowInSec)
         {
-            this.counter = pageLimits.newCounter(nowInSec, true, query.selectsFullPartition(), enforceStrictLiveness);
+            this.counter = pageLimits.newCounter(nowInSec, true, query.selectsFullPartition(), rowPurger);
             lastCounter = this.counter;
 
             // Page limits are passed to the transformation for two reasons

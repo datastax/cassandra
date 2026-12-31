@@ -34,6 +34,7 @@ import org.apache.cassandra.db.*;
 import org.apache.cassandra.db.partitions.Partition;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.db.rows.RowPurger;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.schema.CachingParams;
@@ -329,7 +330,7 @@ public class CompactionsPurgeTest
         Keyspace keyspace = Keyspace.open(KEYSPACE2);
         String cfName = "Standard1";
         ColumnFamilyStore cfs = keyspace.getColumnFamilyStore(cfName);
-        final boolean enforceStrictLiveness = cfs.metadata().enforceStrictLiveness();
+        final RowPurger rowPurger = cfs.metadata().rowPurger();
         String key3 = "key3";
 
         // inserts
@@ -365,7 +366,7 @@ public class CompactionsPurgeTest
         Partition partition = Util.getOnlyPartitionUnfiltered(Util.cmd(cfs, key3).build());
         assertEquals(2, partition.rowCount());
         for (Row row : partition.rows())
-            assertFalse(row.hasLiveData(FBUtilities.nowInSeconds(), enforceStrictLiveness));
+            assertFalse(row.hasLiveData(FBUtilities.nowInSeconds(), rowPurger));
     }
 
     @Test

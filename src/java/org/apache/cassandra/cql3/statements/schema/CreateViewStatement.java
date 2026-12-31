@@ -159,7 +159,7 @@ public final class CreateViewStatement extends AlterSchemaStatement
             throw new AlreadyExistsException(keyspaceName, viewName);
         }
 
-        // the in-place upgrade from DSE does not support materialized views: refused in a DSE mode, allow_ddl or not
+        // a DSE mode creates no view, allow_ddl or not: DSE nodes keep their own schema
         if (DseCompat.enabled())
             DseUpgradeGuards.refuseMaterializedView();
 

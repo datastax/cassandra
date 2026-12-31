@@ -19,6 +19,7 @@
 package org.apache.cassandra.cql3;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.stream.Collectors;
 
 import org.junit.Before;
@@ -27,6 +28,8 @@ import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 
 import com.datastax.driver.core.ResultSet;
+import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.view.DseFormatViews;
 import org.apache.cassandra.transport.ProtocolVersion;
 
 @Ignore
@@ -36,12 +39,18 @@ public abstract class ViewAbstractParameterizedTest extends ViewAbstractTest
     @Parameterized.Parameter
     public ProtocolVersion version;
 
-    @Parameterized.Parameters()
-    public static Collection<Object[]> versions()
+    // whether the views have DSE's format
+    @Parameterized.Parameter(1)
+    public boolean dseFormat;
+
+    @Parameterized.Parameters(name = "version={0}, dseFormat={1}")
+    public static Collection<Object[]> parameters()
     {
-        return ProtocolVersion.SUPPORTED.stream()
-                                        .map(v -> new Object[]{v})
-                                        .collect(Collectors.toList());
+        List<Object[]> parameters = ProtocolVersion.SUPPORTED.stream()
+                                                             .map(v -> new Object[]{ v, false })
+                                                             .collect(Collectors.toList());
+        parameters.add(new Object[]{ ProtocolVersion.CURRENT, true });
+        return parameters;
     }
 
     @Before
@@ -51,6 +60,22 @@ public abstract class ViewAbstractParameterizedTest extends ViewAbstractTest
         super.beforeTest();
 
         executeNet("USE " + keyspace());
+    }
+
+    @Override
+    protected String createView(String viewName, String query)
+    {
+        String view = super.createView(viewName, query);
+        if (dseFormat)
+        {
+            DseFormatViews.toDseFormat(KEYSPACE, view);
+            // the rows of the base table get the cells of the format
+            Keyspace keyspace = Keyspace.open(KEYSPACE);
+            keyspace.getColumnFamilyStore(view).truncateBlocking();
+            keyspace.viewManager.getByName(view).forceRebuild();
+            waitForViewBuild(view);
+        }
+        return view;
     }
 
     @Override

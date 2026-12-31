@@ -491,7 +491,7 @@ public final class JsonTransformer
             else
             {
                 json.writeFieldName("value");
-                json.writeRawValue(cellType.toJSONString(cell.value(), cell.accessor(), ProtocolVersion.CURRENT));
+                json.writeRawValue(valueJson(cellType, cell));
             }
             if (liveInfo.isEmpty() || cell.timestamp() != liveInfo.timestamp())
             {
@@ -609,6 +609,23 @@ public final class JsonTransformer
                 e.printStackTrace();
                 System.exit(1);
             }
+        }
+    }
+
+    /**
+     * An empty value its type can't read, as a hidden cell of a view in DSE's format has, prints as an empty string.
+     */
+    private static <V> String valueJson(AbstractType<?> type, Cell<V> cell)
+    {
+        try
+        {
+            return type.toJSONString(cell.value(), cell.accessor(), ProtocolVersion.CURRENT);
+        }
+        catch (RuntimeException e)
+        {
+            if (cell.valueSize() == 0)
+                return "\"\"";
+            throw e;
         }
     }
 }

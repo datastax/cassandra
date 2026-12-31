@@ -25,6 +25,7 @@ public class SchemaKeyspaceTables
     public static final String TABLES = "tables";
     public static final String COLUMNS = "columns";
     public static final String COLUMN_MASKS = "column_masks";
+    public static final String HIDDEN_COLUMNS = "hidden_columns";
     public static final String DROPPED_COLUMNS = "dropped_columns";
     public static final String TRIGGERS = "triggers";
     public static final String VIEWS = "views";
@@ -48,6 +49,7 @@ public class SchemaKeyspaceTables
      */
     public static final ImmutableList<String> ALL = ImmutableList.of(COLUMN_MASKS,
                                                                      COLUMNS,
+                                                                     HIDDEN_COLUMNS,
                                                                      DROPPED_COLUMNS,
                                                                      TRIGGERS,
                                                                      TYPES,

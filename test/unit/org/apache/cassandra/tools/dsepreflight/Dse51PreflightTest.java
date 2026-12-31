@@ -317,8 +317,8 @@ public class Dse51PreflightTest
         assertThat(run.messages("PENDING_HINTS"))
         .contains(Dse51Fixtures.HOST_IDS.get(2) + " (127.0.51.13, DSE): 1 file(s)");
         assertThat(report.inputs.get("commitlog_segments_by_version")).isEqualTo(Map.of("6", 1));
-        assertThat(run.messages("SSTABLES_ONLY")).startsWith("system.local, system.peers, system_schema and " +
-                                                             "system_auth are read");
+        assertThat(run.messages("SSTABLES_ONLY")).startsWith("system.local, system.peers, system_schema, system_auth " +
+                                                             "and system.built_views are read");
         // system and system_schema, which DSE 5.1 lists in its schema, are left out
         List<Object> keyspaceNames = new ArrayList<>((List<?>) schemaSummary(run, "keyspace_names"));
         assertThat(keyspaceNames).doesNotContain("system", "system_schema").contains("system_auth", "test_ks");
@@ -1074,19 +1074,20 @@ public class Dse51PreflightTest
     }
 
     /**
-     * Node 1's schema as DSE 5.1.51 left it: its two compact tables, its SASI index, its table restricted to rows, its
-     * two views and the row of system_schema.tables a failed UNRESTRICT ROWS on a view left there, each blocking.
+     * Node 1's schema as DSE 5.1.51 left it: its two compact tables, its SASI index, its table and view restricted to
+     * rows, its two views without their built markers (system.built_views was not captured) and the row of
+     * system_schema.tables a failed UNRESTRICT ROWS on a view left there, each blocking.
      */
     @Test
     public void theSchemaAsDseLeftItBlocks() throws IOException
     {
         Dse51NodeFixture node = schemaAsCaptured();
         Map<String, String> before = node.fingerprint();
-        DsePreflightTest.Run run = assertBlocked(run(node), SchemaInspector.MATERIALIZED_VIEW);
+        DsePreflightTest.Run run = assertBlocked(run(node), SchemaInspector.VIEW_BUILD);
         assertThat(node.fingerprint()).isEqualTo(before);
         assertThat(run.codes(Finding.Severity.BLOCKING))
         .containsExactlyInAnyOrder("COMPACT_STORAGE", "UNLOADABLE_CLASS", "ROW_LEVEL_ACCESS",
-                                   SchemaInspector.MATERIALIZED_VIEW, "VIEW_TABLE_ROW");
+                                   SchemaInspector.VIEW_BUILD, "VIEW_TABLE_ROW");
         // DSE's own compact tables of the system keyspace are left out
         assertThat(run.messages("COMPACT_STORAGE"))
         .isEqualTo("tables with COMPACT STORAGE: test_ks.compact_dense (flags [dense]), test_ks.compact_static " +
@@ -1096,11 +1097,11 @@ public class Dse51PreflightTest
         assertThat(run.report.findings).filteredOn(f -> f.code.equals("ROW_LEVEL_ACCESS") &&
                                                         f.severity == Finding.Severity.BLOCKING)
                                        .extracting(f -> f.message)
-                                       .containsExactly("tables restricted to rows by DSE row-level access control " +
-                                                        "(DSE_RLACA): test_ks.rlac");
-        assertThat(run.messages(SchemaInspector.MATERIALIZED_VIEW))
-        .isEqualTo("materialized views: test_ks.rlac_by_v (base table test_ks.rlac), test_ks.wide_by_v (base table " +
-                   "test_ks.wide)");
+                                       .containsExactly("tables and views restricted to rows by DSE row-level access " +
+                                                        "control (DSE_RLACA): test_ks.rlac, test_ks.rlac_by_v");
+        assertThat(run.messages(SchemaInspector.VIEW_BUILD))
+        .isEqualTo("materialized views not built on this node: test_ks.rlac_by_v (base table test_ks.rlac), " +
+                   "test_ks.wide_by_v (base table test_ks.wide)");
         assertThat(run.messages("VIEW_TABLE_ROW"))
         .isEqualTo("rows of system_schema.tables of a materialized view: test_ks.rlac_by_v (view test_ks.rlac_by_v)");
         // the row is not counted nor checked as a table
@@ -1131,8 +1132,8 @@ public class Dse51PreflightTest
         assertThat(run.report.findings).filteredOn(f -> f.code.equals("ROW_LEVEL_ACCESS") &&
                                                         f.severity == Finding.Severity.BLOCKING)
                                        .extracting(f -> f.message)
-                                       .containsExactly("tables restricted to rows by DSE row-level access control " +
-                                                        "(DSE_RLACA): test_ks.rlac");
+                                       .containsExactly("tables and views restricted to rows by DSE row-level access " +
+                                                        "control (DSE_RLACA): test_ks.rlac, test_ks.rlac_by_v");
         assertThat(schemaSummary(run, "tables")).isEqualTo(userTableRows(node) - 1);
     }
 

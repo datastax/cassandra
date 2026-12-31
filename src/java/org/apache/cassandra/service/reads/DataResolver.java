@@ -40,6 +40,7 @@ import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterators;
 import org.apache.cassandra.db.rows.RangeTombstoneMarker;
 import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.db.rows.RowPurger;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.db.rows.UnfilteredRowIterators;
 import org.apache.cassandra.db.transform.EmptyPartitionsDiscarder;
@@ -63,7 +64,7 @@ import static com.google.common.collect.Iterables.*;
 
 public class DataResolver<E extends Endpoints<E>, P extends ReplicaPlan.ForRead<E, P>> extends ResponseResolver<E, P>
 {
-    private final boolean enforceStrictLiveness;
+    private final RowPurger rowPurger;
     private final ReadRepair<E, P> readRepair;
     private final boolean trackRepairedStatus;
     protected final QueryInfoTracker.ReadTracker readTracker;
@@ -80,7 +81,7 @@ public class DataResolver<E extends Endpoints<E>, P extends ReplicaPlan.ForRead<
     public DataResolver(ReadCommand command, Supplier<? extends P> replicaPlan, ReadRepair<E, P> readRepair, Dispatcher.RequestTime requestTime, boolean trackRepairedStatus, QueryInfoTracker.ReadTracker readTracker)
     {
         super(command, replicaPlan, requestTime);
-        this.enforceStrictLiveness = command.metadata().enforceStrictLiveness();
+        this.rowPurger = command.metadata().rowPurger();
         this.readRepair = readRepair;
         this.trackRepairedStatus = trackRepairedStatus;
         this.readTracker = readTracker;
@@ -172,7 +173,7 @@ public class DataResolver<E extends Endpoints<E>, P extends ReplicaPlan.ForRead<
             this.mergedResultCounter = command.limits().newCounter(command.nowInSec(),
                                                                    true,
                                                                    command.selectsFullPartition(),
-                                                                   enforceStrictLiveness);
+                                                                   rowPurger);
 
             // In case of top-k query, do not trim reconciled rows here because QueryPlan#postProcessor() needs to compare all rows
             if (command.isTopK())
@@ -342,7 +343,7 @@ public class DataResolver<E extends Endpoints<E>, P extends ReplicaPlan.ForRead<
         {
             merged = Transformation.apply(merged, new ReadTrackingTransformation(resolveReadTracker));
         }
-        Filter filter = new Filter(command.nowInSec(), command.metadata().enforceStrictLiveness());
+        Filter filter = new Filter(command.nowInSec(), command.metadata().rowPurger());
         FilteredPartitions filtered = FilteredPartitions.filter(merged, filter);
 
         PartitionIterator counted = preCountFilter == null

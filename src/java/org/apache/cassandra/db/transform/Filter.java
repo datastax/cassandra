@@ -26,12 +26,12 @@ import org.apache.cassandra.db.rows.*;
 public final class Filter extends Transformation
 {
     private final long nowInSec;
-    private final boolean enforceStrictLiveness;
+    private final RowPurger rowPurger;
 
-    public Filter(long nowInSec, boolean enforceStrictLiveness)
+    public Filter(long nowInSec, RowPurger rowPurger)
     {
         this.nowInSec = nowInSec;
-        this.enforceStrictLiveness = enforceStrictLiveness;
+        this.rowPurger = rowPurger;
     }
 
     @Override
@@ -49,14 +49,14 @@ public final class Filter extends Transformation
         if (row.isEmpty())
             return Rows.EMPTY_STATIC_ROW;
 
-        row = row.purge(DeletionPurger.PURGE_ALL, nowInSec, enforceStrictLiveness);
+        row = row.purge(DeletionPurger.PURGE_ALL, nowInSec, rowPurger);
         return row == null ? Rows.EMPTY_STATIC_ROW : row;
     }
 
     @Override
     protected Row applyToRow(Row row)
     {
-        return row.purge(DeletionPurger.PURGE_ALL, nowInSec, enforceStrictLiveness);
+        return row.purge(DeletionPurger.PURGE_ALL, nowInSec, rowPurger);
     }
 
     @Override

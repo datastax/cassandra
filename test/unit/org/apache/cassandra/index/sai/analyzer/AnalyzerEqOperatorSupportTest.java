@@ -19,10 +19,12 @@ package org.apache.cassandra.index.sai.analyzer;
 import org.junit.Before;
 import org.junit.Test;
 
+import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.conditions.ColumnCondition;
 import org.apache.cassandra.cql3.restrictions.SingleColumnRestriction;
 import org.apache.cassandra.cql3.restrictions.StatementRestrictions;
+import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.sai.SAITester;
 import org.apache.cassandra.service.ClientWarn;
@@ -30,6 +32,7 @@ import org.assertj.core.api.Assertions;
 import org.assertj.core.api.ListAssert;
 
 import static java.lang.String.format;
+import static org.apache.cassandra.config.CassandraRelevantProperties.MV_ALLOW_FILTERING_NONKEY_COLUMNS_UNSAFE;
 import static org.apache.cassandra.index.sai.analyzer.AnalyzerEqOperatorSupport.EQ_RESTRICTION_ON_ANALYZED_WARNING;
 import static org.apache.cassandra.index.sai.analyzer.AnalyzerEqOperatorSupport.LWT_CONDITION_ON_ANALYZED_WARNING;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -451,6 +454,129 @@ public class AnalyzerEqOperatorSupportTest extends SAITester
             .isInstanceOf(InvalidRequestException.class)
             .hasMessageContaining(String.format(SingleColumnRestriction.AnalyzerMatchesRestriction.CANNOT_BE_RESTRICTED_BY_CLUSTERING_ERROR, "z"));
         });
+    }
+
+    /**
+     * A materialized view's filter compares raw values with = and IN, also on a column with an analyzed index.
+     */
+    @Test
+    public void testMaterializedViewFilter()
+    {
+        boolean enabled = DatabaseDescriptor.getMaterializedViewsEnabled();
+        DatabaseDescriptor.setMaterializedViewsEnabled(true);
+        try (WithProperties properties = new WithProperties().set(MV_ALLOW_FILTERING_NONKEY_COLUMNS_UNSAFE, true))
+        {
+            // the index before the views, with a row the view builder adds
+            execute("INSERT INTO %s (k, v) VALUES (1, 'Quick fox')");
+            createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex' " +
+                        "WITH OPTIONS = {'case_sensitive': false}");
+            String keyView = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, v FROM %s " +
+                                        "WHERE k IS NOT NULL AND v = 'Quick fox' PRIMARY KEY (v, k)");
+            String eqView = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, v FROM %s " +
+                                       "WHERE k IS NOT NULL AND v = 'Quick fox' PRIMARY KEY (k)");
+            String inView = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, v FROM %s " +
+                                       "WHERE k IS NOT NULL AND v IN ('Quick fox', 'Lazy fox') PRIMARY KEY (k)");
+            assertViewFilter(keyView, eqView, inView);
+
+            // the index after the views
+            createTable("CREATE TABLE %s (k int PRIMARY KEY, v text)");
+            keyView = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, v FROM %s " +
+                                 "WHERE k IS NOT NULL AND v = 'Quick fox' PRIMARY KEY (v, k)");
+            eqView = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, v FROM %s " +
+                                "WHERE k IS NOT NULL AND v = 'Quick fox' PRIMARY KEY (k)");
+            inView = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, v FROM %s " +
+                                "WHERE k IS NOT NULL AND v IN ('Quick fox', 'Lazy fox') PRIMARY KEY (k)");
+            createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex' " +
+                        "WITH OPTIONS = {'case_sensitive': false}");
+            execute("INSERT INTO %s (k, v) VALUES (1, 'Quick fox')");
+            assertViewFilter(keyView, eqView, inView);
+        }
+        finally
+        {
+            DatabaseDescriptor.setMaterializedViewsEnabled(enabled);
+        }
+    }
+
+    /**
+     * A materialized view whose restrictions an index on a clustering column could serve, IN on part of the partition
+     * key and = on that column, keeps its base writes and rows when the index is created after or before it.
+     */
+    @Test
+    public void testMaterializedViewWithIndexOnRestrictedClustering()
+    {
+        boolean enabled = DatabaseDescriptor.getMaterializedViewsEnabled();
+        DatabaseDescriptor.setMaterializedViewsEnabled(true);
+        try
+        {
+            createTable("CREATE TABLE %s (a int, b int, c int, v int, PRIMARY KEY ((a, b), c))");
+            String view = "CREATE MATERIALIZED VIEW %s AS SELECT a, b, c FROM %s WHERE a IN (1, 2) AND b IS NOT NULL " +
+                          "AND c = 7 PRIMARY KEY (c, a, b)";
+            String before = createView(view);
+            execute("INSERT INTO %s (a, b, c, v) VALUES (1, 1, 7, 0)");
+            execute("INSERT INTO %s (a, b, c, v) VALUES (1, 1, 8, 0)");
+            createIndex("CREATE CUSTOM INDEX ON %s(c) USING 'StorageAttachedIndex'");
+            String after = createView(view);
+            execute("INSERT INTO %s (a, b, c, v) VALUES (2, 1, 7, 0)");
+            execute("INSERT INTO %s (a, b, c, v) VALUES (3, 1, 7, 0)");
+            for (String name : new String[]{ before, after })
+                assertRowsIgnoringOrder(execute(format("SELECT a, b FROM %s.%s", KEYSPACE, name)),
+                                        row(1, 1),
+                                        row(2, 1));
+        }
+        finally
+        {
+            DatabaseDescriptor.setMaterializedViewsEnabled(enabled);
+        }
+    }
+
+    /**
+     * A materialized view's build and its filter on a clustering column compare raw values, also values that an index
+     * analyzer makes no terms of.
+     */
+    @Test
+    public void testMaterializedViewFilterWithStopWord()
+    {
+        boolean enabled = DatabaseDescriptor.getMaterializedViewsEnabled();
+        DatabaseDescriptor.setMaterializedViewsEnabled(true);
+        try (WithProperties properties = new WithProperties().set(MV_ALLOW_FILTERING_NONKEY_COLUMNS_UNSAFE, true))
+        {
+            createTable("CREATE TABLE %s (k int, b int, c text, v text, PRIMARY KEY (k, b, c))");
+            createIndex("CREATE CUSTOM INDEX ON %s(c) USING 'StorageAttachedIndex' " +
+                        "WITH OPTIONS = {'index_analyzer': 'english'}");
+            createIndex("CREATE CUSTOM INDEX ON %s(v) USING 'StorageAttachedIndex' " +
+                        "WITH OPTIONS = {'index_analyzer': 'english'}");
+            execute("INSERT INTO %s (k, b, c, v) VALUES (1, 1, 'a', 'the')");
+            execute("INSERT INTO %s (k, b, c, v) VALUES (2, 1, 'the', 'a')");
+            String regularView = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, b, c, v FROM %s " +
+                                            "WHERE k IS NOT NULL AND b IS NOT NULL AND c IS NOT NULL AND v = 'the' " +
+                                            "PRIMARY KEY (k, b, c)");
+            String clusteringView = createView("CREATE MATERIALIZED VIEW %s AS SELECT k, b, c FROM %s " +
+                                               "WHERE k IS NOT NULL AND b IS NOT NULL AND c = 'the' " +
+                                               "PRIMARY KEY (k, b, c)");
+            execute("INSERT INTO %s (k, b, c, v) VALUES (3, 1, 'a', 'the')");
+            execute("INSERT INTO %s (k, b, c, v) VALUES (4, 1, 'the', 'a')");
+
+            assertRowsIgnoringOrder(execute(format("SELECT k FROM %s.%s", KEYSPACE, regularView)), row(1), row(3));
+            assertRowsIgnoringOrder(execute(format("SELECT k FROM %s.%s", KEYSPACE, clusteringView)), row(2), row(4));
+        }
+        finally
+        {
+            DatabaseDescriptor.setMaterializedViewsEnabled(enabled);
+        }
+    }
+
+    private void assertViewFilter(String keyView, String eqView, String inView)
+    {
+        execute("INSERT INTO %s (k, v) VALUES (2, 'quick fox')");
+        execute("INSERT INTO %s (k, v) VALUES (3, 'Lazy fox')");
+        execute("INSERT INTO %s (k, v) VALUES (4, 'lazy fox')");
+
+        assertRows(execute(format("SELECT k FROM %s.%s", KEYSPACE, keyView)), row(1));
+        assertRows(execute(format("SELECT k FROM %s.%s", KEYSPACE, eqView)), row(1));
+        assertRowsIgnoringOrder(execute(format("SELECT k FROM %s.%s", KEYSPACE, inView)), row(1), row(3));
+
+        // the base table's queries keep their analyzed =
+        assertRowsIgnoringOrder(execute("SELECT k FROM %s WHERE v = 'quick fox'"), row(1), row(2));
     }
 
     private String createCaseInsensitiveIndexString(String column, AnalyzerEqOperatorSupport.Value eqBehaviour)

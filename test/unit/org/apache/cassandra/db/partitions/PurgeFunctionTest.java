@@ -55,7 +55,7 @@ public final class PurgeFunctionTest
         {
             private WithoutPurgeableTombstones()
             {
-                super(FBUtilities.nowInSeconds(), gcBefore, Integer.MAX_VALUE, false, false);
+                super(FBUtilities.nowInSeconds(), gcBefore, Integer.MAX_VALUE, false, RowPurger.PURGE_EMPTY_ROWS);
             }
 
             protected LongPredicate getPurgeEvaluator()

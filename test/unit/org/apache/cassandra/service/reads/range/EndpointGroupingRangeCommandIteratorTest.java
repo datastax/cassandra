@@ -36,6 +36,7 @@ import org.apache.cassandra.db.PartitionPosition;
 import org.apache.cassandra.db.PartitionRangeReadCommand;
 import org.apache.cassandra.db.RowUpdateBuilder;
 import org.apache.cassandra.db.filter.DataLimits;
+import org.apache.cassandra.db.rows.RowPurger;
 import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.exceptions.ConfigurationException;
@@ -138,7 +139,7 @@ public class EndpointGroupingRangeCommandIteratorTest extends CQLTester
     private static EndpointGroupingCoordinator endpointGroupingCoordinator(PartitionRangeReadCommand command, int concurrencyFactor, ReadTracker readTracker)
     {
         CloseableIterator<ReplicaPlan.ForRangeRead> replicaPlans = replicaPlanIterator(command);
-        DataLimits.Counter counter = DataLimits.NONE.newCounter(command.nowInSec(), true, command.selectsFullPartition(), true);
+        DataLimits.Counter counter = DataLimits.NONE.newCounter(command.nowInSec(), true, command.selectsFullPartition(), RowPurger.PURGE_ROWS_WITH_EMPTY_PRIMARY_KEY);
         return new EndpointGroupingCoordinator(command, counter, replicaPlans, concurrencyFactor, Dispatcher.RequestTime.forImmediateExecution(), readTracker);
     }
 

@@ -130,7 +130,11 @@ public class ViewComplexUpdatesTest extends ViewAbstractParameterizedTest
         assertRowsIgnoringOrder(execute("SELECT * from %s WHERE c = ? AND p = ?", 0, 0), row(0, 0, null, 1));
         assertRowsIgnoringOrder(executeView("SELECT * from %s WHERE c = ? AND p = ?", 0, 0), row(0, 0));
 
-        assertInvalidMessage(String.format("Cannot drop column v2 on base table %s with materialized views", baseTable), "ALTER TABLE %s DROP v2");
+        // DSE's format has its own rules, see DseFormatViewDdlTest
+        if (!dseFormat)
+            assertInvalidMessage(String.format("Cannot drop column v2 on base table %s with materialized views",
+                                               baseTable),
+                                 "ALTER TABLE %s DROP v2");
         // // drop unselected base column, unselected metadata should be removed, thus view row is dead
         // updateView("ALTER TABLE %s DROP v2");
         // assertRowsIgnoringOrder(execute("SELECT * from %s WHERE c = ? AND p = ?", 0, 0));
@@ -189,7 +193,11 @@ public class ViewComplexUpdatesTest extends ViewAbstractParameterizedTest
         assertRowsIgnoringOrder(execute("SELECT k,c,a,b from %s"), row(1, 1, null, null));
         assertRowsIgnoringOrder(executeView("SELECT * from %s"), row(1, 1, null, null));
 
-        assertInvalidMessage(String.format("Cannot drop column m on base table %s with materialized views", baseTable), "ALTER TABLE %s DROP m");
+        // DSE's format has its own rules, see DseFormatViewDdlTest
+        if (!dseFormat)
+            assertInvalidMessage(String.format("Cannot drop column m on base table %s with materialized views",
+                                               baseTable),
+                                 "ALTER TABLE %s DROP m");
         // executeNet(version, "ALTER TABLE %s DROP m");
         // ks.getColumnFamilyStore(mv).forceMajorCompaction();
         // assertRowsIgnoringOrder(execute("SELECT k,c,a,b from %s WHERE k = 1 AND c = 1"));
@@ -307,6 +315,10 @@ public class ViewComplexUpdatesTest extends ViewAbstractParameterizedTest
         assertRowsIgnoringOrder(executeView("SELECT k,a,b from %s"), row(1, 1, 2));
         assertRowsIgnoringOrder(execute("SELECT k,a,b from %s"), row(1, 1, 2));
 
-        assertInvalidMessage(String.format("Cannot drop column a on base table %s with materialized views", baseTable), "ALTER TABLE %s DROP a");
+        // DSE's format has its own rules, see DseFormatViewDdlTest
+        if (!dseFormat)
+            assertInvalidMessage(String.format("Cannot drop column a on base table %s with materialized views",
+                                               baseTable),
+                                 "ALTER TABLE %s DROP a");
     }
 }

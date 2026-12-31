@@ -31,6 +31,16 @@ import org.apache.cassandra.db.marshal.UserType;
 
 public final class ViewMetadata implements SchemaElement
 {
+    /**
+     * The format of a view, as DSE records it in {@code system_schema.views.version}: {@link #V0} for the views this
+     * release creates and those DSE 6.0 and earlier created, which follow Apache Cassandra's rules; {@link #V1} for the
+     * views DSE 6.7 and later created, which have hidden columns and DSE's rules for the liveness of their rows.
+     */
+    public enum Version
+    {
+        V0, V1
+    }
+
     public final TableId baseTableId;
     public final String baseTableName;
 
@@ -38,6 +48,8 @@ public final class ViewMetadata implements SchemaElement
     public final TableMetadata metadata;
 
     public final WhereClause whereClause;
+
+    public final Version version;
 
     /**
      * @param baseTableId       Internal ID of the table which this view is based off of
@@ -49,11 +61,30 @@ public final class ViewMetadata implements SchemaElement
                         WhereClause whereClause,
                         TableMetadata metadata)
     {
+        this(baseTableId, baseTableName, includeAllColumns, whereClause, metadata, Version.V0);
+    }
+
+    public ViewMetadata(TableId baseTableId,
+                        String baseTableName,
+                        boolean includeAllColumns,
+                        WhereClause whereClause,
+                        TableMetadata metadata,
+                        Version version)
+    {
         this.baseTableId = baseTableId;
         this.baseTableName = baseTableName;
         this.includeAllColumns = includeAllColumns;
         this.whereClause = whereClause;
         this.metadata = metadata;
+        this.version = version;
+    }
+
+    /**
+     * Whether this is a view in DSE's format (see {@link Version#V1}).
+     */
+    public boolean isDseFormat()
+    {
+        return version == Version.V1;
     }
 
     public String keyspace()
@@ -76,7 +107,7 @@ public final class ViewMetadata implements SchemaElement
 
     public ViewMetadata copy(TableMetadata newMetadata)
     {
-        return new ViewMetadata(baseTableId, baseTableName, includeAllColumns, whereClause, newMetadata);
+        return new ViewMetadata(baseTableId, baseTableName, includeAllColumns, whereClause, newMetadata, version);
     }
 
     public TableMetadata baseTableMetadata()
@@ -97,12 +128,13 @@ public final class ViewMetadata implements SchemaElement
         return baseTableId.equals(other.baseTableId)
             && includeAllColumns == other.includeAllColumns
             && whereClause.equals(other.whereClause)
+            && version == other.version
             && metadata.equals(other.metadata);
     }
 
     Optional<Difference> compare(ViewMetadata other)
     {
-        if (!baseTableId.equals(other.baseTableId) || includeAllColumns != other.includeAllColumns || !whereClause.equals(other.whereClause))
+        if (!baseTableId.equals(other.baseTableId) || includeAllColumns != other.includeAllColumns || !whereClause.equals(other.whereClause) || version != other.version)
             return Optional.of(Difference.SHALLOW);
 
         return metadata.compare(other.metadata);
@@ -115,6 +147,7 @@ public final class ViewMetadata implements SchemaElement
                .append(baseTableId)
                .append(includeAllColumns)
                .append(whereClause)
+               .append(version)
                .append(metadata)
                .toHashCode();
     }
@@ -127,6 +160,7 @@ public final class ViewMetadata implements SchemaElement
                .append("baseTableName", baseTableName)
                .append("includeAllColumns", includeAllColumns)
                .append("whereClause", whereClause)
+               .append("version", version)
                .append("metadata", metadata)
                .toString();
     }
@@ -149,7 +183,8 @@ public final class ViewMetadata implements SchemaElement
                                 baseTableName,
                                 includeAllColumns,
                                 whereClause.renameIdentifier(from, to),
-                                metadata.unbuild().renamePrimaryKeyColumn(from, to).build());
+                                metadata.unbuild().renamePrimaryKeyColumn(from, to).build(),
+                                version);
     }
 
     public ViewMetadata withAddedRegularColumn(ColumnMetadata column)
@@ -158,7 +193,8 @@ public final class ViewMetadata implements SchemaElement
                                 baseTableName,
                                 includeAllColumns,
                                 whereClause,
-                                metadata.unbuild().addColumn(column).build());
+                                metadata.unbuild().addColumn(column).build(),
+                                version);
     }
 
     public ViewMetadata withNewColumnMask(ColumnIdentifier name, @Nullable ColumnMask mask)
@@ -167,7 +203,8 @@ public final class ViewMetadata implements SchemaElement
                                 baseTableName,
                                 includeAllColumns,
                                 whereClause,
-                                metadata.unbuild().alterColumnMask(name, mask).build());
+                                metadata.unbuild().alterColumnMask(name, mask).build(),
+                                version);
     }
 
     public void appendCqlTo(CqlBuilder builder,

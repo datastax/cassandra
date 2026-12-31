@@ -46,13 +46,9 @@ public abstract class AbstractRow implements Row
     }
 
     @Override
-    public boolean hasLiveData(long nowInSec, boolean enforceStrictLiveness)
+    public boolean hasLiveData(long nowInSec, RowPurger rowPurger)
     {
-        if (primaryKeyLivenessInfo().isLive(nowInSec))
-            return true;
-        else if (enforceStrictLiveness)
-            return false;
-        return Iterables.any(cells(), cell -> cell.isLive(nowInSec));
+        return rowPurger.hasLiveData(this, nowInSec);
     }
 
     public boolean isStatic()

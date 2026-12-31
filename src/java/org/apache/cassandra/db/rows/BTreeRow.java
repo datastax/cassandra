@@ -483,20 +483,24 @@ public class BTreeRow extends AbstractRow
              : new BTreeRow(clustering, primaryKeyLivenessInfo, Deletion.regular(newDeletion), btree, Long.MIN_VALUE);
     }
 
-    public Row purge(DeletionPurger purger, long nowInSec, boolean enforceStrictLiveness)
+    public Row purge(DeletionPurger purger, long nowInSec, RowPurger rowPurger)
     {
+        if (rowPurger.shouldPurgeRow(purger, this, nowInSec))
+            return null;
+
         if (!hasDeletion(nowInSec))
             return this;
 
         LivenessInfo newInfo = purger.shouldPurge(primaryKeyLivenessInfo, nowInSec) ? LivenessInfo.EMPTY : primaryKeyLivenessInfo;
         Deletion newDeletion = purger.shouldPurge(deletion.time()) ? Deletion.LIVE : deletion;
 
-        // when enforceStrictLiveness is set, a row is considered dead when it's PK liveness info is not present
-        if (enforceStrictLiveness && newDeletion.isLive() && newInfo.isEmpty())
+        // a row of PURGE_ROWS_WITH_EMPTY_PRIMARY_KEY is dead when its PK liveness info is not present
+        if (rowPurger == RowPurger.PURGE_ROWS_WITH_EMPTY_PRIMARY_KEY && newDeletion.isLive() && newInfo.isEmpty())
             return null;
 
         Function<ColumnData, ColumnData> columnDataPurger = (cd) -> cd.purge(purger, nowInSec);
-        return update(newInfo, newDeletion, BTree.transformAndFilter(btree, columnDataPurger));
+        Row purged = update(newInfo, newDeletion, BTree.transformAndFilter(btree, columnDataPurger));
+        return purged != this && purged != null ? rowPurger.purgeChangedRow(this, purged) : purged;
     }
 
     public Row purgeDataOlderThan(long timestamp, boolean enforceStrictLiveness)

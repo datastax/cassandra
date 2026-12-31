@@ -964,15 +964,18 @@ public class TrieBackedRow extends AbstractRow
     }
 
     @Override
-    public Row purge(DeletionPurger purger, long nowInSec, boolean enforceStrictLiveness)
+    public Row purge(DeletionPurger purger, long nowInSec, RowPurger rowPurger)
     {
+        if (rowPurger.shouldPurgeRow(purger, this, nowInSec))
+            return null;
+
         // TODO: evaluate need/performance effect
         if (!hasDeletion(nowInSec))
             return this;
 
-        if (enforceStrictLiveness)
+        if (rowPurger == RowPurger.PURGE_ROWS_WITH_EMPTY_PRIMARY_KEY)
         {
-            // when enforceStrictLiveness is set, a row is considered dead when it's PK liveness info is not present
+            // a row of PURGE_ROWS_WITH_EMPTY_PRIMARY_KEY is dead when its PK liveness info is not present
             LivenessInfo primaryLiveness = primaryKeyLivenessInfo();
             primaryLiveness = purger.shouldPurge(primaryLiveness, nowInSec) ? LivenessInfo.EMPTY : primaryLiveness;
             DeletionTime rowDeletion = TrieTombstoneMarker.applicableDeletionAtRoot(data);
@@ -981,9 +984,10 @@ public class TrieBackedRow extends AbstractRow
                 return null;
         }
 
-        return transformAndFilter(primaryKeyLivenessInfo -> purger.shouldPurge(primaryKeyLivenessInfo, nowInSec) ? LivenessInfo.EMPTY : primaryKeyLivenessInfo,
-                                  cell -> cell.purge(purger, nowInSec),
-                                  deletion -> purger.shouldPurge(deletion) ? null : deletion);
+        Row purged = transformAndFilter(primaryKeyLivenessInfo -> purger.shouldPurge(primaryKeyLivenessInfo, nowInSec) ? LivenessInfo.EMPTY : primaryKeyLivenessInfo,
+                                        cell -> cell.purge(purger, nowInSec),
+                                        deletion -> purger.shouldPurge(deletion) ? null : deletion);
+        return purged != null ? rowPurger.purgeChangedRow(this, purged) : purged;
     }
 
     public Row purgeDataOlderThan(long timestamp, boolean enforceStrictLiveness)

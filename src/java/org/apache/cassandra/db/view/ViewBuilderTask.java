@@ -38,7 +38,6 @@ import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.DeletionTime;
 import org.apache.cassandra.db.Mutation;
 import org.apache.cassandra.db.ReadExecutionController;
-import org.apache.cassandra.db.ReadQuery;
 import org.apache.cassandra.db.SinglePartitionReadCommand;
 import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.WriteOptions;
@@ -92,16 +91,17 @@ public class ViewBuilderTask extends AbstractTableOperation implements Callable<
 
     private void buildKey(DecoratedKey key)
     {
-        ReadQuery selectQuery = view.getReadQuery();
-
-        if (!selectQuery.selectsKey(key))
+        View.Statements statements = view.statements();
+        if (!statements.query.selectsKey(key))
         {
             logger.trace("Skipping {}, view query filters", key);
             return;
         }
 
         long nowInSec = FBUtilities.nowInSeconds();
-        SinglePartitionReadCommand command = view.getSelectStatement().internalReadForView(key, nowInSec);
+        // a view in DSE's format needs the cells of the base columns it doesn't select, whatever their timestamps
+        boolean allColumns = statements.definition.view.isDseFormat();
+        SinglePartitionReadCommand command = statements.select.internalReadForView(key, nowInSec, allColumns);
 
         // We're rebuilding everything from what's on disk, so we read everything, consider that as new updates
         // and pretend that there is nothing pre-existing.
@@ -115,7 +115,7 @@ public class ViewBuilderTask extends AbstractTableOperation implements Callable<
                                                        .generateViewUpdates(Collections.singleton(view), data, empty, nowInSec, true);
 
             AtomicLong noBase = new AtomicLong(Long.MAX_VALUE);
-            mutations.forEachRemaining(m -> StorageProxy.mutateMV(key.getKey(), m, WriteOptions.FOR_VIEW_BUILD, noBase, Dispatcher.RequestTime.forImmediateExecution()));
+            mutations.forEachRemaining(m -> StorageProxy.mutateMV(key.getKey(), m, Collections.emptyList(), WriteOptions.FOR_VIEW_BUILD, noBase, Dispatcher.RequestTime.forImmediateExecution()));
         }
     }
 

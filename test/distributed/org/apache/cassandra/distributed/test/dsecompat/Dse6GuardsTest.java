@@ -134,6 +134,14 @@ public class Dse6GuardsTest extends TestBaseImpl
      */
     static Cluster formerDseNodes(int nodes, Consumer<Cluster.Builder> more) throws Throwable
     {
+        return formerDseNodes(nodes, more, cluster -> {});
+    }
+
+    /**
+     * As {@link #formerDseNodes(int, Consumer)}, with the schema {@code schema} creates before the restarts.
+     */
+    static Cluster formerDseNodes(int nodes, Consumer<Cluster.Builder> more, Consumer<Cluster> schema) throws Throwable
+    {
         Cluster.Builder builder = Cluster.build(nodes).withSubnet(SUBNET).withDynamicPortAllocation(true)
                                          .withConfig(Dse6GuardsTest::dseStorage);
         more.accept(builder);
@@ -145,6 +153,7 @@ public class Dse6GuardsTest extends TestBaseImpl
             {
                 cluster.startup();
                 init(cluster);
+                schema.accept(cluster);
             }
             for (int node = 1; node <= nodes; node++)
                 restartInDse6Mode(cluster.get(node));

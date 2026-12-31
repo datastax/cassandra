@@ -125,6 +125,7 @@ import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.db.guardrails.GuardrailsConfig;
 import org.apache.cassandra.db.guardrails.GuardrailsConfigProvider;
 import org.apache.cassandra.db.lifecycle.LifecycleTransaction;
+import org.apache.cassandra.db.view.View;
 import org.apache.cassandra.db.virtual.VirtualKeyspaceRegistry;
 import org.apache.cassandra.dht.BootStrapper;
 import org.apache.cassandra.dht.IPartitioner;
@@ -6593,6 +6594,50 @@ public class StorageService extends NotificationBroadcasterSupport implements IE
     public Map<String, String> getViewBuildStatusesWithPort(String keyspace, String view)
     {
         return getViewBuildStatuses(keyspace, view, true);
+    }
+
+    @Override
+    public String rebuildMaterializedView(String keyspace, String table, List<String> views)
+    {
+        DseUpgradeGuards.refuseWhileUpgrading("rebuild_view");
+        if (views == null)
+            views = Collections.emptyList();
+        if (!isJoined())
+            throw new IllegalStateException("rebuild_view needs the node to have joined the ring");
+
+        TableMetadata metadata = Schema.instance.getTableMetadata(keyspace, table);
+        if (metadata == null)
+            throw new IllegalArgumentException(String.format("Unknown table %s.%s", keyspace, table));
+        if (metadata.isView())
+            throw new IllegalArgumentException("Expected table name, but got materialized view: " + table);
+
+        List<View> rebuilt = new ArrayList<>();
+        for (View view : Keyspace.open(keyspace).viewManager.forTable(metadata.id))
+        {
+            if (views.isEmpty() || views.contains(view.name))
+                rebuilt.add(view);
+        }
+        for (String name : views)
+        {
+            boolean found = false;
+            for (View view : rebuilt)
+                found |= view.name.equals(name);
+            if (!found)
+                throw new IllegalArgumentException(String.format("%s.%s doesn't have materialized view %s",
+                                                                 keyspace, table, name));
+        }
+        if (rebuilt.isEmpty())
+            throw new IllegalArgumentException("No views to rebuild.");
+
+        List<String> names = new ArrayList<>(rebuilt.size());
+        for (View view : rebuilt)
+        {
+            view.forceRebuild();
+            names.add(keyspace + '.' + view.name);
+        }
+        String started = String.format("Start rebuilding %d materialized views: %s", rebuilt.size(), names);
+        logger.info(started);
+        return started;
     }
 
     public void setDynamicUpdateInterval(int dynamicUpdateInterval)

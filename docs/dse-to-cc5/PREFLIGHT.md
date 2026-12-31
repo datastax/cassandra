@@ -64,9 +64,9 @@ not opened on a DSE 6 node (`UNREADABLE_SCHEMA`), and is opened from a scratch c
 reaches the output, and `system_auth.roles` is not read.
 
 **Flush first.** The schema and the grants are read from sstables, so a change a running DSE node has not flushed yet
-(a `GRANT`, a `RESTRICT`, a schema change) is not seen. Run `nodetool flush system_schema` and
-`nodetool flush system_auth` right before the tool, one keyspace per command, as nodetool reads a second argument as a
-table (the note `SSTABLES_ONLY` is in every report).
+(a `GRANT`, a `RESTRICT`, a schema change, a view's built marker) is not seen. Run `nodetool flush system_schema`,
+`nodetool flush system_auth` and `nodetool flush system built_views` right before the tool, one keyspace per command, as
+nodetool reads a second argument as a table (the note `SSTABLES_ONLY` is in every report).
 
 ## 2. Modes, command lines and exit codes
 
@@ -261,9 +261,9 @@ cover the other replicas, so make no grant change between the preflight and the 
 - **`RESTRICT`**, blocking: `DSE RESTRICT entries in system_auth.role_permissions: <list>`. HCD 2.0 ignores them, so
   ignored they would grant access. `UNRESTRICT` each of them on DSE before the upgrade.
 - **`ROW_LEVEL_ACCESS`**, blocking: `authorization_options.allow_row_level_security is true in dse.yaml`, `DSE
-  row-level access control grants in system_auth.role_permissions: <list>`, `tables restricted to rows by DSE
+  row-level access control grants in system_auth.role_permissions: <list>`, `tables and views restricted to rows by DSE
   row-level access control (DSE_RLACA): <ks>.<table>, ...`. On DSE: `UNRESTRICT ROWS ON <keyspace>.<table>` for every
-  restricted table, `REVOKE` the row-level grants, then `allow_row_level_security: false`.
+  restricted table and view, `REVOKE` the row-level grants, then `allow_row_level_security: false`.
 - **`SCHEME_PERMISSIONS`**, blocking: `authentication_options.scheme_permissions is true in dse.yaml`. HCD 2.0 ignores
   the `EXECUTE` grants on `authentication_schemes/...`, so a role DSE keeps out could log in. On DSE, give the roles
   that must log in `EXECUTE` on their scheme, make the others unable to log in (`ALTER ROLE ... WITH LOGIN = false`),
@@ -389,9 +389,26 @@ fail to load shows here first.
     deletes in the background: run the tool again once the log of that directory reads. A live sstable whose
     `CompressionInfo.db` names an encrypting compressor, which HCD 2.0 lacks, is left out at HCD 2.0's start. Remedy:
     run the rewrite of that table on this node, with the key directory still in place, then the tool again.
-- **`MATERIALIZED_VIEW`**, blocking: `materialized views: <ks>.<view> (base table <ks>.<t>), ...`. Drop them on DSE
-  before the upgrade (`DROP MATERIALIZED VIEW <keyspace>.<view>`; the base tables keep their data); the applications
-  read the base table or a table they maintain instead.
+- **`MATERIALIZED_VIEW`**, blocking: `materialized views HCD 2.0 does not maintain: <ks>.<view> (base table <ks>.<t>)
+  <reason>, ...`, the reason being `filters with LIKE`, `filters with OR`, `has more than one regular base column in its
+  primary key` (a legacy view, which DSE 6.8 and 6.9 cannot maintain either), `filters on column <column>, which its
+  base table doesn't have` (DSE leaves the column in an `IS NOT NULL` when a `DROP` takes it from the base table), `has
+  the format version <n>, which HCD 2.0 does not know`, `has a filter HCD 2.0 cannot read (...)`, `has no base table of
+  id <id>`, `has no column in system_schema.columns`, `has a base table HCD 2.0 cannot load`, `has columns HCD 2.0
+  cannot load (...)` or `doesn't have the columns DSE derives for it: <columns>` (a view of DSE's 6.7 format whose rows
+  in `system_schema.hidden_columns`, or whose `required_for_liveness` flags, are not those DSE derives from its
+  definition and its base table; an upgraded node refuses to start with any of these views). For a base table or columns
+  HCD 2.0 cannot load, first solve what `UNLOADABLE_TYPE` reports and run the tool again, as a type that does not load
+  can be the only reason; then solve what `UNLOADABLE_TABLE` still reports. Drop each of the others on DSE before the
+  upgrade as section 1 item 2 of [RUNBOOK-DSE6.md](RUNBOOK-DSE6.md#s1-item2) or
+  [RUNBOOK-DSE51.md](RUNBOOK-DSE51.md#s1-item2) says (`DROP MATERIALIZED VIEW <keyspace>.<view>`; the base tables keep
+  their data); an application that needs it creates it again once every node runs `UPGRADING`. The other views are kept.
+  Their options are checked as a table's (`TIERED_STORAGE`, `TDE_TABLE`, `UNLOADABLE_CLASS`, `UNLOADABLE_TABLE` list
+  them with the tables), and a view restricted to rows blocks (`ROW_LEVEL_ACCESS`).
+- **`VIEW_BUILD`**, blocking: `materialized views not built on this node: <ks>.<view> (base table <ks>.<t>), ...`: this
+  node has no built marker of the view in `system.built_views`, and an upgraded node refuses to start with it. Let the
+  build finish on DSE (`nodetool viewbuildstatus <keyspace>.<view>` shows `SUCCESS` for every node), `nodetool flush
+  system built_views`, then run the tool again. `cannot read system.built_views (...)`: as for `UNREADABLE_SCHEMA`.
 - **`JAVASCRIPT_UDF`**, blocking: `user-defined functions written in JavaScript: <list>`. Rewrite them in Java, or
   drop them (and the aggregates using them), on DSE.
 - **`UDF_LANGUAGE`**, blocking: `user-defined functions in a language HCD 2.0 does not run: <list>`. The same.
@@ -567,8 +584,9 @@ settings is checked by the aggregate (section 4).
   error with the tool's output; the node cannot be declared ready until the inspection completes.
 - **`DEFAULTS_ASSUMED`**, info: `DSE's cassandra.yaml does not set these directories, DSE's defaults are assumed:
   <list>`. Check that they are the node's directories; otherwise pass them.
-- **`SSTABLES_ONLY`**, info: `system_schema and system_auth are read from their sstables, without what DSE has not
-  flushed`. Run `nodetool flush system_schema` and `nodetool flush system_auth` right before the tool.
+- **`SSTABLES_ONLY`**, info: `system_schema, system_auth and system.built_views are read from their sstables, without
+  what DSE has not flushed`. Run `nodetool flush system_schema`, `nodetool flush system_auth` and `nodetool flush
+  system built_views` right before the tool.
 
 ## 4. Aggregate mode
 
@@ -887,13 +905,14 @@ before any report, as section 1 says).
 `ds_version.txt`, when `system.local` is in big `m*` sstables and in no trie one. Every other node takes the DSE 6
 inspection.
 
-**What it reads.** `system.local`, `system.peers`, `system_schema` and `system_auth.role_permissions` from their big
-sstables, each opened from a scratch copy; DSE's `cassandra.yaml`, `dse.yaml`, `cassandra-rackdc.properties` and
-`jvm.options` (`--jvm-options <file>`, by default next to `cassandra.yaml`; only its lines that start with `-`); the
-data, commit log and hints directories; and the metadata directory HCD 2.0 will use (DSE 5.1 has none, and its
-`cassandra.yaml` cannot set one: `/var/lib/cassandra/metadata`, or `--metadata-dir`, which every run needs when HCD
-2.0's `metadata_directory` is another directory). **Flush first:** `nodetool flush system`, `nodetool flush
-system_schema` and `nodetool flush system_auth`, one keyspace per command (`SSTABLES_ONLY` names the tables).
+**What it reads.** `system.local`, `system.peers`, `system.built_views`, `system_schema` and
+`system_auth.role_permissions` from their big sstables, each opened from a scratch copy; DSE's `cassandra.yaml`,
+`dse.yaml`, `cassandra-rackdc.properties` and `jvm.options` (`--jvm-options <file>`, by default next to
+`cassandra.yaml`; only its lines that start with `-`); the data, commit log and hints directories; and the metadata
+directory HCD 2.0 will use (DSE 5.1 has none, and its `cassandra.yaml` cannot set one: `/var/lib/cassandra/metadata`, or
+`--metadata-dir`, which every run needs when HCD 2.0's `metadata_directory` is another directory). **Flush first:**
+`nodetool flush system`, `nodetool flush system_schema` and `nodetool flush system_auth`, one keyspace per command
+(`SSTABLES_ONLY` names the tables).
 
 **The report.** The header reads `DSE 5.1 preflight inspection for the upgrade to HCD 2.0`, the release line `DSE
 release: DSE 5.1.<n> (release 3.11.3.<build>, ...)`, the peers line `Peers in system.peers: <n>`, and the last line
@@ -1006,15 +1025,17 @@ Schema inspection on DSE 5.1 (every change runs on DSE 5.1, before the first nod
   3.11 and DSE's geometric and date range types, such as a custom type; an upgraded node refuses to start on it).
   Drop these columns (`ALTER TABLE ... DROP`, once the secondary indexes on them are dropped), or their tables for a
   column of the primary key, moving their data to columns of another type first if needed.
-- **`VIEW_TABLE_ROW`**, blocking: `rows of system_schema.tables of a materialized view: <ks>.<table> (view
-  <ks>.<view>), ...`: the row a failed `UNRESTRICT ROWS` on a view leaves. Repair each row while DSE still runs on
-  this node, before it is stopped: as a superuser on the node that holds the row, `DELETE FROM system_schema.tables
-  WHERE keyspace_name = '<keyspace>' AND table_name = '<table>'` (and the view's rows of `system_schema.columns` only
-  if a `DROP MATERIALIZED VIEW` already ran on it), drain and restart it, check the schema agreement with `nodetool
-  describecluster`, then drop the view unless one already ran; then run the tool again. A node already down: runbook
-  section 6. Never `UNRESTRICT ROWS` on a view: on DSE 5.1 it fails and leaves this row.
-- **`MATERIALIZED_VIEW`**, blocking: `DROP MATERIALIZED VIEW` for each (it also removes the view's `rows/` grants);
-  beside a `VIEW_TABLE_ROW` row, repair that row first.
+- **`VIEW_TABLE_ROW`**, blocking: `rows of system_schema.tables of a materialized view: <ks>.<table> (view <ks>.<view>),
+  ...`: the row a failed `UNRESTRICT ROWS` on a view leaves. Repair each row while DSE still runs on this node, before
+  it is stopped: as a superuser on the node that holds the row, `DELETE FROM system_schema.tables WHERE keyspace_name =
+  '<keyspace>' AND table_name = '<table>'` (and the view's rows of `system_schema.columns` only if a `DROP MATERIALIZED
+  VIEW` already ran on it), drain and restart it, check the schema agreement with `nodetool describecluster`, then, if
+  the view is still restricted to rows, drop it unless a drop already ran; then run the tool again. A node already down:
+  runbook section 6. Never `UNRESTRICT ROWS` on a view: on DSE 5.1 it fails and leaves this row.
+- **`MATERIALIZED_VIEW`**, blocking: as in section 3; from DSE 5.1, only views that filter with `LIKE` (DSE 5.1 creates
+  no view with `OR` or with several regular base columns in its key). `DROP MATERIALIZED VIEW` for each (it also
+  removes the view's `rows/` grants); beside a `VIEW_TABLE_ROW` row, repair that row first. `VIEW_BUILD`: as in
+  section 3.
 - **`COMPACT_STORAGE`**, blocking: `ALTER TABLE ... DROP COMPACT STORAGE` for each, once every sstable of the table is
   at `me` (`nodetool upgradesstables` first); the data stays, but CQL then shows the columns COMPACT STORAGE hid
   (`column1`, `value`) and may show regular columns as static: adapt the applications first, or move the data to a
@@ -1026,7 +1047,8 @@ Schema inspection on DSE 5.1 (every change runs on DSE 5.1, before the first nod
 - **`ROW_LEVEL_ACCESS`**, blocking: tables restricted to rows: give the readers by rows the access they need first,
   then `UNRESTRICT ROWS ON <keyspace>.<table>` for each, then `REVOKE` their `rows/` grants, which `UNRESTRICT ROWS`
   leaves; `rows/` grants: `REVOKE SELECT ON '<value>' ROWS IN <keyspace>.<table> FROM <role>` (and the same for
-  `MODIFY`). Never `UNRESTRICT ROWS` on a view. A node in `DSE_5_1` refuses to start while one exists.
+  `MODIFY`). Never `UNRESTRICT ROWS` on a view: drop a view restricted to rows (`DROP MATERIALIZED VIEW`, which also
+  removes its `rows/` grants). A node in `DSE_5_1` refuses to start while one exists.
 - **`NON_CORE_KEYSPACE`**, blocking: also `spark_system`, `solr_admin`: drop the keyspace on DSE 5.1 once the feature
   (DSE Analytics, DSE Search) is no longer used.
 - **`GRAPH_KEYSPACE`**, blocking: a DSE 5.1 graph, listed as `<g> (with <g>_system and <g>_pvt)` and `<g>_pvt

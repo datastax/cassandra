@@ -135,11 +135,10 @@ public interface Row extends Unfiltered, Iterable<ColumnData>, IMeasurableMemory
      * Whether the row has some live information (i.e. it's not just deletion informations).
      *
      * @param nowInSec the current time to decide what is deleted and what isn't
-     * @param enforceStrictLiveness whether the row should be purged if there is no PK liveness info,
-     *                              normally retrieved from {@link TableMetadata#enforceStrictLiveness()}
+     * @param rowPurger the rule of the table for live rows, {@link TableMetadata#rowPurger()}
      * @return true if there is some live information
      */
-    public boolean hasLiveData(long nowInSec, boolean enforceStrictLiveness);
+    public boolean hasLiveData(long nowInSec, RowPurger rowPurger);
 
     /**
      * Returns a cell for a simple column.
@@ -247,20 +246,15 @@ public interface Row extends Unfiltered, Iterable<ColumnData>, IMeasurableMemory
      *
      * @param purger the {@code DeletionPurger} to use to decide what can be purged.
      * @param nowInSec the current time to decide what is deleted and what isn't (in the case of expired cells).
-     * @param enforceStrictLiveness whether the row should be purged if there is no PK liveness info,
-     *                              normally retrieved from {@link TableMetadata#enforceStrictLiveness()}
+     * @param rowPurger the rule of the table for live rows, {@link TableMetadata#rowPurger()}: with
+     *                  {@link RowPurger#PURGE_ROWS_WITH_EMPTY_PRIMARY_KEY}, rows with empty PK liveness info and no
+     *                  row deletion are purged
      *
-     *        When enforceStrictLiveness is set, rows with empty PK liveness info
-     *        and no row deletion are purged.
-     *
-     *        Currently this is only used by views with normal base column as PK column
-     *        so updates to other base columns do not make the row live when the PK column
-     *        is not live. See CASSANDRA-11500.
-     *
-     * @return this row but without any deletion info purged by {@code purger}. If the purged row is empty, returns
+     * @return this row but without any deletion info purged by {@code purger}, or this row as it is if
+     *         {@code rowPurger} keeps it whole. If the purged row is empty, or {@code rowPurger} drops it, returns
      *         {@code null}.
      */
-    public Row purge(DeletionPurger purger, long nowInSec, boolean enforceStrictLiveness);
+    public Row purge(DeletionPurger purger, long nowInSec, RowPurger rowPurger);
 
     /**
      * Returns a copy of this row which only include the data queried by {@code filter}, excluding anything _fetched_ for

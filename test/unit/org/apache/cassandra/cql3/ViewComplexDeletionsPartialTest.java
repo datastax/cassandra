@@ -20,11 +20,12 @@ package org.apache.cassandra.cql3;
 
 import java.util.concurrent.TimeUnit;
 
-import org.junit.Ignore;
 import org.junit.Test;
 
 import org.apache.cassandra.Util;
 import org.apache.cassandra.db.Keyspace;
+
+import static org.junit.Assume.assumeTrue;
 
 /* ViewComplexTest class has been split into multiple ones because of timeout issues (CASSANDRA-16670, CASSANDRA-17167)
  * Any changes here check if they apply to the other classes:
@@ -38,19 +39,19 @@ import org.apache.cassandra.db.Keyspace;
  */
 public class ViewComplexDeletionsPartialTest extends ViewAbstractParameterizedTest
 {
-    // for now, unselected column cannot be fully supported, see CASSANDRA-11500
-    @Ignore
+    // for now, unselected column cannot be fully supported except in DSE's format, see CASSANDRA-11500
     @Test
     public void testPartialDeleteUnselectedColumnWithFlush() throws Throwable
     {
+        assumeTrue(dseFormat);
         testPartialDeleteUnselectedColumn(true);
     }
 
-    // for now, unselected column cannot be fully supported, see CASSANDRA-11500
-    @Ignore
+    // for now, unselected column cannot be fully supported except in DSE's format, see CASSANDRA-11500
     @Test
     public void testPartialDeleteUnselectedColumnWithoutFlush() throws Throwable
     {
+        assumeTrue(dseFormat);
         testPartialDeleteUnselectedColumn(false);
     }
 

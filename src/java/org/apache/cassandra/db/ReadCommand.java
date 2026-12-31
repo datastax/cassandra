@@ -46,6 +46,7 @@ import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.cql3.statements.SelectOptions;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.DataStorageSpec;
+import org.apache.cassandra.db.rows.RowPurger;
 import org.apache.cassandra.db.transform.BasePartitions;
 import org.apache.cassandra.db.transform.BaseRows;
 import org.apache.cassandra.db.guardrails.Threshold;
@@ -485,12 +486,12 @@ public abstract class ReadCommand extends AbstractReadQuery
     
     public DataLimits.Counter createLimitedCounter(boolean assumeLiveData)
     {
-        return limits().newCounter(nowInSec(), assumeLiveData, selectsFullPartition(), metadata().enforceStrictLiveness()).onlyCount();
+        return limits().newCounter(nowInSec(), assumeLiveData, selectsFullPartition(), metadata().rowPurger()).onlyCount();
     }
 
     public DataLimits.Counter createUnlimitedCounter(boolean assumeLiveData)
     {
-        return DataLimits.NONE.newCounter(nowInSec(), assumeLiveData, selectsFullPartition(), metadata().enforceStrictLiveness());
+        return DataLimits.NONE.newCounter(nowInSec(), assumeLiveData, selectsFullPartition(), metadata().rowPurger());
     }
 
     long indexSerializedSize(int version)
@@ -615,7 +616,7 @@ public abstract class ReadCommand extends AbstractReadQuery
                 if (executionController.isTrackingRepairedStatus())
                 {
                     DataLimits.Counter limit =
-                    limits().newCounter(nowInSec(), false, selectsFullPartition(), metadata().enforceStrictLiveness());
+                    limits().newCounter(nowInSec(), false, selectsFullPartition(), metadata().rowPurger());
                     iterator = limit.applyTo(iterator);
                     // ensure that a consistent amount of repaired data is read on each replica. This causes silent
                     // overreading from the repaired data set, up to limits(). The extra data is not visible to
@@ -750,7 +751,7 @@ public abstract class ReadCommand extends AbstractReadQuery
     {
         class MetricRecording extends Transformation<UnfilteredRowIterator>
         {
-            private final boolean enforceStrictLiveness = metadata().enforceStrictLiveness();
+            private final RowPurger rowPurger = metadata().rowPurger();
 
             private int liveRows = 0;
             private int lastReportedLiveRows = 0;
@@ -798,7 +799,7 @@ public abstract class ReadCommand extends AbstractReadQuery
                     }
                 }
 
-                if (row.hasLiveData(ReadCommand.this.nowInSec(), enforceStrictLiveness))
+                if (row.hasLiveData(ReadCommand.this.nowInSec(), rowPurger))
                     ++liveRows;
                 else if (!row.primaryKeyLivenessInfo().isLive(ReadCommand.this.nowInSec())
                         && row.hasDeletion(ReadCommand.this.nowInSec())
@@ -1091,7 +1092,7 @@ public abstract class ReadCommand extends AbstractReadQuery
             {
                 super(nowInSec(), cfs.gcBefore(nowInSec()), controller.oldestUnrepairedTombstone(),
                       cfs.onlyPurgeRepairedTombstones(),
-                      iterator.metadata().enforceStrictLiveness());
+                      iterator.metadata().rowPurger());
             }
 
             protected LongPredicate getPurgeEvaluator()

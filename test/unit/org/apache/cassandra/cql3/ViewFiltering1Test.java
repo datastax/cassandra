@@ -33,6 +33,7 @@ import org.apache.cassandra.exceptions.InvalidRequestException;
 
 import static org.apache.cassandra.config.CassandraRelevantProperties.MV_ALLOW_FILTERING_NONKEY_COLUMNS_UNSAFE;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.junit.Assume.assumeTrue;
 
 /* ViewFilteringTest class has been split into multiple ones because of timeout issues (CASSANDRA-16670, CASSANDRA-17167)
  * Any changes here check if they apply to the other classes
@@ -58,19 +59,19 @@ public class ViewFiltering1Test extends ViewAbstractParameterizedTest
         MV_ALLOW_FILTERING_NONKEY_COLUMNS_UNSAFE.setBoolean(false);
     }
 
-    // TODO will revise the non-pk filter condition in MV, see CASSANDRA-11500
-    @Ignore
+    // TODO will revise the non-pk filter condition in MV, see CASSANDRA-11500; DSE's format has the cells for it
     @Test
     public void testViewFilteringWithFlush() throws Throwable
     {
+        assumeTrue(dseFormat);
         testViewFiltering(true);
     }
 
-    // TODO will revise the non-pk filter condition in MV, see CASSANDRA-11500
-    @Ignore
+    // TODO will revise the non-pk filter condition in MV, see CASSANDRA-11500; DSE's format has the cells for it
     @Test
     public void testViewFilteringWithoutFlush() throws Throwable
     {
+        assumeTrue(dseFormat);
         testViewFiltering(false);
     }
 
@@ -81,15 +82,15 @@ public class ViewFiltering1Test extends ViewAbstractParameterizedTest
 
         String mv1 = createView("CREATE MATERIALIZED VIEW %s AS SELECT * FROM %s " +
                                 "WHERE a IS NOT NULL AND b IS NOT NULL and c = 1  PRIMARY KEY (a, b)");
-        String mv2 = createView("CREATE MATERIALIZED VIEW %s AS SELECT c, d FROM %s " +
+        String mv2 = createView("CREATE MATERIALIZED VIEW %s AS SELECT a, b, c, d FROM %s " +
                                 "WHERE a IS NOT NULL AND b IS NOT NULL and c = 1 and d = 1 PRIMARY KEY (a, b)");
-        String mv3 = createView("CREATE MATERIALIZED VIEW %s AS SELECT a, b, c, d FROM %%s " +
+        String mv3 = createView("CREATE MATERIALIZED VIEW %s AS SELECT a, b, c, d FROM %s " +
                                 "WHERE a IS NOT NULL AND b IS NOT NULL PRIMARY KEY (a, b)");
-        String mv4 = createView("CREATE MATERIALIZED VIEW %s AS SELECT c FROM %s " +
+        String mv4 = createView("CREATE MATERIALIZED VIEW %s AS SELECT a, b, c FROM %s " +
                                 "WHERE a IS NOT NULL AND b IS NOT NULL and c = 1 PRIMARY KEY (a, b)");
-        String mv5 = createView("CREATE MATERIALIZED VIEW %s AS SELECT c FROM %s " +
+        String mv5 = createView("CREATE MATERIALIZED VIEW %s AS SELECT a, d, c FROM %s " +
                                 "WHERE a IS NOT NULL and d = 1 PRIMARY KEY (a, d)");
-        String mv6 = createView("CREATE MATERIALIZED VIEW %s AS SELECT c FROM %s " +
+        String mv6 = createView("CREATE MATERIALIZED VIEW %s AS SELECT a, d, c FROM %s " +
                                 "WHERE a = 1 and d IS NOT NULL PRIMARY KEY (a, d)");
 
         Keyspace ks = Keyspace.open(keyspace());

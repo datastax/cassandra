@@ -19,6 +19,7 @@ package org.apache.cassandra.index.sai.plan;
 import org.apache.cassandra.db.DeletionTime;
 import org.apache.cassandra.db.rows.RangeTombstoneMarker;
 import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.db.rows.RowPurger;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
 import org.apache.cassandra.db.transform.Transformation;
 import org.apache.cassandra.index.sai.QueryContext;
@@ -65,7 +66,7 @@ class CountFetchedTransformation extends Transformation<UnfilteredRowIterator>
     {
         queryContext.checkpoint();
 
-        if (row.hasLiveData(nowInSec, false))
+        if (row.hasLiveData(nowInSec, RowPurger.PURGE_EMPTY_ROWS))
             queryContext.addRowsFetched(1);
         else
             queryContext.addRowTombstonesFetched(1);

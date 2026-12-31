@@ -283,6 +283,7 @@ public class NodeTool
                 UpgradeSSTable.class,
                 Verify.class,
                 Version.class,
+                RebuildView.class,
                 ViewBuildStatus.class,
                 ForceCompact.class
         );

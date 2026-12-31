@@ -115,6 +115,10 @@ public class ViewManager
         if (!buildAllViews)
             return;
 
+        // all of them before the first build, and also while the node starts, when it doesn't submit builds
+        for (View view : allViews())
+            view.updateDefinition(newViewsByName.get(view.name));
+
         // Building views involves updating view build status in the system_distributed
         // keyspace and therefore it requires ring information. This check prevents builds
         // being submitted when Keyspaces are initialized during CassandraDaemon::setup as
@@ -130,11 +134,7 @@ public class ViewManager
         }
 
         for (View view : allViews())
-        {
             view.build();
-            // We provide the new definition from the base metadata
-            view.updateDefinition(newViewsByName.get(view.name));
-        }
     }
 
     public void addView(ViewMetadata definition)
