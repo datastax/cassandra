@@ -769,7 +769,10 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
 
     protected int createContentNode(int contentId, int child, boolean isSafeChain) throws TrieSpaceExhaustedException
     {
-        return createPrefixNode(contentId, NONE, child, isSafeChain);
+        if (!shouldPresentAfterBranch(contentId))
+            return createPrefixNode(contentId, NONE, child, isSafeChain);
+        else
+            return createPrefixNode(NONE, contentId, child, isSafeChain);
     }
 
     protected int createPrefixNode(int contentId, int alternateBranch, int child, boolean isSafeChain) throws TrieSpaceExhaustedException
@@ -1025,7 +1028,9 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
             {
                 int currentTransition = transition();
                 int nextTransition = trie.getNextTransition(updatedPostContentNode(), currentTransition + 1);
-                if (currentDepth + 1 == limitDepth && nextTransition >= limitTransition)
+                // A limit on the return path of an existing node is after everything in the node's branch.
+                if (currentDepth + 1 == limitDepth
+                    && (nextTransition > limitTransition || nextTransition == limitTransition && !limitIsOnReturnPath))
                 {
                     descend(limitTransition);
                     return false;
@@ -1656,8 +1661,11 @@ public abstract class InMemoryBaseTrie<T> extends InMemoryReadTrie<T>
             if (newContent == null)
                 return contentId;
 
-            // Convert this to prefix node to be able to store both.
-            return createPrefixNode(contentId, addContent(newContent, contentAfterBranch), NONE, false);
+            // Convert this to prefix node to be able to store both, each in the slot for its side of the branch.
+            int newContentId = addContent(newContent, contentAfterBranch);
+            return contentAfterBranch
+                   ? createPrefixNode(contentId, newContentId, NONE, false)
+                   : createPrefixNode(newContentId, contentId, NONE, false);
         }
     }
 

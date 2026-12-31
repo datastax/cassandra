@@ -318,7 +318,7 @@ interface Cursor<T>
     /// visited position at that depth.
     static long positionForSkippingBranch(long encodedBranchPosition)
     {
-        return (encodedBranchPosition & ~FLAGS_MASK) + (1L << TRANSITION_SHIFT);
+        return (encodedBranchPosition & ~(FLAGS_MASK | ON_RETURN_PATH_BIT)) + (1L << TRANSITION_SHIFT);
     }
 
     /// Returns true if the given `currPosition` as returned by `advance`, `advanceMultiple` or `skipTo` is the result
@@ -612,8 +612,14 @@ interface Cursor<T>
                 long currentPosition = skipTo(positionForSkippingBranch(encodedPosition()));
                 if (isExhausted(currentPosition))
                     break;
-                walker.resetPathLength(depth(currentPosition) - 1);
-                walker.addPathByte(incomingTransition(currentPosition));
+                int depth = depth(currentPosition);
+                if (depth > 0)
+                {
+                    walker.resetPathLength(depth - 1);
+                    walker.addPathByte(incomingTransition(currentPosition));
+                }
+                else
+                    walker.resetPathLength(0);
                 content = content(this, currentPosition);
                 if (content == null)
                     content = advanceToContent(walker);
@@ -654,7 +660,7 @@ interface Cursor<T>
         @Override
         public Cursor<T> tailCursor(Direction direction)
         {
-            assert compare(position, Cursor.rootPosition(direction)) == 0 : "tailTrie called on exhausted cursor";
+            assert !isExhausted(position) : "tailTrie called on exhausted cursor";
             return new Empty<>(direction, byteComparableVersion);
         }
 

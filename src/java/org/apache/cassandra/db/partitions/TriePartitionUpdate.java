@@ -23,7 +23,6 @@ import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -58,6 +57,7 @@ import org.apache.cassandra.db.rows.UnfilteredRowIterators;
 import org.apache.cassandra.db.tries.DeletionAwareTrie;
 import org.apache.cassandra.db.tries.Direction;
 import org.apache.cassandra.db.tries.InMemoryDeletionAwareTrie;
+import org.apache.cassandra.db.tries.TrieEntriesWalker;
 import org.apache.cassandra.db.tries.TrieSpaceExhaustedException;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
@@ -254,9 +254,14 @@ public class TriePartitionUpdate extends TrieBackedPartition implements Partitio
         {
             throw new AssertionError(e);
         }
+        // Every timestamp is now newTimestamp or newTimestamp - 1, possibly below the old ones, and local deletion
+        // times and TTLs are unchanged; the minimum timestamp must bound them all (see EncodingStats).
+        EncodingStats newStats = new EncodingStats(newTimestamp - 1, stats.minLocalDeletionTime, stats.minTTL);
         // Note: the tombstoneCount here may be an overestimation (some boundaries become covering deletions).
-        return new TriePartitionUpdate(metadata, partitionKey, columns, stats, rowCountIncludingStatic, tombstoneCount, dataSize, t);
+        return new TriePartitionUpdate(metadata, partitionKey, columns, newStats, rowCountIncludingStatic, tombstoneCount, dataSize, t);
     }
+
+    static final EnumSet<TrieTombstoneMarker.Kind> ROW_LEVEL_MARKER_KINDS = EnumSet.of(TrieTombstoneMarker.Kind.RANGE, TrieTombstoneMarker.Kind.ROW);
 
     @Override
     public DeletionInfo deletionInfo()
@@ -264,13 +269,36 @@ public class TriePartitionUpdate extends TrieBackedPartition implements Partitio
         // Collect deletion info from the trie.
         DeletionTime partitionLevelDeletion = partitionLevelDeletion();
         MutableDeletionInfo.Builder builder = MutableDeletionInfo.builder(partitionLevelDeletion, metadata.comparator, false);
-        for (Map.Entry<ByteComparable.Preencoded, TrieTombstoneMarker> entry : trie.deletionBranchAtRoot().entrySet())
-        {
-            RangeTombstoneMarker marker = entry.getValue().toRangeTombstoneMarker(entry.getKey(), BYTE_COMPARABLE_VERSION, metadata.comparator);
-            if (marker != null)
-                builder.add(marker);
-        }
-        return builder.build();
+
+        return trie.deletionBranchAtRoot()
+                   .processSkippingBranches(Direction.FORWARD,
+                                            // Select range tombstones (to add to builder) and row level markers (to skip over branches)
+                                            m -> m.hasLevelMarker(TrieTombstoneMarker.LevelMarker.ROW) ||
+                                                 m.leftDeletion() != null && m.leftDeletion().deletionKind() == TrieTombstoneMarker.Kind.RANGE ||
+                                                 m.rightDeletion() != null && m.rightDeletion().deletionKind() == TrieTombstoneMarker.Kind.RANGE,
+                                            new TrieEntriesWalker<TrieTombstoneMarker, MutableDeletionInfo.Builder>()
+                                            {
+                                                @Override
+                                                protected void content(TrieTombstoneMarker m, byte[] bytes, int byteLength)
+                                                {
+                                                    if (!m.hasLevelMarker(TrieTombstoneMarker.LevelMarker.ROW))
+                                                    {
+                                                        RangeTombstoneMarker marker = m.toRangeTombstoneMarker(ByteComparable.preencoded(BYTE_COMPARABLE_VERSION, bytes, 0, byteLength),
+                                                                                                               BYTE_COMPARABLE_VERSION,
+                                                                                                               metadata.comparator);
+                                                        if (marker != null)
+                                                            builder.add(marker);
+                                                    }
+                                                    // otherwise we don't add to builder, but we want to skip the branch
+                                                }
+
+                                                @Override
+                                                public MutableDeletionInfo.Builder complete()
+                                                {
+                                                    return builder;
+                                                }
+                                            })
+                   .build();
     }
 
     /// @inheritDoc

@@ -195,8 +195,7 @@ class TestRangeState implements RangeState<TestRangeState>
         {
             if (prev != null && prev.position != null && marker != null && marker.position != null)
                 assertTrue("Order violation " + toString(prev.position, prev.appliesAfter) + " vs " + toString(marker.position, marker.appliesAfter),
-                           ByteComparable.compare(prev.position, marker.position, TrieUtil.VERSION) < 0 ||
-                           ByteComparable.compare(prev.position, marker.position, TrieUtil.VERSION) == 0 && !prev.appliesAfter && marker.appliesAfter);
+                           compareInWalkOrder(prev, marker) < 0);
 
             if (marker != null)
                 assertEquals("Range close violation", active, marker.leftSide);
@@ -209,6 +208,24 @@ class TestRangeState implements RangeState<TestRangeState>
         }
         assertEquals("Unclosed range", -1, active);
         return markers;
+    }
+
+    /// Compares the positions of two markers in the order of a forward walk, where a marker that applies after its
+    /// position follows the whole branch of that position.
+    static int compareInWalkOrder(TestRangeState a, TestRangeState b)
+    {
+        byte[] ka = a.position.asByteComparableArray(TrieUtil.VERSION);
+        byte[] kb = b.position.asByteComparableArray(TrieUtil.VERSION);
+        int common = 0;
+        while (common < ka.length && common < kb.length && ka[common] == kb[common])
+            ++common;
+        if (common < ka.length && common < kb.length)
+            return Integer.compare(ka[common] & 0xFF, kb[common] & 0xFF);
+        if (ka.length == kb.length)
+            return Boolean.compare(a.appliesAfter, b.appliesAfter);
+        if (ka.length < kb.length)
+            return a.appliesAfter ? 1 : -1; // a's position is a prefix of b's
+        return b.appliesAfter ? -1 : 1; // b's position is a prefix of a's
     }
 
     static class TestRangeStateIterator extends TrieEntriesIterator<TestRangeState, TestRangeState>

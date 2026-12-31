@@ -18,8 +18,10 @@
 
 package org.apache.cassandra.db.filter;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.List;
 import java.util.function.Function;
 
 import org.junit.Before;
@@ -40,6 +42,8 @@ import org.apache.cassandra.db.rows.BTreeRow;
 import org.apache.cassandra.db.rows.BufferCell;
 import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.CellPath;
+import org.apache.cassandra.db.rows.ColumnData;
+import org.apache.cassandra.db.rows.ComplexColumnData;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.TrieBackedRow;
 import org.apache.cassandra.dht.Murmur3Partitioner;
@@ -1106,7 +1110,69 @@ public class ColumnFilterRowTest
         assertEquals(200, ByteBufferUtil.toInt(filtered.getCell(v2, cellPath(0)).buffer()));
     }
 
+    /**
+     * A row filtered with both a subselection of a complex column and an active deletion must be readable through
+     * its columns (as it is e.g. when it is serialized), also when the column has a complex deletion.
+     */
+    @Test
+    public void testIterateRowFilteredWithSliceAndActiveDeletion()
+    {
+        // Create a row with a complex deletion and cells of different ages in the complex column
+        Row.Builder builder = newBuilder(clustering);
+        builder.newRow(clustering);
+        builder.addCell(cell(v1, 100, TIMESTAMP));
+        builder.addComplexDeletion(v2, COMPLEX_DELETION);
+        builder.addCell(cell(v2, cellPath(0), 200, TIMESTAMP));
+        builder.addCell(cell(v2, cellPath(1), 201, TIMESTAMP));
+        builder.addCell(cell(v2, cellPath(2), 202, TIMESTAMP + 100));
+        builder.addCell(cell(v2, cellPath(3), 203, TIMESTAMP + 200));
+        builder.addCell(cell(v2, cellPath(4), 204, TIMESTAMP + 200));
+        Row row = builder.build();
+
+        // Filter with slice [1:3]
+        ColumnFilter filter = ColumnFilter.selectionBuilder()
+                                          .add(v1)
+                                          .slice(v2, cellPath(1), cellPath(3))
+                                          .build();
+
+        // An active deletion that shadows nothing
+        Row filtered = row.filter(filter, DeletionTime.build(TIMESTAMP - 100, LOCAL_DELETION_TIME), false, metadata);
+        assertEquals(Arrays.asList("v1@1000", "v2 deleted at 999", "v2[1]@1000", "v2[2]@1100", "v2[3]@1200"), columnContent(filtered));
+        assertEquals(2, filtered.columnCount());
+
+        // An active deletion that shadows the complex deletion and some of the cells
+        filtered = row.filter(filter, DeletionTime.build(TIMESTAMP, LOCAL_DELETION_TIME), false, metadata);
+        assertEquals(Arrays.asList("v2[2]@1100", "v2[3]@1200"), columnContent(filtered));
+        assertEquals(1, filtered.columnCount());
+
+        // The same when the active deletion is made the row's
+        filtered = row.filter(filter, DeletionTime.build(TIMESTAMP, LOCAL_DELETION_TIME), true, metadata);
+        assertEquals(Arrays.asList("v2[2]@1100", "v2[3]@1200"), columnContent(filtered));
+        assertEquals(TIMESTAMP, filtered.deletion().time().markedForDeleteAt());
+    }
+
     // Helper methods
+
+    /** Lists what the row has, as given by the iteration of its columns. */
+    private static List<String> columnContent(Row row)
+    {
+        List<String> content = new ArrayList<>();
+        for (ColumnData cd : row)
+        {
+            String name = cd.column().name.toString();
+            if (cd.column().isSimple())
+            {
+                content.add(name + '@' + ((Cell<?>) cd).timestamp());
+                continue;
+            }
+            ComplexColumnData complex = (ComplexColumnData) cd;
+            if (!complex.complexDeletion().isLive())
+                content.add(name + " deleted at " + complex.complexDeletion().markedForDeleteAt());
+            for (Cell<?> cell : complex)
+                content.add(name + '[' + ByteBufferUtil.toInt(cell.path().get(0)) + "]@" + cell.timestamp());
+        }
+        return content;
+    }
 
     private Cell<?> simpleCell(ColumnMetadata column, int value)
     {

@@ -233,20 +233,15 @@ abstract class CollectionMergeCursor<T, C extends Cursor<T>> implements Cursor<T
     private long collectAndCachePositionFlags()
     {
         long pos = head.encodedPosition();
-        long mask = collectFlagsMask();
-        if (Cursor.isExhausted(pos) || !branchHasMultipleSources())
-        {
-            currentPosition = pos;
-            return adjustFlags();
-        }
-
-        if ((pos & mask) == mask)
-        {
-            currentPosition = pos;
-            return adjustFlags();
-        }
-
+        // The mask can depend on the position (e.g. on whether it is under a deletion branch), and must be the one
+        // for the position that the cursors have moved to.
         currentPosition = pos;
+        if (Cursor.isExhausted(pos) || !branchHasMultipleSources())
+            return adjustFlags();
+
+        long mask = collectFlagsMask();
+        if ((pos & mask) == mask)
+            return adjustFlags();
 
         // Walk the heap to collect flags from all equal cursors, stopping early if all flags are collected
         applyToSelectedElementsInHeap(FLAG_COLLECTOR, 0);

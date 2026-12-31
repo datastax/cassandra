@@ -115,8 +115,18 @@ public interface DeletionAwareCursor<T, D extends RangeState<D>> extends Cursor<
             if (Cursor.isExhausted(currentPosition))
                 break;
             if (Cursor.ascended(currentPosition, prevPosition))
-                walker.resetPathLength(Cursor.depth(currentPosition) - 1);
-            walker.addPathByte(Cursor.incomingTransition(currentPosition));
+            {
+                int depth = Cursor.depth(currentPosition);
+                if (depth > 0)
+                {
+                    walker.resetPathLength(depth - 1);
+                    walker.addPathByte(Cursor.incomingTransition(currentPosition));
+                }
+                else
+                    walker.resetPathLength(0);
+            }
+            else
+                walker.addPathByte(Cursor.incomingTransition(currentPosition));
         }
 
         return walker.complete();
@@ -320,10 +330,16 @@ public interface DeletionAwareCursor<T, D extends RangeState<D>> extends Cursor<
             this.stopIssuingDeletions = false;
         }
 
+        /// Constructs a tail of a cursor whose deletions may already have been switched off. The switch has to be
+        /// re-applied after the superclass constructor has run, because the latter calls the overridable
+        /// [#postAdvance] before this class's fields are assigned, i.e. with the flag still `false`, which opens the
+        /// deletion branch at the root of the tail.
         SwitchableLiveAndDeletionsMergeCursor(BiFunction<T, D, Z> resolver, DeletionAwareCursor<T, D> c1, boolean stopIssuingDeletions)
         {
             super(resolver, c1);
             this.stopIssuingDeletions = stopIssuingDeletions;
+            if (stopIssuingDeletions)
+                stopIssuingDeletions(null);
         }
 
         SwitchableLiveAndDeletionsMergeCursor(BiFunction<T, D, Z> resolver, DeletionAwareCursor<T, D> c1, RangeCursor<D> c2)
