@@ -190,7 +190,7 @@ def tasks() {
     'test-compression': [splits: 16],
     'stress-test': [splits: 1, size: 'small'],
     'test-burn': [splits: 2],
-    'long-test': [splits: 4],
+    'long-test': [splits: 12, timeout_hours: 2],
     'test-oa': [splits: 16],
     'test-system-keyspace-directory': [splits: 16],
     'jvm-dtest': [splits: 12],
