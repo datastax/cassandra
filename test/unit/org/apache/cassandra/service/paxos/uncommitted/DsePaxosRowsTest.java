@@ -590,14 +590,26 @@ public class DsePaxosRowsTest extends CQLTester
 
         // on rows already flushed as DSE left them (the uncommitted tracker is not started here)
         ColumnFamilyStore paxos = Keyspace.open(SchemaConstants.SYSTEM_KEYSPACE_NAME).getColumnFamilyStore(SystemKeyspace.PAXOS);
-        paxos.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
-        for (PaxosRow row : new PaxosRow[]{ lwt, emptyRound })
+        // gc_grace_seconds is 0: a read or a compaction at a later second than the deletions purges them
+        long nowInSec = FBUtilities.nowInSeconds();
+        boolean autoCompactionWasDisabled = paxos.isAutoCompactionDisabled();
+        paxos.disableAutoCompaction();
+        try
         {
-            DseFixtures.Statement deletion = DseFixtures.paxosRowDeletion(row, writetimes(row));
-            executeNet(deletion.cql, deletion.values);
+            paxos.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+            for (PaxosRow row : new PaxosRow[]{ lwt, emptyRound })
+            {
+                DseFixtures.Statement deletion = DseFixtures.paxosRowDeletion(row, writetimes(row));
+                executeNet(deletion.cql, deletion.values);
+            }
+            paxos.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+            assertNull(PaxosRows.getCommitState(key, paxosRow(key, emptyRound.cfId, nowInSec), null));
         }
-        paxos.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
-        assertNull(PaxosRows.getCommitState(key, paxosRow(key, emptyRound.cfId), null));
+        finally
+        {
+            if (!autoCompactionWasDisabled)
+                paxos.enableAutoCompaction();
+        }
         PaxosState.unsafeReset();
         execute("INSERT INTO lab.lwt (id, v) VALUES (?, 2)", lwt.key());
         assertTrue(executeNet("UPDATE lab.lwt SET v = 3 WHERE id = ? IF v = 2", lwt.key()).wasApplied());
