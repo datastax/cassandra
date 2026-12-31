@@ -475,7 +475,6 @@ public class RandomizedCancelCompactionsTest extends CQLTester
             finally
             {
                 complete();
-                finished.set(true);
             }
         }
         
@@ -497,7 +496,6 @@ public class RandomizedCancelCompactionsTest extends CQLTester
         public void cancelledOnStart()
         {
             started.set(true);
-            finished.set(true);
             cleanupRan.set(true);
             wasCancelled.set(true);
             cancelledCounter.incrementAndGet();
@@ -507,7 +505,17 @@ public class RandomizedCancelCompactionsTest extends CQLTester
         
         public void start(ExecutorService executor)
         {
-            executor.submit(() -> execute(CompactionManager.instance.active));
+            // execute() closes the transaction after runMayThrow() returns
+            executor.submit(() -> {
+                try
+                {
+                    execute(CompactionManager.instance.active);
+                }
+                finally
+                {
+                    finished.set(true);
+                }
+            });
         }
         
         public boolean isFinished()
