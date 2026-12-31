@@ -154,8 +154,8 @@ public class TrieMemtableMetricsTest extends SchemaLoader
 
     @Test
     @BMRules(rules = { @BMRule(name = "Delay memtable update",
-    targetClass = "InMemoryBaseTrie.Mutator",
-    targetMethod = "apply",
+    targetClass = "TrieMemtable",
+    targetMethod = "mergeUpdate",
     action = "java.lang.Thread.sleep(100)")})
     public void testContentionMetrics() throws IOException, ExecutionException, InterruptedException
     {
