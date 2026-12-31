@@ -114,7 +114,10 @@ public final class NodeReport
         /** {@code ssl_storage_port} of DSE's {@code cassandra.yaml}; null when it sets none */
         @JsonProperty("ssl_storage_port")
         public String sslStoragePort;
-        /** {@code server_encryption_options.internode_encryption} of DSE's {@code cassandra.yaml}; null when unset */
+        /**
+         * {@code internode_encryption} of DSE's {@code cassandra.yaml}, from {@code encryption_options} when set, else
+         * from {@code server_encryption_options}, as DSE reads them; null when unset
+         */
         @JsonProperty("internode_encryption")
         public String internodeEncryption;
     }

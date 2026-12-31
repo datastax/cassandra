@@ -27,6 +27,7 @@ import java.nio.file.StandardOpenOption;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.io.util.File;
+import org.apache.cassandra.io.util.PathUtils;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.SyncUtil;
 
@@ -65,7 +66,7 @@ public final class DseUpgradeMarker
     public static boolean writeIfAbsent(String release) throws IOException
     {
         Path path = path();
-        Files.createDirectories(path.getParent());
+        PathUtils.createDirectoriesIfNotExists(path.getParent());
         FileChannel channel;
         try
         {

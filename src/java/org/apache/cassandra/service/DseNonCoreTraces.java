@@ -60,6 +60,10 @@ public final class DseNonCoreTraces
                                                                 "cfs_archive", "dse_advrep");
     /** The keyspaces of DSE 5.1's Analytics and Search: DSE 6 core creates {@code solr_admin} on every node. */
     public static final Set<String> DSE51_NON_CORE_KEYSPACES = Set.of("spark_system", "solr_admin");
+    /** The suffix of the system keyspace of a DSE graph, which holds the {@code shared_data} table of a Classic one. */
+    public static final String CLASSIC_GRAPH_SYSTEM_SUFFIX = "_system";
+    /** A table of the system keyspace of a DSE Classic graph. */
+    public static final String CLASSIC_GRAPH_SHARED_DATA = "shared_data";
     private static final List<String> SEARCH_INDEX_PACKAGES = List.of("com.datastax.bdp.search.solr.",
                                                                       "com.datastax.bdp.cassandra.index.solr.");
 
@@ -94,10 +98,12 @@ public final class DseNonCoreTraces
             if (NON_CORE_KEYSPACES.contains(keyspace) || dse51 && DSE51_NON_CORE_KEYSPACES.contains(keyspace))
                 found.add("keyspace " + keyspace);
             // DSE 5.1 has no graph_engine: a graph is the keyspaces <graph>, <graph>_system and <graph>_pvt, the last
-            // of LocalStrategy, which no CQL statement creates
+            // of LocalStrategy, which no CQL statement creates; a DSE 6 Classic graph may have none either: it is the
+            // keyspaces <graph> and <graph>_system, the last holding the graph's shared_data table
             if (row.has("graph_engine") ||
                 dse51 && replicationClasses.containsKey(keyspace + "_system") &&
-                isLocalStrategy(replicationClasses.get(keyspace + "_pvt")))
+                isLocalStrategy(replicationClasses.get(keyspace + "_pvt")) ||
+                !dse51 && hasClassicGraphSystemKeyspace(keyspace))
                 found.add("graph keyspace " + keyspace);
         }
         for (String name : Schema.instance.getKeyspaces())
@@ -138,6 +144,13 @@ public final class DseNonCoreTraces
         if (node.workload != null && isNonCore(node.workload))
             found.add("workload " + node.workload);
         return found;
+    }
+
+    /** Whether {@code <keyspace>_system} has the {@code shared_data} table of a DSE Classic graph. */
+    private static boolean hasClassicGraphSystemKeyspace(String keyspace)
+    {
+        KeyspaceMetadata system = Schema.instance.getKeyspaceMetadata(keyspace + CLASSIC_GRAPH_SYSTEM_SUFFIX);
+        return system != null && system.tables.getNullable(CLASSIC_GRAPH_SHARED_DATA) != null;
     }
 
     private static boolean isLocalStrategy(String replicationClass)

@@ -42,6 +42,7 @@ import org.apache.cassandra.cql3.selection.SimpleSelector;
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.CollectionType;
 import org.apache.cassandra.db.marshal.MultiCellCapableType;
+import org.apache.cassandra.db.marshal.TupleType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.marshal.UserType;
 import org.apache.cassandra.db.rows.Cell;
@@ -593,11 +594,11 @@ public final class ColumnMetadata extends ColumnSpecification implements Selecta
             if (cell.path() != null)
                 validateCellPath(cell.path());
         }
-        else if(type.isUDT())
+        else if (type.isUDT() || type.isTuple() && type.isMultiCell())
         {
-            // To validate a non-frozen UDT field, both the path and the value
-            // are needed, the path being an index into an array of value types.
-            ((UserType)type).validateCell(cell);
+            // To validate a field of a non-frozen UDT, or of the non-frozen tuple of a dropped one, both the path and
+            // the value are needed, the path being an index into an array of value types.
+            ((TupleType)type).validateCell(cell);
         }
         else
         {
@@ -616,7 +617,7 @@ public final class ColumnMetadata extends ColumnSpecification implements Selecta
         if (type.isCollection())
             ((CollectionType)type).nameComparator().validate(path.get(0));
         else
-            ((UserType)type).nameComparator().validate(path.get(0));
+            ((TupleType)type).nameComparator().validate(path.get(0));
     }
 
     public void appendCqlTo(CqlBuilder builder)

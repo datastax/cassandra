@@ -150,15 +150,18 @@ fast on them:
    permissions they are to grant, since HCD 2.0 lets a role grant only permissions it holds; unlike `AUTHORIZE FOR`, the
    role can then use those permissions itself and grant or revoke any permission it holds on the resource, so where the
    delegation must stay limited, have a superuser make the grants); `UPDATE` or `TRUNCATE` granted alone (the pair is
-   read as `MODIFY`; where a role needs both, `GRANT MODIFY` on DSE before item 0, or accept the loss); proxy login and
-   proxy execution (applications must log in as the role they need before the upgrade; the node warns `Ignoring the
-   unknown permission 'PROXY.LOGIN' granted to role '<role>' on '<resource>' in system_auth.role_permissions; grant an
-   equivalent if one exists (logged once per permission name)`, and the same for `PROXY.EXECUTE`); other DSE-only
-   permissions, and grants on DSE-only resources (`search/…`, `rpc/…`, `authentication_schemes/…`): check that no
-   application relies on them. On DSE, `REVOKE MODIFY` removes only a literal `MODIFY`, not the pair `UPDATE` +
-   `TRUNCATE`, and `REVOKE UPDATE` or `REVOKE TRUNCATE` does not touch a literal `MODIFY`: to narrow a `MODIFY`, `REVOKE
-   MODIFY`, then grant the one to keep (which HCD 2.0 then drops, as above).
-3. **Authentication:** only DSE's internal scheme. LDAP, Kerberos and `role_management_options.mode: ldap` block the
+   read as `MODIFY`; where a role needs both, `GRANT MODIFY` on DSE before item 0, or accept the loss); `UPDATE` on
+   MBeans, DSE's permission to set MBean attributes, which `GRANT ALL ON ALL MBEANS` writes (HCD 2.0 checks `MODIFY`
+   there: once every node runs `UPGRADING`, `GRANT MODIFY ON ALL MBEANS`, or on the MBeans needed, to the roles that set
+   attributes through JMX); proxy login and proxy execution (applications must log in as the role they need before the
+   upgrade; the node warns `Ignoring the unknown permission 'PROXY.LOGIN' granted to role '<role>' on '<resource>' in
+   system_auth.role_permissions; grant an equivalent if one exists (logged once per permission name)`, and the same for
+   `PROXY.EXECUTE`); other DSE-only permissions, and grants on DSE-only resources (`search/…`, `rpc/…`,
+   `authentication_schemes/…`): check that no application relies on them. On DSE, `REVOKE MODIFY` removes only a literal
+   `MODIFY`, not the pair `UPDATE` + `TRUNCATE`, and `REVOKE UPDATE` or `REVOKE TRUNCATE` does not touch a literal
+   `MODIFY`: to narrow a `MODIFY`, `REVOKE MODIFY`, then grant the one to keep (which HCD 2.0 then drops, as above).
+3. **Authentication:** only DSE's internal scheme and role management. Any other scheme (LDAP, Kerberos, DSE 6.9's
+   OIDC) and any role management mode other than `internal`, by `mode` or by `mode_by_authentication`, block the
    upgrade (preflight); the classes become `PasswordAuthenticator`, `CassandraRoleManager` and `CassandraAuthorizer`
    (section 3b step 3, "DSE settings in HCD 2.0").
 4. **From the preflight (section 1 item 0) until the switch to `UPGRADING`, run no `GRANT`, `REVOKE`, `RESTRICT`,
@@ -342,6 +345,17 @@ TLS on before item 0 (section 0). An upgraded node that refuses the retry logs, 
 `DSE compatibility mode: not retrying the encrypted internode connections to <peer> in plain text; check that it accepts
 TLS on port <port>` (appendix A.9).
 
+<a id="s1-listen-address"></a>**Listen addresses other than the broadcast addresses, with `internode_encryption: dc` or
+`rack`.** A DSE node connects from its listen address, with a first message that announces DSE and names no address. An
+upgraded node takes such a plain-text connection as one of the node whose listen address it is: by the preferred address
+`system.peers` records for that node (`preferred_ip`, which DSE records with `Ec2MultiRegionSnitch` and with
+`GossipingPropertyFileSnitch` and `prefer_local=true`), or, once gossip has reached it, by that node's gossip state.
+Without a recorded preferred address, an upgraded node refuses those connections at its start (WARN `peer /<listen
+address> attempted to establish an unencrypted pre-4.0 connection`) and can fail to join (`Unable to gossip with any
+peers`). Before the upgrade, on each DSE node, check with `SELECT peer, preferred_ip FROM system.peers;` that each peer
+of its data center (and rack, with `rack`) whose listen address differs from its broadcast address has its listen
+address as `preferred_ip`; if not, stop and report.
+
 <a id="s1-native-port"></a>**One native port** (required). HCD 2.0 deprecates a second native port
 (`native_transport_port_ssl`), which does not work properly in a cluster of more than one node, and section 3b step 3
 does not carry it. A cluster whose DSE nodes set `native_transport_port_ssl` to a port other than the main port DSE
@@ -490,9 +504,10 @@ before the first node; then set `authorization_options.allow_row_level_security:
 
 <a id="s1-item1b"></a>**1b. Only DSE core: no Search (Solr), Graph, Analytics (Spark, Hive), DSEFS/CFS or Advanced
 Replication.** On DSE: drop every search index (`DROP SEARCH INDEX ON <ks>.<table>`) and delete the `solr.data`
-directories; migrate elsewhere and drop the graph keyspaces (non-null `graph_engine`) and `dse_analytics`,
-`HiveMetaStore`, `dsefs` (or `dsefs_options.keyspace_name`), `cfs`, `cfs_archive`, `dse_advrep`, empty or not; restart
-every Search, Analytics and Graph node as a plain Cassandra node (no `-s`/`-k`/`-g`; `SOLR_ENABLED`, `SPARK_ENABLED`,
+directories; migrate elsewhere and drop the graph keyspaces (non-null `graph_engine`, or a Classic graph's `<g>` and
+`<g>_system`, the latter holding a `shared_data` table) and `dse_analytics`, `HiveMetaStore`, `dsefs` (or
+`dsefs_options.keyspace_name`), `cfs`, `cfs_archive`, `dse_advrep`, empty or not; restart every Search, Analytics and
+Graph node as a plain Cassandra node (no `-s`/`-k`/`-g`; `SOLR_ENABLED`, `SPARK_ENABLED`,
 `GRAPH_ENABLED` set to 0) while every other node is up. Leave `solr_admin` and DSE core's keyspaces (`dse_system`,
 `dse_security`, `dse_perf`, `dse_leases`, `dse_insights`, `dse_audit`, `dse_system_local`, `dse_insights_local`). An
 upgraded node refuses to start while a trace remains in its own schema, data directories or `nodes/local`
@@ -890,7 +905,8 @@ the seed list. With several data centers the node keeps the data center and rack
 `Ec2MultiRegionSnitch`, the private and broadcast addresses as DSE had them.
 
    **Internode TLS** (the same settings on every node of every data center): carry the keys DSE sets in
-   `server_encryption_options` under the names HCD 2.0 accepts (`internode_encryption`, `optional`,
+   `server_encryption_options` (in `encryption_options`, its old name, when DSE's file sets it: DSE then reads that one
+   instead) as `server_encryption_options`, under the names HCD 2.0 accepts (`internode_encryption`, `optional`,
    `require_client_auth`, `require_endpoint_verification`, `keystore`, `keystore_password`, `truststore`,
    `truststore_password`, `store_type`, `protocol`, `accepted_protocols`, `cipher_suites`, `algorithm`; where mutual
    internode TLS is required, set `optional: false` (section 0, "Internode TLS and compression")), not the block as it
@@ -915,14 +931,29 @@ the seed list. With several data centers the node keeps the data center and rack
      (HCD 2.0 applies DSE's rules; preflight `SYSTEM_KEYSPACES_FILTERING`). Without `num_tokens` in DSE's file, the
      number of tokens the node owns (`nodetool ring` on DSE): a node does not start with another number than it owns
      (`IDENTITY_MISMATCH` when DSE's file and `nodes/local` differ). The directories are DSE's (above); DSE's defaults
-     when its file sets none are `/var/lib/cassandra/data`, `…/commitlog`, `…/hints`, `…/metadata` (`DEFAULTS_ASSUMED`).
+     when its file sets none are `/var/lib/cassandra/data`, `…/commitlog`, `…/hints`, `…/metadata` for a package
+     install, `<DSE home>/data/data`, `…/commitlog`, `…/hints`, `…/metadata` for a tarball install (`DEFAULTS_ASSUMED`).
    * Renamed: `native_transport_address` -> `rpc_address`; `native_transport_broadcast_address` ->
      `broadcast_rpc_address`; `native_transport_interface` -> `rpc_interface`; `native_transport_interface_prefer_ipv6`
      -> `rpc_interface_prefer_ipv6`.
+   * User-defined functions, when DSE's file sets them: `enable_user_defined_functions` ->
+     `user_defined_functions_enabled`; `enable_user_defined_functions_threads` -> `user_defined_functions_threads_enabled`;
+     `allow_insecure_udfs` as it is. HCD 2.0 ships `user_defined_functions_enabled: false`, and with it loads each Java
+     function as a broken function: calls to it and to the aggregates built on it fail (`JAVA_UDF`). HCD 2.0 refuses to
+     start with `user_defined_functions_threads_enabled: false` unless `allow_insecure_udfs: true` is set as well. Set
+     `user_defined_functions_enabled` on the shipped file's line: HCD 2.0 refuses a file with both DSE's name and its
+     own. Not `enable_scripted_user_defined_functions`, with which HCD 2.0 refuses to start when true, nor DSE's UDF
+     timeouts and heap limits (`user_defined_function_*_micros`, `user_defined_function_*_heap_mb`): with the threads
+     enabled, HCD 2.0 runs Java functions under its own `user_defined_functions_warn_timeout` (500ms),
+     `user_defined_functions_fail_timeout` (1500ms) and `user_function_timeout_policy` (`die`, which stops the node):
+     set them if a function runs longer (with the threads off, no timeout applies).
    * `client_encryption_options`: the keys DSE sets, under the names HCD 2.0 accepts, with the same rules as
      `server_encryption_options` above (DSE's `keystore_type` and `truststore_type` become `store_type`; leave out the
      keys DSE's file sets to no value).
    * DSE-only keys are not carried: HCD 2.0 refuses to start on a key it does not have.
+   * Leave `local_system_data_file_directory` unset: HCD 2.0 moves the tables of `system` and `system_schema` into that
+     directory, which DSE does not read, so the node cannot be rolled back in place, and the rollback from the snapshot
+     first copies them back (section 4 step 5).
 
    | DSE | HCD 2.0 |
    |---|---|
@@ -1140,6 +1171,9 @@ longer knows those sessions. The snapshot of section 3b step 1 is not used. The 
 fallback, taken only when:
 * `<metadata_directory>/nodes/local` is missing (HCD 2.0 started on the node outside the mode, section 3b step 3: step
   5 puts back DSE's node metadata), checked before anything else (step 1 of the rollback in place);
+* HCD 2.0's `cassandra.yaml` sets `local_system_data_file_directory` (section 3b step 3 says to leave it unset): HCD
+  2.0 moved the tables of `system` and `system_schema` there, which DSE does not read (step 5 copies them back), checked
+  with `nodes/local`;
 * DSE does not start in place, or logs at its start an ERROR that "What to expect in the logs at DSE's start" does not
   list: if DSE runs, `nodetool replaybatchlog` on it and the check of step 0 below, then stop it (as "Stopping a node"
   says), and report; with the upgrade owner's go-ahead, take the rollback from the snapshot as "After a start in place
@@ -1151,9 +1185,9 @@ Neither way removes what HCD 2.0 wrote outside the mode: the file check of the r
 step 5 below stops on it (appendix A.2).
 
 <a id="s4-inplace"></a>**The rollback in place.**
-1. <a id="s4-ip1"></a>Before anything else: `<metadata_directory>/nodes/local` exists. If not, take the rollback from
-   the snapshot, all its steps. Then steps 0 and 1 below: the batches, then `nodetool disablebinary` and the wait of
-   15 s.
+1. <a id="s4-ip1"></a>Before anything else: `<metadata_directory>/nodes/local` exists and HCD 2.0's `cassandra.yaml`
+   does not set `local_system_data_file_directory`. If not, take the rollback from the snapshot, all its steps. Then
+   steps 0 and 1 below: the batches, then `nodetool disablebinary` and the wait of 15 s.
 2. <a id="s4-ip2"></a>The hints for the nodes that run HCD 2.0: DSE does not deliver hints to a node that runs HCD 2.0,
    so this node delivers them before it leaves. Find the host ids of those nodes (`nodetool status` gives every host
    id; `nodetool compatstatus` lists the DSE peers, the other nodes run HCD 2.0). Repeat every 10 s, for up to 10
@@ -1187,7 +1221,9 @@ step 5 below stops on it (appendix A.2).
    the one that runs); if it cannot be fixed, stop and report (DSE would apply writes from before a `TRUNCATE`,
    appendix A.7). Then `dsepreflight` as in way back 3, with
    `--json /tmp/preflight-files-$(hostname).json`, reports no `SSTABLE_FORMAT`, no `COMMITLOG_VERSION`, no
-   `NON_DSE_HINTS`, no `TRUNCATION_RECORDS`, no `HINTS_DAMAGED` and no `HINTS_UNVERIFIED`; ignore its other findings
+   `NON_DSE_HINTS`, no `TRUNCATION_RECORDS`, no `HINTS_DAMAGED`, no `HINTS_UNVERIFIED`, no `TXN_LOG_INVALID`, no
+   `INSPECTION_ERROR` of the data directories, the hints directory, the commit log directory or the metadata directory
+   and no `PENDING_HINTS` `cannot list the hints directory`; ignore its other findings
    (`NODE_RAN_HCD`, `PENDING_HINTS` for the hints files that stay, `HINTS_TRUNCATED`: a file a crash cut, of which DSE
    delivers the hints before the cut, logging WARN `Unexpected EOF replaying hints (<file>), likely due to unflushed
    hint file on shutdown; continuing`, then deletes it; the writes of the others come back with the repair, and the
@@ -1196,11 +1232,14 @@ step 5 below stops on it (appendix A.2).
    `--truncation-records` again; `HINTS_DAMAGED`: report it; with the upgrade owner's go-ahead, move each file it names,
    with its `.crc32` and `-Statistics.hints` companions, out of the hints directory, then run the check again: its
    writes that reached another replica come back with the repair of "Time limit" (or F3), those acknowledged at
-   consistency `ANY` only by the hint are lost; without the go-ahead, stop and report: DSE fails at its start on such a
-   file, which the rollback from the snapshot keeps too. `HINTS_UNVERIFIED`: the check could not read the file here,
-   which does not make it damaged; run the check again as the user HCD 2.0 runs as (or root), on a host where the
-   compressor of the files loads and with a heap that holds their blocks; if it stays, stop and report, and move the
-   file out as for `HINTS_DAMAGED` only with the upgrade owner's go-ahead.
+   consistency `ANY` only by the hint are lost; without the go-ahead, stop and report: DSE fails on such a file, at its
+   start or when it delivers it, and the rollback from the snapshot keeps it too. `HINTS_UNVERIFIED`: the check could
+   not read the file here, which does not make it damaged; run the check again as the user HCD 2.0 runs as (or root), on
+   a host where the compressor of the files loads and with a heap that holds their blocks; if it stays, stop and report,
+   and move the file out as for `HINTS_DAMAGED` only with the upgrade owner's go-ahead. `TXN_LOG_INVALID`: neither DSE
+   nor HCD 2.0 starts while such a log remains: stop and report, without deleting the log or the files it names.
+   `INSPECTION_ERROR` of one of those directories, or `cannot list the hints directory`: the files of that directory
+   were not checked; run the check again as the user HCD 2.0 runs as (or root); if it stays, stop and report.
 5. <a id="s4-ip5"></a>Remove what DSE must not load (paths relative to DSE's base data directory, `/var/lib/cassandra`
    for a package install): `saved_caches/*` (HCD 2.0's caches), `metadata/nodes/.imported-by-hcd`,
    `metadata/nodes/.hcd-import-marker.tmp` and `metadata/nodes/local.txn` (a write of HCD 2.0 that a crash cut). Delete
@@ -1306,13 +1345,44 @@ starting it). The time limit runs from the stop.
 commit that keeps another replica's older proposal from replaying.
 
 <a id="s4-step5"></a>**5.** With HCD 2.0 stopped after a successful drain and DSE not started (or stopped after a start
-in place that failed, as "After a start in place that failed" says, or a first start of HCD 2.0 that exited, section
-6, or a drain that failed, step 4), as root: if `<metadata_directory>/nodes/local` is
-missing, HCD 2.0 started on this node outside the mode (section 3b step 3) and moved DSE's node metadata to
-`nodes.migrated`, with the truncation records it had copied into `nodes/local` while it ran in the mode. Put back that
-directory, or, without a `nodes.migrated/local`, the copy that section 3b step 1 made with the newest
-`pre-hcd-<timestamp>` snapshot (the one the restore below uses), with the same `<copies>`; what HCD 2.0 left (`nodes/`,
-if any, and `nodes.migrated`) is moved next to the copy, never deleted, and the put back is a copy of it:
+in place that failed, as "After a start in place that failed" says, or a first start of HCD 2.0 that exited, section 6,
+or a drain that failed, step 4), as root: when HCD 2.0's `cassandra.yaml` sets `local_system_data_file_directory`, HCD
+2.0's first start moved the tables of `system` and `system_schema` there, outside DSE's data directories, where neither
+DSE nor the checks of this step read them; before anything else, copy them into the first data directory, as root, in
+bash, once:
+   ```
+   L=<local_system_data_file_directory>; first=<the first data directory of DSE>
+   todo=(); for d in "$L"/system/*/ "$L"/system_schema/*/; do [ -d "$d" ] && todo+=("${d%/}"); done
+   there=$(for d in "${todo[@]}"; do [ ! -e "$first/${d#"$L"/}" ] || echo "$first/${d#"$L"/}"; done)
+   if [ ${#todo[@]} -eq 0 ]; then echo "STOP: no table directory in $L"
+   elif [ -n "$there" ]; then echo "STOP: already in the first data directory: $there"
+   else
+     made=(); for k in system system_schema; do [ -e "$first/$k" ] || made+=("$first/$k"); done
+     copied=()
+     for d in "${todo[@]}"; do
+       t="$first/${d#"$L"/}"; mkdir -p "${t%/*}" && cp -a "$d" "$t" || { echo "STOP: copying $d failed"; break; }
+       copied+=("$t")
+     done
+     if [ ${#copied[@]} -eq ${#todo[@]} ]; then echo "copied"
+     else
+       u="rm -rf --$(printf ' %q' "${copied[@]}" "$t")"
+       [ ${#made[@]} -eq 0 ] || u="$u && rmdir --$(printf ' %q' "${made[@]}")"
+       echo "undo: $u"
+     fi
+   fi
+   ```
+It copies nothing when it stops before the copies. On "copying ... failed" (a full disk, for example), run the `undo`
+line it prints, which deletes the copies it made, the one cut included, and the keyspace directories it created, fix the
+cause and run it again. On "already in the first data directory": the step ran before (go on), or, if it did not, stop
+and report. Keep the `system` and `system_schema` directories of `<local_system_data_file_directory>` until DSE runs on
+the node, then delete these two and nothing else there (the setting does not keep other files, such as the metadata
+directory, out of it): DSE does not read them, and a later start of HCD 2.0 with the setting would keep the files found
+there over those it moves. Then, if `<metadata_directory>/nodes/local` is missing, HCD 2.0 started on this node outside
+the mode (section 3b step 3) and moved DSE's node metadata to `nodes.migrated`, with the truncation records it had
+copied into `nodes/local` while it ran in the mode. Put back that directory, or, without a `nodes.migrated/local`, the
+copy that section 3b step 1 made with the newest `pre-hcd-<timestamp>` snapshot (the one the restore below uses), with
+the same `<copies>`; what HCD 2.0 left (`nodes/`, if any, and `nodes.migrated`) is moved next to the copy, never
+deleted, and the put back is a copy of it:
    ```
    snap=pre-hcd-<timestamp>; m=<metadata_directory>; c=<copies>/$snap
    l() { (cd "$1" && find . \( -type d -printf '%p %y %m %u:%g\n' \) -o -printf '%p %y %m %u:%g %s\n' | sort); }
@@ -1338,14 +1408,16 @@ saved in `system.local`, those of a run outside the mode included, and refuses `
 the file put back. Then check that HCD 2.0 left no file DSE cannot read, which this section does not remove:
 `dsepreflight` as in way back 3 (section 3b), run from `<hcd>` with `--json /tmp/preflight-files-$(hostname).json`, must
 report no `SSTABLE_FORMAT` and no `COMMITLOG_VERSION` but one that counts only version 7 (the segments of the drain of a
-run outside the mode, removed below); ignore its other findings but `HINTS_DAMAGED` and `HINTS_UNVERIFIED`, and the exit
-1 they can cause; the run counts only as way back 3 says. If it reports one of the first two, stop and report: such a
-rollback also needs those files dealt with, which this section does not do (appendix A.2 names the choices for the
-sstables; for a commit log segment, stop and report). `HINTS_DAMAGED`: the restore keeps the hints files, and DSE fails
-at its start on such a file; handle it as step 4 of the rollback in place says: move it with the upgrade owner's
-go-ahead, then run the check again, else stop and report. `HINTS_UNVERIFIED`: handle it as step 4 of the rollback in
-place says. Then, before the restore below, run the preflight tool of the required build in its rollback mode, with the
-Java of the staging:
+run outside the mode, removed below); ignore its other findings but `HINTS_DAMAGED`, `HINTS_UNVERIFIED`,
+`TXN_LOG_INVALID`, `INSPECTION_ERROR` of the data, hints, commit log or metadata directory and
+`PENDING_HINTS` `cannot list the hints directory`, and the exit 1 they can cause; the run counts only as way back 3
+says. If it reports one of the first two, stop and report: such a rollback also needs those files dealt with, which this
+section does not do (appendix A.2 names the choices for the sstables; for a commit log segment, stop and report).
+`HINTS_DAMAGED`: the restore keeps the hints files, and DSE fails on such a file, at its start or when it delivers it;
+handle it as step 4 of the rollback in place says: move it with the upgrade owner's go-ahead, then run the check again,
+else stop and report. `HINTS_UNVERIFIED`, `TXN_LOG_INVALID`, `INSPECTION_ERROR` and `cannot list the hints directory`:
+handle them as step 4 of the rollback in place says. Then, before the restore below, run the preflight tool of the
+required build in its rollback mode, with the Java of the staging:
    ```
    <hcd>/tools/bin/dsepreflight --paxos-rollback --cql /tmp/paxos-reads.cql \
        --json /tmp/paxos-$(hostname).json
@@ -1431,11 +1503,16 @@ snapshot's files in, keeping the snapshot; a table directory without that snapsh
 emptied into the quarantine. Restore only once per rollback. As root, in bash, once for the node (`<DSE's OS user>`
 being `cassandra` for a package install; `<quarantine>` an absolute path on the node's own disk, apart from section 3b
 step 1's `<copies>` (neither inside the other), outside DSE's data directories; `dirs` every data directory of DSE, in
-the order of `data_file_directories`):
+the order of `data_file_directories`). With several data directories, HCD 2.0's first start moved the tables of
+`system` and `system_schema`, with their snapshots, into the first data directory, except `batches`, `paxos`,
+`compaction_history`, `prepared_statements` and `repairs`, which stay on each disk; the block restores them where they
+are, and DSE loads them from any of its data directories. When HCD 2.0's `cassandra.yaml` sets
+`local_system_data_file_directory`, that start moved them there instead, and step 5 copied them into the first data
+directory. Then the restore:
    ```
    snap=pre-hcd-<timestamp>; Q=<quarantine>/$snap; dirs=(<each data directory, in data_file_directories order>)
-   bad=$(for dd in "${dirs[@]}"; do [ -d "$dd/system_schema" ] || echo "$dd"; done
-         [ ${#dirs[@]} -gt 0 ] || echo "(empty dirs)"
+   bad=$(s=0; for dd in "${dirs[@]}"; do [ -d "$dd/system" ] || echo "$dd"; [ ! -d "$dd/system_schema" ] || s=1; done
+         [ ${#dirs[@]} -gt 0 ] || echo "(empty dirs)"; [ ${#dirs[@]} -eq 0 ] || [ $s = 1 ] || echo "(no system_schema)"
          [ ${#dirs[@]} -eq 0 ] || [ "$(realpath -m -- "${dirs[@]}" | sort -u | wc -l)" -eq ${#dirs[@]} ] ||
            echo "(a directory listed twice)")
    newest=$(for dd in "${dirs[@]}"; do printf '%s\n' "$dd"/system_schema/*/snapshots/pre-hcd-*; done |
@@ -1459,7 +1536,7 @@ the order of `data_file_directories`):
            cp -p "$d/snapshots/$snap"/* "$d/" || ok=0; rm -f "$d/manifest.json" "$d/schema.cql"
          fi
        done
-       chown -R <DSE's OS user>: "$dd/system" "$dd/system_schema" || ok=0
+       for k in system system_schema; do [ ! -d "$dd/$k" ] || chown -R <DSE's OS user>: "$dd/$k" || ok=0; done
      done
      if [ "$ok" = 1 ]; then
        touch "$Q/.restored"; for dd in "${dirs[@]}"; do ls "$dd"/system_schema/tables-*/; done
@@ -1475,17 +1552,17 @@ undo below with the same `dirs`; then, if `dirs` was wrong, correct it and run t
 stop and report. The block marks the restore done only when every move, copy and chown succeeded; "a move, a copy or a
 chown failed" (a full disk, for example): undo, fix the cause, run it again (a table directory whose files could not all
 be moved gets no copy). The block changes nothing when it stops (at most an empty `<quarantine>`, with any parent
-directories it created, is left): on a directory of `dirs` that holds no `system_schema`, an empty `dirs` or a directory
-listed twice; on a snapshot that is not the newest by its time (it names the newest: if that is the snapshot of this
-node's last upgrade, run step 5's `--paxos-rollback` again with `--snapshot <that tag>` and step 6's reads of its new
-files, then set `snap` to it and run again: `snap` is always the tag of the `Snapshot:` line of the Paxos report whose
-reads succeeded; if the newest it names is empty, meaning no snapshot was found, or is another snapshot: stop and
-report); on this rollback's restore, done (do not run it again) or interrupted (undo it as below, then run it again); on
-an earlier rollback's quarantine, which it lists: that rollback's DSE has run since, so delete it, or move it outside
-`<quarantine>` and outside DSE's data directories, then run the block again; when it cannot create the quarantine (fix
-the cause, then run it again). To undo an interrupted restore, with the same `snap`, `Q` and `dirs` (it deletes the
-copies the block made, never a file that is also the snapshot's, moves the quarantined files back and removes the
-quarantine once it is empty):
+directories it created, is left): on a directory of `dirs` that holds no `system`, on `(no system_schema)` when no
+directory of `dirs` holds `system_schema`, an empty `dirs` or a directory listed twice; on a snapshot that is not the
+newest by its time (it names the newest: if that is the snapshot of this node's last upgrade, run step 5's
+`--paxos-rollback` again with `--snapshot <that tag>` and step 6's reads of its new files, then set `snap` to it and run
+again: `snap` is always the tag of the `Snapshot:` line of the Paxos report whose reads succeeded; if the newest it
+names is empty, meaning no snapshot was found, or is another snapshot: stop and report); on this rollback's restore,
+done (do not run it again) or interrupted (undo it as below, then run it again); on an earlier rollback's quarantine,
+which it lists: that rollback's DSE has run since, so delete it, or move it outside `<quarantine>` and outside DSE's
+data directories, then run the block again; when it cannot create the quarantine (fix the cause, then run it again). To
+undo an interrupted restore, with the same `snap`, `Q` and `dirs` (it deletes the copies the block made, never a file
+that is also the snapshot's, moves the quarantined files back and removes the quarantine once it is empty):
    ```
    if [ ! -d "$Q" ] || [ -e "$Q/.restored" ]; then echo "STOP: no interrupted restore at $Q"
    else
@@ -2336,12 +2413,12 @@ Everything below is done on DSE, before section 1 item 0. "Blocks" means the pre
 | Feature or setting | What to do on DSE | Check |
 |---|---|---|
 | DSE Search (Solr) | `DROP SEARCH INDEX ON <ks>.<table>` for each; delete the `solr.data` directories (and `solr_data_dir` of `dse.yaml`); restart Search nodes as plain Cassandra nodes (section 1 item 1b). `solr_admin` stays. | blocks [`SEARCH_INDEX`, `SOLR_DATA`], refuses |
-| DSE Graph | migrate the data; drop the keyspaces with a non-null `graph_engine`; restart Graph nodes as plain Cassandra nodes | blocks [`GRAPH_KEYSPACE`], refuses |
+| DSE Graph | migrate the data; drop the keyspaces with a non-null `graph_engine` and a Classic graph's `<g>` and `<g>_system` (with a `shared_data` table); restart Graph nodes as plain Cassandra nodes | blocks [`GRAPH_KEYSPACE`], refuses |
 | DSE Analytics (Spark, Hive), DSEFS, CFS | migrate what is needed; drop `dse_analytics`, `HiveMetaStore`, `dsefs` (or `dsefs_options.keyspace_name`), `cfs`, `cfs_archive`, empty or not; set `dsefs_options.enabled: false`; restart Analytics nodes as plain Cassandra nodes | blocks [`NON_CORE_KEYSPACE`, `DSEFS`], refuses |
 | DSE Advanced Replication | stop it, set `advanced_replication_options.enabled: false`, migrate and drop `dse_advrep`, empty or not; delete its directory | blocks [`ADVANCED_REPLICATION`], refuses |
 | Workloads other than Cassandra | restart each such node as a plain Cassandra node (no `-s`, `-k`, `-g`; `SOLR_ENABLED`, `SPARK_ENABLED`, `GRAPH_ENABLED` 0 in `/etc/default/dse`) while every other node is up | blocks [`NON_CORE_WORKLOAD`], refuses |
 | `RESTRICT`, row-level access control, scheme permissions | "Security first" | blocks [`RESTRICT`, `ROW_LEVEL_ACCESS`, `SCHEME_PERMISSIONS`], refuses (the first two) |
-| LDAP or Kerberos, LDAP role management, other DSE security classes | internal authentication (`authentication_options.default_scheme: internal` without `other_schemes`, `role_management_options.mode: internal`) | blocks [`AUTH_SCHEME`] |
+| LDAP, Kerberos or OIDC, role management other than internal, other DSE security classes | internal authentication (`authentication_options.default_scheme: internal` without `other_schemes`, `role_management_options.mode: internal`, no `mode_by_authentication` value other than `internal`) | blocks [`AUTH_SCHEME`] |
 | NodeSync | the service off for good (section 1 item 3); the per-table flag off (section 1 item 6); regular repairs after the upgrade (section 5) | warns [`NODESYNC`] (the service and the per-table flag are not checked: P4 and section 1 item 6) |
 | Encrypted tables, transparent data encryption | decrypt (`ALTER TABLE … WITH compression = {'class': 'LZ4Compressor'}`, then `nodetool upgradesstables -a` on every node); `transparent_data_encryption_options.enabled: false` and a restart of every node with the keystore it names still in place; `system_info_encryption` off in `dse.yaml` (`enabled: false`), a restart of DSE on every node with its whole `system_key_directory` still in place, `system/system_table_keytab` included, then, once DSE runs with it off on every node, `nodetool upgradesstables -a system batches paxos` and `nodetool upgradesstables -a system_backups` on every node, and, with that directory still in place, the wait until the hints files written before are delivered (`HINTS_COMPRESSION`); the four system tables are not altered (section 1, "Required DSE release": what happens without the directory's original keytab) | blocks [`TDE_TABLE`, `TDE_COMMITLOG`] |
 | Tiered storage, DSE-only compaction or compression classes | `ALTER TABLE … WITH compaction = {'class': 'SizeTieredCompactionStrategy'}` (or `LeveledCompactionStrategy`); remove `tiered_storage_options` | blocks [`TIERED_STORAGE`, `UNLOADABLE_CLASS`] |

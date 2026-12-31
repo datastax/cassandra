@@ -23,6 +23,7 @@ import java.util.Set;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.collect.ImmutableList;
 
 import org.apache.cassandra.db.marshal.AbstractType;
 import org.apache.cassandra.db.marshal.FrozenType;
@@ -105,6 +106,27 @@ public final class Dse51ColumnTypes
             throw new IllegalStateException("A big me sstable for DSE 5.1 cannot hold a column of type " + type +
                                             ": DSE 5.1 does not read " + unreadable);
         return withoutPartitionKeyTypes(withoutFrozenTuples(type.toString()));
+    }
+
+    /**
+     * {@code type} parsed from a serialization header name of big {@code me} as DSE 5.1 parses it: a tuple named
+     * without its {@code FrozenType}, which this software parses as a multi-cell tuple, is frozen wherever it is in
+     * the type. The parameters of a collection are frozen by its parser already.
+     */
+    public static AbstractType<?> withFrozenTuples(AbstractType<?> type)
+    {
+        if (type.isTuple())
+            return type.freeze();
+        ImmutableList<AbstractType<?>> subTypes = type.subTypes();
+        ImmutableList.Builder<AbstractType<?>> frozen = ImmutableList.builderWithExpectedSize(subTypes.size());
+        boolean changed = false;
+        for (AbstractType<?> subType : subTypes)
+        {
+            AbstractType<?> withFrozenTuples = withFrozenTuples(subType);
+            changed |= withFrozenTuples != subType;
+            frozen.add(withFrozenTuples);
+        }
+        return changed ? type.with(frozen.build(), type.isMultiCell()) : type;
     }
 
     /**

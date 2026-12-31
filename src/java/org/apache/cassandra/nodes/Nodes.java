@@ -19,6 +19,7 @@
 package org.apache.cassandra.nodes;
 
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -390,6 +391,12 @@ public class Nodes
         public Stream<IPeerInfo> get()
         {
             return internalMap.values().stream().map(IPeerInfo.class::cast);
+        }
+
+        /** All known peers, as {@link #get()} returns them, without a stream. */
+        public Collection<IPeerInfo> all()
+        {
+            return Collections.unmodifiableCollection(internalMap.values());
         }
 
         private void save(PeerInfo previousInfo, PeerInfo newInfo, boolean blocking, boolean force)

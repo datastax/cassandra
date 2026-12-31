@@ -113,9 +113,9 @@ Every node restarts at least three times during the upgrade (section 4.1), one a
 
 * **Authentication.** HCD 2.0 announces `org.apache.cassandra.auth.PasswordAuthenticator`; the drivers' plain-text
   authenticator works with both products. Only DSE's internal authentication (user name and password) is supported:
-  every application that logs in with LDAP or Kerberos moves to internal authentication before the upgrade. With DSE's
-  transitional mode a client could connect without valid credentials; HCD 2.0, with authentication on, lets no client in
-  without a valid login, so every client logs in with valid credentials before the upgrade.
+  every application that logs in with LDAP, Kerberos or OIDC moves to internal authentication before the upgrade. With
+  DSE's transitional mode a client could connect without valid credentials; HCD 2.0, with authentication on, lets no
+  client in without a valid login, so every client logs in with valid credentials before the upgrade.
 * **Proxy login and proxy execution** do not exist in HCD 2.0: every application that uses them logs in as the role it
   needs before the upgrade.
 * **Client encryption.** The client TLS settings of the nodes stay as they are, except `optional` (under

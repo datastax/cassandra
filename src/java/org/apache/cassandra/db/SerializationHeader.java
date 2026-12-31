@@ -191,7 +191,9 @@ public class SerializationHeader
 
     /**
      * This header for the rows of an sstable of {@code version}: for a 3.x version (big {@code me}, DSE 5.1), one
-     * that writes LIVE with the local deletion time {@code Integer.MAX_VALUE} its 32-bit readers take for LIVE.
+     * that writes LIVE with the local deletion time {@code Integer.MAX_VALUE} its 32-bit readers take for LIVE. Written
+     * for DSE 5.1, the columns DSE 5.1 defines with another type have that type
+     * ({@link Dse51SystemTables#columnInDse51SSTable}).
      */
     public SerializationHeader forSSTableVersion(Version version)
     {
@@ -199,7 +201,20 @@ public class SerializationHeader
         boolean pre40 = isForSSTable && version.hasPre40Encoding();
         if (pre40 == pre40LiveDeletionTime)
             return this;
-        return new SerializationHeader(isForSSTable, keyType, clusteringTypes, columns, stats, typeMap,
+        if (!pre40 || !DseCompat.writesForDse51())
+            return new SerializationHeader(isForSSTable, keyType, clusteringTypes, columns, stats, typeMap,
+                                           udtColumnsAsWritten, pre40);
+        RegularAndStaticColumns.Builder written = RegularAndStaticColumns.builder();
+        // the types the cells are written with, those of a header read from an sstable included
+        Map<ByteBuffer, AbstractType<?>> writtenTypes = typeMap == null ? null : new HashMap<>(typeMap);
+        for (ColumnMetadata column : columns)
+        {
+            ColumnMetadata inDse51 = Dse51SystemTables.columnInDse51SSTable(column);
+            written.add(inDse51);
+            if (writtenTypes != null && inDse51 != column)
+                writtenTypes.put(column.name.bytes, inDse51.type);
+        }
+        return new SerializationHeader(isForSSTable, keyType, clusteringTypes, written.build(), stats, writtenTypes,
                                        udtColumnsAsWritten, pre40);
     }
 
@@ -1011,6 +1026,15 @@ public class SerializationHeader
 
             LinkedHashMap<ByteBuffer, AbstractType<?>> staticColumns = readColumnsWithType(in);
             LinkedHashMap<ByteBuffer, AbstractType<?>> regularColumns = readColumnsWithType(in);
+
+            if (hasPre40TypeNames(version))
+            {
+                // the types as DSE 5.1 parses them, so that a header read is written back as it was (statistics rewrites)
+                keyType = Dse51ColumnTypes.withFrozenTuples(keyType);
+                clusteringTypes.replaceAll(Dse51ColumnTypes::withFrozenTuples);
+                staticColumns.replaceAll((name, type) -> Dse51ColumnTypes.withFrozenTuples(type));
+                regularColumns.replaceAll((name, type) -> Dse51ColumnTypes.withFrozenTuples(type));
+            }
 
             return new Component(keyType, clusteringTypes, staticColumns, regularColumns, stats);
         }

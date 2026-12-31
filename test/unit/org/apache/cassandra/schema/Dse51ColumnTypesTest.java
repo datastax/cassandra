@@ -26,6 +26,7 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.FieldIdentifier;
 import org.apache.cassandra.db.marshal.AbstractType;
+import org.apache.cassandra.db.marshal.CompositeType;
 import org.apache.cassandra.db.marshal.CounterColumnType;
 import org.apache.cassandra.db.marshal.DateRangeType;
 import org.apache.cassandra.db.marshal.DurationType;
@@ -41,6 +42,7 @@ import org.apache.cassandra.db.marshal.PolygonType;
 import org.apache.cassandra.db.marshal.ReversedType;
 import org.apache.cassandra.db.marshal.SetType;
 import org.apache.cassandra.db.marshal.TupleType;
+import org.apache.cassandra.db.marshal.TypeParser;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.marshal.UserType;
 import org.apache.cassandra.db.marshal.VectorType;
@@ -134,6 +136,32 @@ public class Dse51ColumnTypesTest extends CQLTester
         // a type without a tuple keeps its name
         assertThat(Dse51ColumnTypes.sstableTypeName(SetType.getInstance(UTF8Type.instance, false)))
         .isEqualTo(SetType.getInstance(UTF8Type.instance, false).toString());
+    }
+
+    /**
+     * A type named for DSE 5.1 parses back to the same type once its tuples, which their names without FrozenType
+     * parse as multi-cell, are frozen: at the top, in a tuple, in a field of a non-frozen UDT, in a collection, under
+     * ReversedType and CompositeType.
+     */
+    @Test
+    public void aTypeNamedForDse51ParsesBackWithItsTuplesFrozen()
+    {
+        assertThat(TypeParser.parse(TUPLE_NAME).isMultiCell()).isTrue();
+        UserType udt = new UserType("ks", UTF8Type.instance.decompose("udt"),
+                                    List.of(FieldIdentifier.forUnquoted("a"), FieldIdentifier.forUnquoted("t")),
+                                    List.of(UTF8Type.instance, TUPLE), true);
+        for (AbstractType<?> type : List.of(TUPLE,
+                                            new TupleType(List.of(TUPLE, Int32Type.instance)),
+                                            udt,
+                                            ListType.getInstance(TUPLE, true),
+                                            MapType.getInstance(TUPLE, udt.freeze(), false),
+                                            ReversedType.getInstance(TUPLE),
+                                            CompositeType.getInstance(Int32Type.instance, TUPLE),
+                                            UTF8Type.instance))
+        {
+            AbstractType<?> parsed = TypeParser.parse(Dse51ColumnTypes.sstableTypeName(type));
+            assertThat(Dse51ColumnTypes.withFrozenTuples(parsed)).as(type.toString()).isEqualTo(type);
+        }
     }
 
     /**

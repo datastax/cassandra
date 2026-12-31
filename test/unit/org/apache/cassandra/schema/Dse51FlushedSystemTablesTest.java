@@ -35,6 +35,9 @@ import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.ColumnIdentifier;
+import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.SystemKeyspace;
 import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.db.rows.Cell;
@@ -51,6 +54,7 @@ import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.nodes.NodesPersistence;
+import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 
@@ -112,6 +116,33 @@ public class Dse51FlushedSystemTablesTest extends DseFlushedSystemTablesTestBase
         // system.local, flushed without its port columns, is read back with the configured ports
         assertThat(new NodesPersistence().loadLocal().getBroadcastAddressAndPort())
         .isEqualTo(FBUtilities.getBroadcastAddressAndPort());
+    }
+
+    /**
+     * DSE 5.1 defines {@code system."IndexInfo"} as a compact table whose {@code value} is of type {@code empty}: its
+     * flushed and compacted sstables record that type, and their empty values read back.
+     */
+    @Test
+    public void indexInfoIsWrittenWithDse51sEmptyValue() throws Throwable
+    {
+        Map<String, DseTable> dse = dse51Tables();
+        assertThat(dse.get("system.IndexInfo").columns).containsEntry("value", "empty");
+        ColumnFamilyStore indexInfo = Keyspace.open(SchemaConstants.SYSTEM_KEYSPACE_NAME)
+                                              .getColumnFamilyStore(SystemKeyspace.BUILT_INDEXES);
+        indexInfo.disableAutoCompaction();
+        for (String index : List.of("i1", "i2"))
+        {
+            execute("INSERT INTO system.\"IndexInfo\" (table_name, index_name, value) VALUES ('ks', ?, 0x)", index);
+            indexInfo.forceBlockingFlush(ColumnFamilyStore.FlushReason.UNIT_TESTS);
+        }
+        assertThat(assertFlushedAsDseDefines(dse, KEYSPACES, Dse51Fixtures.SSTABLE_VERSION))
+        .contains("system.IndexInfo");
+        indexInfo.forceMajorCompaction();
+        assertThat(indexInfo.getLiveSSTables()).hasSize(1);
+        assertThat(assertFlushedAsDseDefines(dse, KEYSPACES, Dse51Fixtures.SSTABLE_VERSION))
+        .contains("system.IndexInfo");
+        assertRows(execute("SELECT index_name, value FROM system.\"IndexInfo\" WHERE table_name = 'ks'"),
+                   row("i1", ByteBufferUtil.EMPTY_BYTE_BUFFER), row("i2", ByteBufferUtil.EMPTY_BYTE_BUFFER));
     }
 
     /** The tables of DSE 5.1.51's {@link #KEYSPACES}, from the rows of its {@code system_schema.columns}. */

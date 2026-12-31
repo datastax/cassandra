@@ -28,6 +28,7 @@ import org.apache.cassandra.config.CassandraRelevantProperties;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.compaction.CompactionManager;
 import org.apache.cassandra.utils.CassandraVersion;
 import org.apache.cassandra.utils.StorageCompatibilityMode;
 import org.apache.cassandra.db.Keyspace;
@@ -38,6 +39,7 @@ import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.SyntaxException;
+import org.apache.cassandra.io.sstable.IScrubber;
 import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.locator.TokenMetadata;
 import org.apache.cassandra.schema.MemtableParams;
@@ -245,6 +247,37 @@ public class AlterTest extends CQLTester
                    row(1, 100, 100, 100, 100));
     }
 
+
+    /**
+     * The cells of a dropped non-frozen UDT column newer than its drop are validated against the types of their fields
+     * once an sstable opened after the drop names the column with its dropped type, a non-frozen tuple: a scrub that
+     * validates the data keeps their partition, and they are read again once the column is re-added.
+     */
+    @Test
+    public void testScrubAfterDropOfNonFrozenUDTWithTimestamp() throws Throwable
+    {
+        String type = createType("CREATE TYPE %s (street text, zip int)");
+        createTable("CREATE TABLE %s (id int, c1 int, v1 int, todrop " + type + ", PRIMARY KEY (id, c1));");
+        for (int i = 0; i < 5; i++)
+            execute("INSERT INTO %s (id, c1, v1, todrop) VALUES (?, ?, ?, {street: ?, zip: ?}) USING TIMESTAMP ?",
+                    1, i, i, "s" + i, i, 10000L * i);
+
+        flush(true);
+        alterTable("ALTER TABLE %s DROP todrop USING TIMESTAMP 20000;");
+        // opened again, as at a restart
+        ColumnFamilyStore cfs = getCurrentColumnFamilyStore();
+        cfs.clearUnsafe();
+        cfs.loadNewSSTables();
+        assertEquals(CompactionManager.AllSSTableOpStatus.SUCCESSFUL,
+                     CompactionManager.instance.performScrub(cfs, new IScrubber.Options.Builder().checkData().build(), 1));
+        alterTable("ALTER TABLE %s ADD todrop " + type + ';');
+        assertRows(execute("SELECT id, c1, v1, todrop FROM %s"),
+                   row(1, 0, 0, null),
+                   row(1, 1, 1, null),
+                   row(1, 2, 2, null),
+                   row(1, 3, 3, userType("street", "s3", "zip", 3)),
+                   row(1, 4, 4, userType("street", "s4", "zip", 4)));
+    }
 
     @Test
     public void testChangeStrategyWithUnquotedAgrument() throws Throwable

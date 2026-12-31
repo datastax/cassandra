@@ -520,7 +520,8 @@ public class V11SerializationAuditTest extends CQLTester
         assertArrayEquals(Arrays.copyOfRange(at12, 1, at12.length), Arrays.copyOfRange(at11, 1, at11.length));
 
         ColumnFilter partial = ColumnFilter.allRegularColumnsBuilder(metadata, false).add(v).build();
-        assertFalse(partial.fetchesAllColumns(true));
+        // in DSE_5_1 every static column is fetched
+        assertEquals(DatabaseDescriptor.getStorageCompatibilityMode().isDse51(), partial.fetchesAllColumns(true));
         ReadCommand read = PartitionRangeReadCommand.create(metadata, FBUtilities.nowInSeconds(), partial,
                                                             RowFilter.none(), DataLimits.NONE,
                                                             DataRange.allData(metadata.partitioner));

@@ -16,6 +16,8 @@
 
 package org.apache.cassandra.db;
 
+import java.nio.ByteBuffer;
+
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -24,6 +26,11 @@ import org.apache.cassandra.config.Config;
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
+import org.apache.cassandra.db.partitions.UnfilteredPartitionIterators;
+import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.db.rows.Rows;
+import org.apache.cassandra.db.rows.UnfilteredRowIterator;
+import org.apache.cassandra.db.transform.Transformation;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.io.sstable.format.SSTableReader;
 import org.apache.cassandra.io.sstable.format.big.BigFormat;
@@ -121,6 +128,24 @@ public class Dse51ComplexCellsDigestTest extends CQLTester
         }
     }
 
+    /**
+     * A partition without a static value, in a table with static columns, digests as DSE 5.1.51 digests it, from a
+     * memtable and from the sstable its flush writes: DSE 5.1.51 leaves the static columns out of the digest of an
+     * empty static row (Cassandra 3.11's UnfilteredRowIterators.digest).
+     */
+    @Test
+    public void anEmptyStaticRowDigestsAsDse51() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int, c int, s int static, v int, PRIMARY KEY (k, c))");
+        execute("INSERT INTO %s (k, c, v) VALUES (1, 1, 1)");
+        execute("INSERT INTO %s (k, s) VALUES (2, 2)");
+        ReadCommand read = parseReadCommand("SELECT * FROM %s WHERE k = 1");
+
+        assertEquals(getDigestAsDse51(read), getDigest(read));
+        flush();
+        assertEquals(getDigestAsDse51(read), getDigest(read));
+    }
+
     private static String getDigest(ReadCommand command)
     {
         try (ReadExecutionController controller = command.executionController();
@@ -128,6 +153,34 @@ public class Dse51ComplexCellsDigestTest extends CQLTester
         {
             ReadResponse response = command.createResponse(iterator, controller.getRepairedDataInfo());
             return ByteBufferUtil.bytesToHex(response.digest(command));
+        }
+    }
+
+    /** The digest DSE 5.1.51 computes for the rows {@code command} reads: an empty static row is no static row. */
+    private static String getDigestAsDse51(ReadCommand command)
+    {
+        try (ReadExecutionController controller = command.executionController();
+             UnfilteredPartitionIterator iterator = command.executeLocally(controller))
+        {
+            Digest digest = Digest.forReadResponse();
+            UnfilteredPartitionIterators.digest(Transformation.apply(iterator, new EmptyStaticRow()), digest,
+                                                command.digestVersion());
+            return ByteBufferUtil.bytesToHex(ByteBuffer.wrap(digest.digest()));
+        }
+    }
+
+    private static class EmptyStaticRow extends Transformation<UnfilteredRowIterator>
+    {
+        @Override
+        protected UnfilteredRowIterator applyToPartition(UnfilteredRowIterator partition)
+        {
+            return Transformation.apply(partition, this);
+        }
+
+        @Override
+        protected Row applyToStatic(Row row)
+        {
+            return row.isEmpty() ? Rows.EMPTY_STATIC_ROW : row;
         }
     }
 }

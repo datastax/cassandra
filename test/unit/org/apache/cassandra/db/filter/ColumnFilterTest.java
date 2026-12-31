@@ -551,9 +551,9 @@ public class ColumnFilterTest
 
     /**
      * The pre-4.0 layouts of the DSE 6 compatibility mode. The header has no FETCH_ALL_STATICS bit (0x08), which 4.0
-     * added: in those dialects fetching all regular columns fetches all static columns too, so such a filter is read
-     * back as ALL_COLUMNS, unless at version 11 the fetched columns it lists leave some static columns out. At version
-     * 10 (Cassandra 3.0.0 to 3.0.13) the fetched columns are not sent either: the receiver fetches all of the table's.
+     * added: in those dialects fetching all regular columns fetches all static columns too, so at version 10 (Cassandra
+     * 3.0.0 to 3.0.13), where the fetched columns are not sent either, the receiver fetches all of the table's. At
+     * version 11 the filter fetches the columns it lists.
      */
     @Test
     public void pre40Layouts() throws IOException
@@ -580,8 +580,8 @@ public class ColumnFilterTest
      * the header, the fetched columns, the queried columns. Each group of columns is the statics, then the regulars,
      * each a count (an unsigned vint; with no synthetic column the packed count of this software is the 3.0.14 count)
      * followed by the names (each its length as an unsigned vint, then its UTF-8 bytes), simple columns before complex
-     * ones, then by name. Read back at version 11 the bytes give the same filters. With the mode off version 11 keeps
-     * the 4.0 layout, the FETCH_ALL_STATICS bit included.
+     * ones, then by name. Read back at version 11 the bytes give filters that fetch and query the same columns. With
+     * the mode off version 11 keeps the 4.0 layout, the FETCH_ALL_STATICS bit included.
      */
     @Test
     public void pre40LayoutOfAStaticSelectionWithDse6Peers() throws IOException
@@ -642,9 +642,37 @@ public class ColumnFilterTest
                     assertFetchedQueried(true, true, filter, v1, s1, s2);
                     assertFetchedQueried(true, false, filter, v2, escaped);
                     assertThat(serialize(filter, MessagingService.VERSION_3014)).isEqualTo(allStatics);
-                    assertThat(deserialize(allStatics, MessagingService.VERSION_3014)).isEqualTo(filter);
+                    ColumnFilter received = deserialize(allStatics, MessagingService.VERSION_3014);
+                    assertFetchedQueried(true, true, received, v1, s1, s2);
+                    assertFetchedQueried(true, false, received, v2, escaped);
                 }
             }
+        }
+        finally
+        {
+            DatabaseDescriptor.setStorageCompatibilityMode(before);
+        }
+    }
+
+    /**
+     * In DSE_5_1, with every node on this software, a selection of some of the static columns is sent at version 11
+     * listing every static column in its fetched columns: a DSE 5.1 replica (a node rolled back) reads every static
+     * column of a filter fetching all regular columns (Cassandra 3.11's ColumnFilter.fetches), and fails to serialize
+     * a static row holding a column the fetched columns leave out.
+     */
+    @Test
+    public void aStaticSelectionSentToDse51ListsEveryStaticColumn() throws IOException
+    {
+        setMinVersion("5.0");
+        RegularAndStaticColumns queried = RegularAndStaticColumns.builder().add(s1).add(v1).build();
+        StorageCompatibilityMode before = DatabaseDescriptor.getStorageCompatibilityMode();
+        DatabaseDescriptor.setStorageCompatibilityMode(StorageCompatibilityMode.DSE_5_1);
+        try
+        {
+            ColumnFilter filter = ColumnFilter.selection(metadata, queried, false);
+            // FETCH_ALL_REGULARS (0x01) | HAS_QUERIED (0x02), the fetched columns, the queried columns
+            assertThat(serialize(filter, MessagingService.VERSION_3014))
+            .isEqualTo(bytes(0x03, metadata.regularAndStaticColumns(), queried));
         }
         finally
         {
@@ -716,8 +744,10 @@ public class ColumnFilterTest
             assertFetchedQueried(true, true, received, v1);
 
             // at 11 the sender lists the columns it fetches
-            assertThat(deserialize(serialize(filter, MessagingService.VERSION_3014), MessagingService.VERSION_3014))
-            .isEqualTo(filter);
+            ColumnFilter at11 = deserialize(serialize(filter, MessagingService.VERSION_3014),
+                                            MessagingService.VERSION_3014);
+            assertThat(at11.fetchedColumns()).isEqualTo(filter.fetchedColumns());
+            assertThat(at11.queriedColumns()).isEqualTo(filter.queriedColumns());
         }
         for (int version : new int[]{ MessagingService.VERSION_30, MessagingService.VERSION_3014 })
             assertThat(deserialize(serialize(wildcard, version), version)).isEqualTo(wildcard);

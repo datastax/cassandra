@@ -222,17 +222,23 @@ keyspaces, the search indexes or `solr.data` remain; the workloads that `nodes/p
 - **`NON_CORE_KEYSPACE`**, blocking: `<feature> keyspaces: <list>` (`dse_analytics`, `HiveMetaStore`, `dsefs` or the
   `dsefs_options.keyspace_name` of `dse.yaml`, `cfs`, `cfs_archive`, `dse_advrep`, even empty). Migrate what they hold
   elsewhere if it is needed, then drop them on DSE.
-- **`GRAPH_KEYSPACE`**, blocking: `DSE Graph keyspaces: <list>`. Migrate the graph data elsewhere and drop these
-  keyspaces on DSE.
+- **`GRAPH_KEYSPACE`**, blocking: `DSE Graph keyspaces: <list>`: a keyspace with a `graph_engine`, one with rows in
+  `system_schema.vertices` or `system_schema.edges`, and a Classic graph without `graph_engine`, listed as
+  `<g> (with <g>_system.shared_data)`: the keyspaces `<g>` and `<g>_system`, the latter holding a `shared_data` table.
+  Migrate the graph data elsewhere and drop these keyspaces (with `<g>_system`) on DSE.
 - **`SEARCH_INDEX`**, blocking: `DSE Search indexes: <list>`. `DROP SEARCH INDEX ON <keyspace>.<table>` on DSE for
   each, then delete the `solr.data` directories.
 - **`SOLR_DATA`**, blocking: `the DSE Search data directory <dir>[ (solr_data_dir in dse.yaml)] exists`. Drop every
   search index on DSE, then delete the directory.
 - **`DSEFS`**, blocking: `dsefs_options.enabled is true in dse.yaml`. Disable DSEFS; migrate what its keyspace holds
   if needed and drop it.
-- **`ADVANCED_REPLICATION`**, blocking: `advanced_replication_options.enabled is true in dse.yaml`, or `the DSE
-  Advanced Replication directory <dir> holds files`. Stop Advanced Replication, set `enabled: false`, migrate and drop
-  `dse_advrep`, delete the directory.
+- **`ADVANCED_REPLICATION`**, blocking: `advanced_replication_options.enabled is true in dse.yaml`, or `the DSE Advanced
+  Replication directory <dir> holds files` (`advanced_replication_directory`, else DSE's default: on DSE 5.1, and on
+  DSE 6 with `cdc_enabled: true`, `advrep` next to the CDC directory, `cdc_raw_directory` or its default; otherwise
+  `/var/lib/cassandra/advrep`, for a tarball install too; for a relative `cdc_raw_directory`, which DSE resolves against
+  its working directory, both `advrep` next to it under the storage directory and `/var/lib/cassandra/advrep`, listed in
+  `DEFAULTS_ASSUMED`). Stop Advanced Replication, set `enabled: false`, migrate and drop `dse_advrep`, delete the
+  directory.
 - **`TIERED_STORAGE`**, blocking: `dse.yaml sets tiered_storage_options [<keys>]`, `tables using DSE tiered storage:
   <list>`. `ALTER TABLE ... WITH compaction = {'class': 'SizeTieredCompactionStrategy'}` (or
   `LeveledCompactionStrategy`) on DSE, and remove `tiered_storage_options` from `dse.yaml`.
@@ -273,14 +279,17 @@ cover the other replicas, so make no grant change between the preflight and the 
   ([RUNBOOK-DSE6.md](RUNBOOK-DSE6.md) section 3b step 3). Like DSE, HCD 2.0 starts with it only when an authorizer
   that requires authorization is configured; DSE's settings that enforce authentication and authorization become
   HCD 2.0's (`AUTH_CONFIG_CHANGE`).
-- **`AUTH_SCHEME`**, blocking: `DSE authentication or role management HCD 2.0 does not have: <list>` (LDAP or Kerberos
-  schemes, LDAP role management, any other `com.datastax.bdp.` class). Move every role to internal authentication on
-  DSE (`default_scheme: internal` without `other_schemes`, `mode: internal`).
+- **`AUTH_SCHEME`**, blocking: `DSE authentication or role management HCD 2.0 does not have: <list>` (with
+  authentication enabled, any scheme other than `internal`, such as LDAP, Kerberos or DSE 6.9's OIDC; a role management
+  `mode` or a value of `mode_by_authentication` other than `internal`; any other `com.datastax.bdp.` class). Move every
+  role to internal authentication on DSE (`default_scheme: internal` without `other_schemes`, `mode: internal`, no
+  `mode_by_authentication` value other than `internal`).
 - **`AUTH_CONFIG_CHANGE`**, warning: `DSE security classes HCD 2.0 does not have: <list>` (`DseAuthenticator`,
   `DseRoleManager`, `DseAuthorizer` in their internal modes; reported only without `AUTH_SCHEME`). Set their HCD 2.0
   counterparts in HCD 2.0's `cassandra.yaml` (runbook section 3b step 3); the roles and grants are kept.
-- **`UNSUPPORTED_AUTH_CLASS`**, warning: `the authenticator <class> is not in HCD 2.0`. Put its jar, built against
-  HCD 2.0, in HCD 2.0's `lib` directory, or use `PasswordAuthenticator`.
+- **`UNSUPPORTED_AUTH_CLASS`**, warning: `the authenticator <class> is not in HCD 2.0` (or `the authorizer ...`, `the
+  role manager ...`). Put its jar, built against HCD 2.0, in HCD 2.0's `lib` directory, or use `PasswordAuthenticator`,
+  `CassandraAuthorizer` or `CassandraRoleManager`.
 - **`TRANSITIONAL_MODE`**, warning: `authentication_options.transitional_mode is <m> in dse.yaml`. Make every client
   log in with valid credentials, then `transitional_mode: disabled`.
 - **`PROXY_GRANT`**, warning: `DSE proxy authentication grants: <list>`. DSE, 5.1 included, grants `PROXY.EXECUTE`
@@ -296,7 +305,10 @@ cover the other replicas, so make no grant change between the preflight and the 
   so it drops them rather than widen them. `GRANT MODIFY` where the role should also have the other permission, or
   accept the loss.
 - **`DSE_ONLY_PERMISSION`**, warning: `DSE permissions HCD 2.0 does not have: <list>`, which it ignores. Check that no
-  application relies on them; grant the closest HCD 2.0 permission where one exists.
+  application relies on them; grant the closest HCD 2.0 permission where one exists. `UPDATE` on an MBean resource
+  (`mbean`, `mbean/...`) is DSE's permission to set MBean attributes, which `GRANT ALL ON ALL MBEANS` writes; HCD 2.0
+  checks `MODIFY` there: once every node runs `UPGRADING`, grant `MODIFY` on those MBeans to the roles that set
+  attributes through JMX.
 - **`DSE_ONLY_RESOURCE`**, warning: `grants on DSE resources HCD 2.0 does not have: <list>` (such as `search/...`,
   `rpc/...`). Check that no application relies on them.
 - **`LEGACY_AUTH_TABLES`**, blocking: `legacy authentication tables: <list>` (`system_auth.users`, `credentials`,
@@ -367,9 +379,17 @@ fail to load shows here first.
   Warning: `the table <ks>.<t> has the dropped vector column[s] <columns>`: the same rewrite, unless every sstable of
   the table was rewritten since the drop. In the mixed phase: report to the upgrade owner. DSE 6.8 and DSE 5.1 have no
   vector type.
-- **`TDE_TABLE`**, blocking, in three forms:
+- **`TDE_TABLE`**, blocking, in four forms:
   - `encrypted (TDE) tables: <list>`: decrypt them on DSE (`ALTER TABLE ... WITH compression = {'class':
     'LZ4Compressor'}`, then `nodetool upgradesstables -a` on every node) before the upgrade.
+  - The rewrite of the other tables, checked on this node's files: `sstables still encrypted, or with a
+    CompressionInfo.db that cannot be read: <list>`, with the entries of the fourth form below; the tables of the first
+    form are not listed again. The schema no longer encrypts the table, but the rewrite was skipped or failed on this
+    node. HCD 2.0 has no encrypting compressor and fails to open such an sstable: with `disk_failure_policy` `stop` or
+    `die` the node does not start; with `best_effort` or `ignore` the sstable is left out and its data is missing from
+    reads. Remedy: run `nodetool upgradesstables -a <keyspace> <table>` on this node, with the key directory still in
+    place, then the tool again. An entry that cannot be read is not known to be encrypted: find out why its file cannot
+    be read (permissions, a damaged or missing file) and fix it.
   - `system_info_encryption.enabled is true in dse.yaml`, or `tables system_info_encryption encrypted, still with an
     encrypting compression: <list>` (`system.batches`, `system.paxos`, `system_backups.backup_configurations`,
     `system_backups.backup_stores`): do not `ALTER` these system tables; set `enabled: false` under
@@ -382,16 +402,22 @@ fail to load shows here first.
   - The rewrite of the four tables, checked with the setting off (or `dse.yaml` unreadable): `sstables of the tables
     system_info_encryption encrypts, still encrypted or with a CompressionInfo.db that cannot be read, while the setting
     is off in dse.yaml: <list>` (or `... while dse.yaml cannot be read: <list>`). Each entry is `<table>:
-    <CompressionInfo.db path> (<compressor>[, listed without the transaction logs])` or `(cannot be read: <error class>:
-    <message>[, listed without the transaction logs])`. An sstable without a TOC.txt whose CompressionInfo.db cannot be
-    read in a directory listed without its log is left out, as the log's `TXN_LOG_UNREADABLE` or `TXN_LOG_INVALID` entry
-    names it. An entry listed without the transaction logs may be an sstable a committed rewrite replaced, which DSE
-    deletes in the background: run the tool again once the log of that directory reads. A live sstable whose
-    `CompressionInfo.db` names an encrypting compressor, which HCD 2.0 lacks, is left out at HCD 2.0's start. Remedy:
-    run the rewrite of that table on this node, with the key directory still in place, then the tool again.
+    <CompressionInfo.db path> (<compressor>[, listed without the transaction logs])`, `(cannot be read: <error class>:
+    <message>[, listed without the transaction logs])` or, for a CompressionInfo.db that is missing while the TOC.txt of
+    its sstable lists it, `(cannot be read: missing, listed in its TOC.txt[, listed without the transaction logs])`. An
+    sstable without a TOC.txt whose CompressionInfo.db cannot be read in a directory listed without its log is left out,
+    as the log's `TXN_LOG_UNREADABLE` or `TXN_LOG_INVALID` entry names it. An entry listed without the transaction logs
+    may be an sstable a committed rewrite replaced, which DSE deletes in the background: run the tool again once the log
+    of that directory reads. HCD 2.0 fails to open a live sstable whose `CompressionInfo.db` names an encrypting
+    compressor, as in the second form. Remedy: run the rewrite of that table on this node, with the key directory still
+    in place, then the tool again.
 - **`MATERIALIZED_VIEW`**, blocking: `materialized views: <ks>.<view> (base table <ks>.<t>), ...`. Drop them on DSE
   before the upgrade (`DROP MATERIALIZED VIEW <keyspace>.<view>`; the base tables keep their data); the applications
   read the base table or a table they maintain instead.
+- **`JAVA_UDF`**, warning: `user-defined functions written in Java, which HCD 2.0 runs only with
+  user_defined_functions_enabled: true: <list>`. Carry DSE's `enable_user_defined_functions` to HCD 2.0's
+  `cassandra.yaml` as `user_defined_functions_enabled` (runbook section 3b step 3); without it, calls to these functions
+  and to the aggregates built on them fail on HCD 2.0.
 - **`JAVASCRIPT_UDF`**, blocking: `user-defined functions written in JavaScript: <list>`. Rewrite them in Java, or
   drop them (and the aggregates using them), on DSE.
 - **`UDF_LANGUAGE`**, blocking: `user-defined functions in a language HCD 2.0 does not run: <list>`. The same.
@@ -493,14 +519,16 @@ settings is checked by the aggregate (section 4).
   whole: <file> (<reason>)`, and **`HINTS_TRUNCATED`**, warning: `hints files of HCD 2.0 of which DSE drops some hints:
   <file> (<reason>)`, on a node that ran HCD 2.0: each version-1 file of HCD 2.0 is read to its end, after its
   descriptor (a descriptor cut short, of another version or whose checksums or parameters are damaged is
-  `HINTS_DAMAGED`: DSE fails on it when it loads its hints). A file a crash cut (`a partial entry at byte <n> of its
+  `HINTS_DAMAGED`: DSE fails on it when it loads its hints). A hint whose checksum does not match is `HINTS_DAMAGED`
+  too: DSE 6 decodes each hint of these files before checking its checksum, and a damaged one can fail the delivery
+  of the whole file. A file a crash cut (`a partial entry at byte <n> of its
   entries`) is `HINTS_TRUNCATED`: DSE delivers the hints before the cut, logs WARN `Unexpected EOF replaying hints
   (<file>), likely due to unflushed hint file on shutdown; continuing` and deletes the file; the writes of the hints
   after the cut come back with the repair. `HINTS_DAMAGED`: in the file check of a rollback, in place or from the
   snapshot, report it; with the upgrade owner's go-ahead, move the file, its `.crc32` and its `-Statistics.hints` out of
   the hints directory (its writes that reached another replica come back with the repair, those acknowledged at
   consistency `ANY` only by the hint are lost); without it, stop and report: either rollback keeps the file, and DSE
-  fails at its start on it.
+  fails on it, at its start or when it delivers it.
 - **`HINTS_UNVERIFIED`**, blocking: `hints files of HCD 2.0 this check cannot read to their end: <file> (<reason>)`,
   on a node that ran HCD 2.0: a version-1 file of HCD 2.0 that the check cannot read here (a file it may not open, a
   read that fails, a compressor the tool's JVM cannot build, a codec that fails to load, a compressed block larger than
@@ -510,7 +538,8 @@ settings is checked by the aggregate (section 4).
   stays, stop and report: do not move the files out as for `HINTS_DAMAGED` without the upgrade owner's go-ahead.
 - **`HINTS_UNREADABLE`**, warning: `DSE hints files whose header cannot be read: <list>`. Run the tool again (DSE may
   have been writing them); if a file stays unreadable, find out why before the first node is upgraded: HCD 2.0 leaves
-  a damaged DSE hints file in place undelivered.
+  a damaged DSE hints file in place undelivered (on a DSE 5.1 node, one whose descriptor fails its checksum blocks:
+  section 7.1).
 - **`PENDING_HINTS`**, warning: `DSE hints files not delivered yet: <targets>`, or `cannot list the hints directory
   <dir>: <error>`. The files counted are DSE's own (`<host id>-<timestamp>-v1.hints`) and, on a node that ran HCD 2.0
   in the DSE 6 mode, those of version 1 HCD 2.0 wrote there (`<host id>-<timestamp>-1.hints`), which DSE delivers after
@@ -566,7 +595,10 @@ settings is checked by the aggregate (section 4).
 - **`INSPECTION_ERROR`**, blocking: `the inspection of <part> failed: <error>`; the other parts still ran. Report the
   error with the tool's output; the node cannot be declared ready until the inspection completes.
 - **`DEFAULTS_ASSUMED`**, info: `DSE's cassandra.yaml does not set these directories, DSE's defaults are assumed:
-  <list>`. Check that they are the node's directories; otherwise pass them.
+  <list>`: under `<DSE home>/data` when the `cassandra.yaml` read is under the DSE home (a tarball install, whose start
+  script sets that directory), under `/var/lib/cassandra` otherwise; and the Advanced Replication directories checked
+  for a relative `cdc_raw_directory` (`ADVANCED_REPLICATION`). Check that they are the node's directories; otherwise
+  pass them (for Advanced Replication, check by hand that the directory DSE uses holds no file).
 - **`SSTABLES_ONLY`**, info: `system_schema and system_auth are read from their sstables, without what DSE has not
   flushed`. Run `nodetool flush system_schema` and `nodetool flush system_auth` right before the tool.
 
@@ -911,9 +943,9 @@ it says: the authentication classes (`AUTH_SCHEME`, `AUTH_CONFIG_CHANGE`, `SCHEM
 `UNSUPPORTED_AUTH_CLASS`), `UNLOADABLE_CLASS` of the partitioner, `CONFIG_ENCRYPTION`, `AUDIT_LOGGING`, `DSEFS`,
 `ADVANCED_REPLICATION`, `TIERED_STORAGE`, `LOW_DISK_SPACE`, `TXN_LOG_UNREADABLE`, `TXN_LOG_INVALID`,
 `SSTABLE_WITHOUT_TOC`, `HINTS_UNREADABLE`, `HINTS`, `COMMITLOG`, `INSTALLED_RELEASE_UNKNOWN`, `PEER_RELEASE_UNKNOWN`,
-`PEER_RELEASE_OLD`, `UPGRADED_PEERS`, the schema codes `UNLOADABLE_KEYSPACE`, `UNLOADABLE_TYPE`,
-`UNLOADABLE_TABLE`, `TDE_TABLE`, `LEGACY_AUTH_TABLES`, `JAVASCRIPT_UDF`, `UDF_LANGUAGE`, `TRIGGER`, `SEARCH_INDEX`, and
-the access-control and schema checks (`PROXY_GRANT`, `DSE_ONLY_PERMISSION`, `DSE_ONLY_RESOURCE`, `NO_ROLE_PERMISSIONS`,
+`PEER_RELEASE_OLD`, `UPGRADED_PEERS`, the schema codes `UNLOADABLE_KEYSPACE`, `UNLOADABLE_TYPE`, `UNLOADABLE_TABLE`,
+`TDE_TABLE`, `LEGACY_AUTH_TABLES`, `JAVA_UDF`, `JAVASCRIPT_UDF`, `UDF_LANGUAGE`, `TRIGGER`, `SEARCH_INDEX`, and the
+access-control and schema checks (`PROXY_GRANT`, `DSE_ONLY_PERMISSION`, `DSE_ONLY_RESOURCE`, `NO_ROLE_PERMISSIONS`,
 `AUTH_REPLICA`, `TABLE_EXTENSIONS`; `RESTRICT`, `DELEGATION` and `LONE_WRITE_GRANT` cannot fire: DSE 5.1 has no
 `RESTRICT`, no `AUTHORIZE FOR` and no `UPDATE` or `TRUNCATE` permission). `NODESYNC`, `SYSTEM_KEYSPACES_FILTERING`,
 `VECTOR_COLUMN` and the node's `INTERNODE_TLS` do not apply to DSE 5.1 and are not run.
@@ -971,12 +1003,23 @@ the access-control and schema checks (`PROXY_GRANT`, `DSE_ONLY_PERMISSION`, `DSE
   `DseSimpleSnitch`, use `GossipingPropertyFileSnitch` with `dc=` and `rack=` of `system.local`.
 - **`TDE_TABLE`** (`system_info_encryption`), **`TDE_COMMITLOG`**, blocking: turn them off as in section 3
   (appendix B).
+- **`TDE_TABLE`** (schema and sstables of the other tables), blocking: `encrypted (TDE) tables: <list>` and `sstables
+  still encrypted, or with a CompressionInfo.db that cannot be read: <list>`, as in section 3, with the same remedies
+  on DSE 5.1.
 - **`TDE_TABLE`** (sstables), blocking: `sstables of the tables system_info_encryption encrypts, still encrypted or with
   a CompressionInfo.db that cannot be read, while the setting is off in dse.yaml: <list>` (or `... while dse.yaml
   cannot be read: <list>`; the entries as in section 3; DSE 5.1 has no `system_backups`). HCD 2.0 has no encrypting
-  compressor and leaves such an sstable out at its start, with the batches and Paxos state it holds. With the
-  `system_key_directory` still in place, run `nodetool upgradesstables -a system batches paxos` on this node, then the
-  tool again, before the first node of the cluster is upgraded.
+  compressor and fails to open such an sstable, as in section 3: the node does not start, or starts without the
+  batches and Paxos state it holds. With the `system_key_directory` still in place, run `nodetool upgradesstables -a
+  system batches paxos` on this node, then the tool again, before the first node of the cluster is upgraded.
+- **`DROPPED_COLUMN_TYPE`**, blocking: `sstables whose serialization header names a dropped column of a type the DSE 5.1
+  mode does not write, a non-frozen UDT or a custom type, which HCD 2.0 cannot compact in that mode: <ks>.<t>: <Data.db
+  path> (<columns>), ...` (or `(its serialization header cannot be read: <error>)`, `(no serialization header)`). The
+  header names a column the table no longer has (as a static or a regular column) with such a type; HCD 2.0 reads a
+  dropped non-frozen UDT as a non-frozen tuple, which the DSE 5.1 mode does not write either: every compaction, scrub,
+  cleanup and `upgradesstables -a` of the sstable would fail. DSE 5.1 rewrites an sstable with the table's columns only:
+  run `nodetool upgradesstables -a <keyspace> <table>` on this node, then the tool again. If it fails on DSE 5.1, stop
+  and report.
 - **`SSTABLE_FORMAT`**, blocking: `big sstables older than me` (also names before Cassandra 2.2): `nodetool
   upgradesstables` on DSE 5.1 first (section 1 item 2); a release that does not write `me` is upgraded within DSE 5.1
   first, with DataStax's procedure. `big sstables newer than me`, `trie sstables, which DSE 5.1 does not write`,
@@ -991,6 +1034,10 @@ the access-control and schema checks (`PROXY_GRANT`, `DSE_ONLY_PERMISSION`, `DSE
   wait until DSE has delivered them and they are gone from its hints directory, but for those of upgraded nodes
   (section 3b step 0). A hints directory that cannot be listed: make it readable by the user running the tool and run
   the tool again before the upgrade; until then the hints files are not checked for `HINTS_COMPRESSION`.
+- **`HINTS_UNREADABLE`**, blocking: `DSE hints files whose descriptor fails its checksum, on which HCD 2.0 fails at its
+  start: <file> (<reason>)`. HCD 2.0, as DSE 5.1, stops its start with an `FSReadError` on such a file. Move it, with
+  its companions, out of the hints directory before the upgrade (its hints are lost: repair the tables of its target),
+  then run the tool again. The other unreadable headers are the warning of section 3.
 - **`NON_DSE_HINTS`**, blocking: `hints files DSE did not write: <list>`. DSE 5.1 never delivers them and blocks the
   later files of their target: remove them, as the rollback of a node to DSE 5.1 does.
 - **`COMMITLOG_VERSION`**, blocking (a warning when the directory cannot be listed): `commit log segments of versions
@@ -1219,10 +1266,9 @@ it with `--in-place`. The findings below are those of both, but where one says i
   (such as `its descriptor has an encryption parameter, which this check does not read`). Run the tool as the user
   HCD 2.0 runs as (or root), on a host where the compressor of the files loads and with a heap that holds their
   blocks, and run the check again; or move them out as for `HINTS_DAMAGED`.
-- **`HINTS_TRUNCATED`**, warning: `hints files of version 1 of which DSE 5.1 drops some hints: <file> (<reason>)`
-  (a partial entry at the end, a hint whose checksum does not match, `the hints after an empty compressed block, at
-  byte N of the file`). DSE 5.1 drops those with a warning and delivers the others: the rollback goes on; repair
-  the tables of their targets at F3, or on DSE 5.1 once no node runs HCD 2.0.
+- **`HINTS_TRUNCATED`**, warning: `hints files of version 1 of which DSE 5.1 drops some hints: <file> (<reason>)` (a
+  partial entry at the end, a hint whose checksum does not match). DSE 5.1 drops those with a warning and delivers the
+  others: the rollback goes on; repair the tables of their targets at F3, or on DSE 5.1 once no node runs HCD 2.0.
 - **`HINTS`**, info: `hints files of version 1, kept: <host> (<address>, release <r>): n file(s)`. DSE 5.1
   delivers them.
 - **`HINTS_FOR_HCD`**, warning: `hints files for targets system.peers does not show running DSE 5.1, which DSE 5.1

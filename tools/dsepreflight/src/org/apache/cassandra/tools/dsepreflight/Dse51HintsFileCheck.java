@@ -41,13 +41,14 @@ import org.apache.cassandra.utils.JsonUtils;
  * Reads a hints file of version 1 to its end as DSE 5.1 frames it, without decoding the mutations. Damaged: DSE
  * 5.1 sets the file aside as corrupt or never delivers it: a name other than its descriptor's, a compression it
  * cannot build, a size whose checksum does not match or negative, zeros after the last entry or block, a compressed
- * block it cannot read. Truncated: it drops some hints (a partial last entry, a hint whose checksum does not match,
- * what follows an empty block). Unverified: this check cannot read the file (an encryption parameter, a compressor of
+ * block it cannot read, an empty block inside a hint. Truncated: it drops some hints (a partial last entry, a hint
+ * whose checksum does not match). Unverified: this check cannot read the file (an encryption parameter, a compressor of
  * DSE 5.1 that encrypts, one that cannot be built here, a block too large).
  * <p>
  * It serves the DSE 6 nodes too, for the version-1 files HCD 2.0 writes in the DSE 6 modes
- * ({@link #check(Path, String)}): DSE 6 is assumed to frame and set aside these files as DSE 5.1 does, and builds
- * the same compressors.
+ * ({@link #checkForDse6(Path)}): DSE 6 is assumed to frame and set aside these files as DSE 5.1 does, and builds
+ * the same compressors; it decodes each of their hints before checking its checksum, so a hint whose checksum does
+ * not match makes such a file damaged.
  */
 public final class Dse51HintsFileCheck
 {
@@ -108,11 +109,20 @@ public final class Dse51HintsFileCheck
     /** Reads the file, whose descriptor the caller has read; throws when it cannot be read. */
     public static Outcome check(Path file) throws IOException
     {
-        return check(file, "DSE 5.1");
+        return check(file, "DSE 5.1", false);
     }
 
-    /** As {@link #check(Path)}, for the DSE release {@code release} names in the reasons. */
-    public static Outcome check(Path file, String release) throws IOException
+    /** As {@link #check(Path)}, for a file HCD 2.0 wrote in a DSE 6 mode, which DSE 6 decodes to deliver. */
+    public static Outcome checkForDse6(Path file) throws IOException
+    {
+        return check(file, "DSE 6", true);
+    }
+
+    /**
+     * As {@link #check(Path)}, for the DSE release {@code release} names in the reasons; with
+     * {@code decodedBeforeChecksum}, that release decodes each hint before checking its checksum.
+     */
+    private static Outcome check(Path file, String release, boolean decodedBeforeChecksum) throws IOException
     {
         long fileSize = Files.size(file);
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(file))))
@@ -136,7 +146,7 @@ public final class Dse51HintsFileCheck
                                    null);
             // DSE 5.1's descriptor reader fails on a null compression, and the node stops at start
             if (!params.containsKey("compression"))
-                return readEntries(in, null);
+                return readEntries(in, null, decodedBeforeChecksum);
             Object compression = params.get("compression");
             if (!(compression instanceof Map))
                 return damaged("its compression " + compression + " is not a class with options");
@@ -169,12 +179,17 @@ public final class Dse51HintsFileCheck
             {
                 return new Outcome(null, "its compressor " + name + " cannot be built here: " + e, null);
             }
-            return readEntries(in, new Blocks(in, compressor, descriptorSize, fileSize));
+            return readEntries(in, new Blocks(in, compressor, descriptorSize, fileSize), decodedBeforeChecksum);
         }
     }
 
-    /** The entries, as DSE 5.1 frames them, through the blocks of a compressed file if not null. */
-    private static Outcome readEntries(DataInputStream file, @Nullable Blocks blocks) throws IOException
+    /**
+     * The entries, as DSE 5.1 frames them, through the blocks of a compressed file if not null. A hint whose checksum
+     * does not match is dropped, or, with {@code decodedBeforeChecksum}, damages the file: decoding its damaged bytes can
+     * fail the read of the whole file.
+     */
+    private static Outcome readEntries(DataInputStream file, @Nullable Blocks blocks, boolean decodedBeforeChecksum)
+    throws IOException
     {
         DataInputStream in = blocks == null ? file : new DataInputStream(blocks);
         long position = 0;
@@ -182,8 +197,11 @@ public final class Dse51HintsFileCheck
         byte[] chunk = new byte[64 * 1024];
         try
         {
-            for (int first = in.read(); first >= 0; first = in.read())
+            while (true)
             {
+                int first = readFirstByte(in, blocks);
+                if (first < 0)
+                    break;
                 long entryStart = position;
                 try
                 {
@@ -208,13 +226,16 @@ public final class Dse51HintsFileCheck
                         left -= read;
                     }
                     if ((int) crc.getValue() != in.readInt())
+                    {
+                        if (decodedBeforeChecksum)
+                            return damaged("a hint whose checksum does not match, at byte " + entryStart +
+                                           " of its entries");
                         mismatches++;
+                    }
                     position += 8 + size + 4;
                 }
                 catch (EOFException e)
                 {
-                    if (blocks != null && blocks.emptyBlockAt >= 0)
-                        return afterEmptyBlock(blocks, mismatches);
                     return new Outcome(null, null, "a partial entry at byte " + entryStart + " of its entries" +
                                                    (mismatches == 0 ? "" : ", " + mismatches(mismatches)));
                 }
@@ -228,15 +249,23 @@ public final class Dse51HintsFileCheck
         {
             return new Outcome(null, e.getMessage(), null);
         }
-        if (blocks != null && blocks.emptyBlockAt >= 0)
-            return afterEmptyBlock(blocks, mismatches);
         return mismatches == 0 ? SOUND : new Outcome(null, null, mismatches(mismatches));
     }
 
-    private static Outcome afterEmptyBlock(Blocks blocks, int mismatches)
+    /** The first byte of an entry, -1 at the end of the entries; the empty blocks before it read as no data. */
+    private static int readFirstByte(DataInputStream in, @Nullable Blocks blocks) throws IOException
     {
-        return new Outcome(null, null, "the hints after an empty compressed block, at byte " + blocks.emptyBlockAt +
-                                       " of the file" + (mismatches == 0 ? "" : ", " + mismatches(mismatches)));
+        if (blocks == null)
+            return in.read();
+        blocks.betweenEntries = true;
+        try
+        {
+            return in.read();
+        }
+        finally
+        {
+            blocks.betweenEntries = false;
+        }
     }
 
     private static String mismatches(int count)
@@ -253,8 +282,8 @@ public final class Dse51HintsFileCheck
         private long filePosition;
         private byte[] block = new byte[0];
         private int blockPosition;
-        /** Where an empty block ended the read before the end of the file, -1 if none did. */
-        private long emptyBlockAt = -1;
+        /** Whether the next byte read is the first of an entry. */
+        private boolean betweenEntries;
 
         Blocks(DataInputStream file, ICompressor compressor, long descriptorSize, long fileSize)
         {
@@ -287,7 +316,7 @@ public final class Dse51HintsFileCheck
 
         private boolean nextBlock() throws IOException
         {
-            while (filePosition < fileSize) // an empty block reads as no data
+            while (filePosition < fileSize)
             {
                 long start = filePosition;
                 String at = ", at byte " + start + " of the file";
@@ -327,10 +356,12 @@ public final class Dse51HintsFileCheck
                 }
                 if (produced == 0)
                 {
-                    // DSE 5.1's reader ends the file at an empty block
-                    if (filePosition < fileSize)
-                        emptyBlockAt = start;
-                    return false;
+                    // HintsWriter writes one before a hint larger than its buffer when that buffer is empty. DSE
+                    // 5.1's reader ends its page there and reads on from the next block: between two entries, it
+                    // loses nothing; inside an entry, it reads the rest of that entry as the size of the next one
+                    if (betweenEntries)
+                        continue;
+                    throw new DamagedBlock("an empty compressed block inside a hint" + at);
                 }
                 block = produced == uncompressedSize ? uncompressed : Arrays.copyOf(uncompressed, produced);
                 blockPosition = 0;

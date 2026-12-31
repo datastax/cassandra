@@ -251,7 +251,7 @@ public final class DseStartupChecks
         {
             if (Files.exists(owed))
                 return;
-            Files.createDirectories(owed.getParent());
+            PathUtils.createDirectoriesIfNotExists(owed.getParent());
             Files.createFile(owed);
             SyncUtil.trySyncDir(new File(owed.getParent()));
         }
