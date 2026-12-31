@@ -462,22 +462,34 @@ public class BinLogTest
             {
                 binLog.put(record(queryString));
 
-                int fileCount  = getFileCount(path);
+                int fileCount = getFileCountAfterDeletion(path);
                 assertThat(fileCount).isGreaterThanOrEqualTo(maxFileCount - 1);
-                assertThat(fileCount).isLessThanOrEqualTo(3);
                 maxFileCount = Math.max(maxFileCount, fileCount);
 
                 spinAssert(() -> assertThat(readBinLogRecords(path).size()).isGreaterThanOrEqualTo(1), 10);
             }
 
             assertThat(deletionCounter.get()).isGreaterThan(0);
-            assertThat(getFileCount(path)).isGreaterThanOrEqualTo(maxFileCount - 1);
+            assertThat(getFileCountAfterDeletion(path)).isGreaterThanOrEqualTo(maxFileCount - 1);
             spinAssert(() -> assertThat(readBinLogRecords(path).size()).isGreaterThanOrEqualTo(1), 10);
         }
         catch (InterruptedException e)
         {
             throw new RuntimeException(e);
         }
+    }
+
+    /**
+     * The number of files once it is at most 3: a roll creates the new segment before it deletes the oldest one.
+     */
+    private static int getFileCountAfterDeletion(Path path)
+    {
+        AtomicInteger fileCount = new AtomicInteger();
+        spinAssert(() -> {
+            fileCount.set(getFileCount(path));
+            assertThat(fileCount.get()).isLessThanOrEqualTo(3);
+        }, 10);
+        return fileCount.get();
     }
 
     static int getFileCount(Path path)
