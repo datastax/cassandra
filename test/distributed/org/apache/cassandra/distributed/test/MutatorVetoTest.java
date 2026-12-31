@@ -64,7 +64,9 @@ import static org.apache.cassandra.distributed.shared.AssertUtils.assertRows;
 import static org.apache.cassandra.distributed.shared.AssertUtils.row;
 import static org.apache.cassandra.net.Verb.PAXOS2_COMMIT_AND_PREPARE_REQ;
 import static org.apache.cassandra.net.Verb.PAXOS2_PREPARE_REFRESH_REQ;
+import static org.apache.cassandra.net.Verb.PAXOS2_PREPARE_REQ;
 import static org.apache.cassandra.net.Verb.PAXOS2_PROPOSE_REQ;
+import static org.apache.cassandra.net.Verb.PAXOS2_REPAIR_REQ;
 import static org.apache.cassandra.net.Verb.PAXOS_COMMIT_REQ;
 import static org.apache.cassandra.net.Verb.PAXOS_PROPOSE_REQ;
 
@@ -279,25 +281,34 @@ public class MutatorVetoTest extends CASTestBase
     }
 
 
-    /** Runs a PaxosRepair for {@code pk} on {@code node}; returns "OK", or the failure cause prefixed with "FAILURE: ". */
-    private static String repairOnNode(int node, String tableName, int pk)
+    /** Runs a PaxosRepair for {@code pk} on {@code node} without {@code excluded} in its quorum; returns "OK" or "FAILURE: " + cause. */
+    private static String repairOnNode(int node, int excluded, String tableName, int pk)
     {
-        return cluster.get(node).callOnInstance(() -> {
-            TableMetadata schema = Keyspace.open(KEYSPACE).getColumnFamilyStore(tableName).metadata.get();
-            DecoratedKey key = schema.partitioner.decorateKey(Int32Type.instance.decompose(pk));
-            try
-            {
-                AbstractPaxosRepair.Result result = PaxosRepair.create(SERIAL, key, null, schema).start().await();
-                if (!(result instanceof AbstractPaxosRepair.Failure))
-                    return "OK";
-                Throwable cause = ((AbstractPaxosRepair.Failure) result).failure;
-                return "FAILURE: " + cause;
-            }
-            catch (InterruptedException e)
-            {
-                throw new RuntimeException(e);
-            }
-        });
+        IMessageFilters.Filter excludeFromQuorum =
+            cluster.filters().verbs(PAXOS2_REPAIR_REQ.id, PAXOS2_PREPARE_REQ.id).from(node).to(excluded).drop();
+        try
+        {
+            return cluster.get(node).callOnInstance(() -> {
+                TableMetadata schema = Keyspace.open(KEYSPACE).getColumnFamilyStore(tableName).metadata.get();
+                DecoratedKey key = schema.partitioner.decorateKey(Int32Type.instance.decompose(pk));
+                try
+                {
+                    AbstractPaxosRepair.Result result = PaxosRepair.create(SERIAL, key, null, schema).start().await();
+                    if (!(result instanceof AbstractPaxosRepair.Failure))
+                        return "OK";
+                    Throwable cause = ((AbstractPaxosRepair.Failure) result).failure;
+                    return "FAILURE: " + cause;
+                }
+                catch (InterruptedException e)
+                {
+                    throw new RuntimeException(e);
+                }
+            });
+        }
+        finally
+        {
+            excludeFromQuorum.off();
+        }
     }
 
     private static boolean hasRowInternally(int node, String tableName, int pk)
@@ -355,7 +366,7 @@ public class MutatorVetoTest extends CASTestBase
         // Vetoed refresh: the repair fails, the announce is paired with UNCONFIRMED
         resetMutator(2);
         armRefreshVeto(2, true);
-        String vetoedResult = repairOnNode(2, tableName, pk);
+        String vetoedResult = repairOnNode(2, 1, tableName, pk);
         Assert.assertTrue("the vetoed repair attempt must fail with the veto; got " + vetoedResult
                           + "; announces=" + announces(2) + " terminals=" + terminals(2),
                           vetoedResult.contains("dtest mutator veto"));
@@ -373,7 +384,7 @@ public class MutatorVetoTest extends CASTestBase
                    .messagesMatching((from, to, message) -> dropped.incrementAndGet() <= 3).drop();
         try
         {
-            Assert.assertEquals("the retried repair must complete", "OK", repairOnNode(2, tableName, pk));
+            Assert.assertEquals("the retried repair must complete", "OK", repairOnNode(2, 1, tableName, pk));
         }
         finally
         {
@@ -425,7 +436,7 @@ public class MutatorVetoTest extends CASTestBase
         }
 
         resetMutator(2);
-        Assert.assertEquals("the repair must complete", "OK", repairOnNode(2, tableName, pk));
+        Assert.assertEquals("the repair must complete", "OK", repairOnNode(2, 1, tableName, pk));
         List<String> terminals = awaitTerminals(2, 1);
         Assert.assertTrue("the poison-path refresh must deliver an APPLIED terminal: " + terminals,
                           terminals.contains("REFRESH_COMMITTED:APPLIED"));
