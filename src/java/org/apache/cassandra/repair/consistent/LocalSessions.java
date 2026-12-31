@@ -1019,12 +1019,16 @@ public class LocalSessions
                 {
                     logger.debug("Prepare phase for incremental repair session {} completed", sessionID);
                     if (!prepareSessionExceptFailed(session))
+                    {
                         logger.debug("Session {} failed before anticompaction completed", sessionID);
-                    sendMessageWithRetries(always(), new PrepareConsistentResponse(sessionID, getBroadcastAddressAndPort(), session.getState() != FAILED), PREPARE_CONSISTENT_RSP, coordinator);
+                        // release sstables the anticompaction marked pending after the session's failure released them
+                        sessionCompleted(session);
+                    }
                 }
                 finally
                 {
                     executor.shutdown();
+                    sendMessageWithRetries(always(), new PrepareConsistentResponse(sessionID, getBroadcastAddressAndPort(), session.getState() != FAILED), PREPARE_CONSISTENT_RSP, coordinator);
                 }
             }
 
@@ -1038,12 +1042,13 @@ public class LocalSessions
                         logger.warn("No such repair session: {}", sessionID);
                     else
                         logger.error("Prepare phase for incremental repair session {} failed", sessionID, t);
-                    sendMessageWithRetries(always(), new PrepareConsistentResponse(sessionID, getBroadcastAddressAndPort(), false), PREPARE_CONSISTENT_RSP, coordinator);
                     failSession(sessionID, false);
+                    sessionCompleted(session);
                 }
                 finally
                 {
                     executor.shutdown();
+                    sendMessageWithRetries(always(), new PrepareConsistentResponse(sessionID, getBroadcastAddressAndPort(), false), PREPARE_CONSISTENT_RSP, coordinator);
                 }
             }
         });
