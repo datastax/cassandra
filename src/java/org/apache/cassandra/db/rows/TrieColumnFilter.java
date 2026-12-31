@@ -176,8 +176,7 @@ public class TrieColumnFilter
             else if (column.isComplex() && keepsOlderComplexCells)
             {
                 // cover the column with all cells and complex deletion, and drop the cell values
-                trie.putRecursive(columnKey, DROPPED_VALUE_START, false, TrieColumnFilter::addNew);
-                trie.putRecursive(columnKey, DROPPED_VALUE_END, true, TrieColumnFilter::addNew);
+                trie.putSingleton(columnKey, DROPPED_VALUE_START, DROPPED_VALUE_END, TrieColumnFilter::addNew);
             }
             else
             {
