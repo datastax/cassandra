@@ -33,22 +33,35 @@ import org.apache.cassandra.index.sai.analyzer.AnalyzerEqOperatorSupport;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
+import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.cql3.CQLStatement;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.Operator;
+import org.apache.cassandra.cql3.QueryOptions;
+import org.apache.cassandra.cql3.QueryProcessor;
+import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.cql3.restrictions.StatementRestrictions;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.ConsistencyLevel;
 import org.apache.cassandra.db.ReadCommand;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.SyntaxException;
+import org.apache.cassandra.gms.FakePeer;
 import org.apache.cassandra.index.CustomIndexTest;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.TargetParser;
 import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
+import org.apache.cassandra.locator.IEndpointSnitch;
+import org.apache.cassandra.locator.InetAddressAndPort;
+import org.apache.cassandra.locator.SimpleSnitch;
 import org.apache.cassandra.net.MessagingService;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.IndexMetadata;
+import org.apache.cassandra.service.QueryState;
+import org.apache.cassandra.transport.Dispatcher;
+import org.apache.cassandra.transport.messages.ResultMessage;
 import org.apache.cassandra.utils.Pair;
 import org.assertj.core.api.Assertions;
 import org.assertj.core.api.ThrowableAssert;
@@ -75,6 +88,50 @@ public class IndexHintsTest extends CQLTester
     {
         CQLTester.setUpClass();
         CQLTester.enableCoordinatorExecution();
+    }
+
+    /**
+     * A query with index hints is prepared while a node of another datacenter is on DS 11. Its execution is refused at
+     * ONE, which can contact that node, and served at LOCAL_ONE, which can't.
+     */
+    @Test
+    public void testPreparedWithPeerBelowDS12() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, v int)");
+        createIndex("CREATE CUSTOM INDEX idx ON %s(v) USING 'StorageAttachedIndex'");
+        execute("INSERT INTO %s (k, v) VALUES (0, 1)");
+
+        IEndpointSnitch snitchBefore = DatabaseDescriptor.getEndpointSnitch();
+        try (FakePeer peer = new FakePeer("127.0.0.80").messagingVersion(MessagingService.VERSION_DS_11))
+        {
+            DatabaseDescriptor.setEndpointSnitch(new SimpleSnitch()
+            {
+                @Override
+                public String getDatacenter(InetAddressAndPort endpoint)
+                {
+                    return peer.address.equals(endpoint) ? "datacenter2" : super.getDatacenter(endpoint);
+                }
+            });
+
+            ResultMessage.Prepared prepared = prepare("SELECT k FROM %s WHERE v = 1 WITH included_indexes = {idx}");
+            CQLStatement select = QueryProcessor.instance.getPrepared(prepared.statementId).statement;
+            Assertions.assertThatThrownBy(() -> executePrepared(select, ConsistencyLevel.ONE))
+                      .isInstanceOf(InvalidRequestException.class)
+                      .hasMessage("Index hints are not supported in clusters below DS 12.");
+            assertRows(executePrepared(select, ConsistencyLevel.LOCAL_ONE), row(0));
+        }
+        finally
+        {
+            DatabaseDescriptor.setEndpointSnitch(snitchBefore);
+        }
+    }
+
+    private static UntypedResultSet executePrepared(CQLStatement statement, ConsistencyLevel consistency)
+    {
+        ResultMessage result = statement.execute(QueryState.forInternalCalls(),
+                                                 QueryOptions.forInternalCalls(consistency, Collections.emptyList()),
+                                                 Dispatcher.RequestTime.forImmediateExecution());
+        return UntypedResultSet.create(((ResultMessage.Rows) result).result);
     }
 
     /**

@@ -7,6 +7,8 @@
  * Fix SAI searches: leaked postings inputs of range, prefix and pattern searches, queries with empty bounds on
    non-literal indexes, DESC inet, varint and decimal clustering columns, true booleans other than 0x01 and zero-byte
    values of DESC clustering columns (CNDB-20803)
+ * Make HCD_1 and CASSANDRA_4 storage compatibility modes compatible with DataStax 4.0 nodes during upgrades and rollbacks: gossip state ordinals, message param ids, GROUP BY functions, allow_auto_snapshot, incremental_backups and memtable configurations (CNDB-20625)
+ * Check ANN options, index hints and SAI optimizer options against the nodes a query can contact, and add new_feature_peer_version_check to turn the check off (CNDB-20625)
  * Remove stale cassandra-driver-internal-only-3.29.0.zip, which was shipped alongside 3.29.3 (CNDB-20787)
  * Fix the cqlsh tests' venv setup and the deb/rpm packages for the db-all artifact name (CNDB-20668)
  * Choose the SAI version per table from the types of its indexes (CNDB-20700)

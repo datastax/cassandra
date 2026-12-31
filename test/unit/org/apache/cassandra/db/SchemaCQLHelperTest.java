@@ -914,7 +914,7 @@ public class SchemaCQLHelperTest extends CQLTester
             ColumnFamilyStore cfs1 = Keyspace.open(keyspace).getColumnFamilyStore(tableName1);
             String cql1 = SchemaCQLHelper.getTableMetadataAsCQL(cfs1.metadata(), cfs1.keyspace.getMetadata());
             // Should output short class name for standard Cassandra memtable
-            Assertions.assertThat(cql1).contains("memtable = {'class': 'TrieMemtable'");
+            Assertions.assertThat(cql1).contains("memtable = {'class': 'TrieMemtable'}");
             Assertions.assertThat(cql1).doesNotContain("org.apache.cassandra.db.memtable.TrieMemtable");
 
             String tableName2 = createTable(keyspace, "CREATE TABLE %s (id int PRIMARY KEY, value text) WITH memtable = 'skiplist'");
@@ -940,7 +940,7 @@ public class SchemaCQLHelperTest extends CQLTester
             ColumnFamilyStore cfs4 = Keyspace.open(keyspace).getColumnFamilyStore(tableName4);
             String cql4 = SchemaCQLHelper.getTableMetadataAsCQL(cfs4.metadata(), cfs4.keyspace.getMetadata());
             // Should output short class name even though input was fully qualified
-            Assertions.assertThat(cql4).contains("memtable = {'class': 'TrieMemtable'");
+            Assertions.assertThat(cql4).contains("memtable = {'class': 'TrieMemtable'}");
             Assertions.assertThat(cql4).doesNotContain("org.apache.cassandra.db.memtable.TrieMemtable");
 
             String tableName5 = createTable(keyspace, "CREATE TABLE %s (id int PRIMARY KEY, value text) WITH memtable = {'class': 'org.apache.cassandra.db.memtable.SkipListMemtable'}");

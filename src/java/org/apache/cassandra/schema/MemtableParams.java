@@ -26,10 +26,12 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Objects;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -108,7 +110,7 @@ public final class MemtableParams
             }
 
             map.put("class", className);
-            if (definition.parameters != null)
+            if (definition.parameters != null && !CC4_MEMTABLES_WITHOUT_PARAMETERS.contains(className))
                 map.putAll(definition.parameters);
             return map;
         }
@@ -148,6 +150,10 @@ public final class MemtableParams
     private static final Map<String, ParameterizedClass>
         CONFIGURATION_DEFINITIONS = expandDefinitions(DatabaseDescriptor.getMemtableConfigurations());
     private static final Map<String, MemtableParams> CONFIGURATIONS = new HashMap<>();
+    // DataStax 4.0 fails to load a table that gives these any parameter
+    private static final Set<String> CC4_MEMTABLES_WITHOUT_PARAMETERS = ImmutableSet.of("SkipListMemtable",
+                                                                                        "TrieMemtable",
+                                                                                        "TrieMemtableStage1");
     public static final MemtableParams DEFAULT = get(null);
 
     public static Set<String> knownDefinitions()
@@ -409,18 +415,33 @@ public final class MemtableParams
                            ? cc4ClassName.substring(cc4ClassName.lastIndexOf('.') + 1)
                            : cc4ClassName;
 
-        // Map common CC4 class names to CC5 configuration keys
-        switch (shortName)
-        {
-            case "SkipListMemtable":
-                return "skiplist";
-            case "TrieMemtable":
-                return "trie";
-            default:
-                // For unknown types, try the short name as-is
-                logger.warn("Unknown CC4 memtable class '{}', attempting to use as configuration key", shortName);
-                return shortName.toLowerCase();
-        }
+        String configKey = standardConfigurationKey(shortName);
+        if (configKey != null)
+            return configKey;
+
+        // For unknown types, try the short name as-is
+        logger.warn("Unknown CC4 memtable class '{}', attempting to use as configuration key", shortName);
+        return shortName.toLowerCase();
+    }
+
+    /**
+     * Returns the configuration key of the given standard memtable class, given by its short name, as CQL's map form
+     * ({@code memtable = {'class': ...}}) and the HCD_1 schema name it, or {@code null} if it isn't one of them.
+     */
+    @Nullable
+    public static String standardConfigurationKey(String shortClassName)
+    {
+        if ("SkipListMemtable".equalsIgnoreCase(shortClassName))
+            return "skiplist";
+        if ("PersistentMemoryMemtable".equalsIgnoreCase(shortClassName))
+            return "persistent_memory";
+        if ("TrieMemtable".equalsIgnoreCase(shortClassName))
+            return "trie";
+        if (shortClassName.matches("TrieMemtableStage\\d"))
+            return shortClassName.replaceFirst("TrieMemtableStage", "trie_stage");
+        if ("ShardedSkipListMemtable".equalsIgnoreCase(shortClassName))
+            return "skiplist_sharded";
+        return null;
     }
 
     /**
@@ -463,7 +484,7 @@ public final class MemtableParams
         // Build the map with class name and any additional parameters
         Map<String, String> map = new HashMap<>();
         map.put("class", className);
-        if (definition != null && definition.parameters != null)
+        if (definition != null && definition.parameters != null && !CC4_MEMTABLES_WITHOUT_PARAMETERS.contains(className))
             map.putAll(definition.parameters);
 
         return map;

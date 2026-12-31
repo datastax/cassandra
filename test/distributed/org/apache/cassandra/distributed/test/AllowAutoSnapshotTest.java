@@ -28,6 +28,7 @@ import org.junit.Test;
 import org.apache.cassandra.distributed.Cluster;
 import org.apache.cassandra.distributed.api.IIsolatedExecutor;
 import org.apache.cassandra.service.StorageService;
+import org.apache.cassandra.utils.StorageCompatibilityMode;
 
 import static org.apache.cassandra.distributed.Cluster.build;
 import static org.apache.cassandra.distributed.api.ConsistencyLevel.ALL;
@@ -138,7 +139,8 @@ public class AllowAutoSnapshotTest extends TestBaseImpl
     {
         return init(build(2).withConfig(c -> c.with(GOSSIP)
                                               .set("auto_snapshot", autoSnapshotEnabled)
-                                              .set("materialized_views_enabled", true)).start());
+                                              .set("materialized_views_enabled", true)
+                                              .set("storage_compatibility_mode", StorageCompatibilityMode.NONE.toString())).start());
     }
 
     private void checkSnapshots(Cluster cluster, boolean shouldContain, String table, String snapshotPrefix)
