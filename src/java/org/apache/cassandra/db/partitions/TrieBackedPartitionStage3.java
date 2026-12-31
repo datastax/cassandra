@@ -18,6 +18,7 @@
 
 package org.apache.cassandra.db.partitions;
 
+import java.nio.ByteBuffer;
 import java.util.Iterator;
 import java.util.NavigableSet;
 import java.util.function.BiFunction;
@@ -116,6 +117,20 @@ public class TrieBackedPartitionStage3 implements Partition
         final Object[] columnsBTree;
         final LivenessInfo livenessInfo;
         final long minLocalDeletionTime;
+
+        /** The value of simple column {@code column} as stored, not copied; null if absent. */
+        public ByteBuffer storedValue(ColumnMetadata column)
+        {
+            Cell<?> cell = storedCell(column);
+            return cell != null ? cell.buffer() : null;
+        }
+
+        /** The cell of simple column {@code column} as stored, not copied; null if absent. */
+        public Cell<?> storedCell(ColumnMetadata column)
+        {
+            assert !column.isComplex() : column;
+            return (Cell<?>) BTree.<Object>find(columnsBTree, ColumnMetadata.asymmetricColumnDataComparator, column);
+        }
 
         RowData(Object[] columnsBTree, LivenessInfo livenessInfo)
         {

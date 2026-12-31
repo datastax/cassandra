@@ -22,11 +22,18 @@ import java.util.Arrays;
 
 import com.google.common.annotations.VisibleForTesting;
 
+import org.apache.cassandra.db.Clustering;
+import org.apache.cassandra.db.ClusteringComparator;
 import org.apache.cassandra.db.DeletionInfo;
+import org.apache.cassandra.db.DeletionTime;
 import org.apache.cassandra.db.RegularAndStaticColumns;
+import org.apache.cassandra.db.rows.BTreeRow;
+import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.EncodingStats;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.Rows;
+import org.apache.cassandra.schema.ColumnMetadata;
+import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.utils.ObjectSizes;
 import org.apache.cassandra.utils.btree.BTree;
 
@@ -97,5 +104,32 @@ public final class BTreePartitionData
                                                       holder.staticRow,
                                                       holder.stats));
         }
+    }
+
+    /** The stored cell of {@code column} in the row of {@code clustering}, or null. */
+    public Cell<?> storedCell(ClusteringComparator comparator, Clustering<?> clustering, ColumnMetadata column)
+    {
+        Row row = storedRow(comparator, clustering);
+        return row != null ? row.getCell(column) : null;
+    }
+
+    /**
+     * The cell of {@code column} that {@link AbstractBTreePartition#getRow} returns in the row of {@code clustering}
+     * for this data, or null, found without building or filtering the row: the stored cell, before any copy to heap.
+     */
+    public Cell<?> liveCell(TableMetadata metadata, Clustering<?> clustering, ColumnMetadata column)
+    {
+        Row row = storedRow(metadata.comparator, clustering);
+        Cell<?> cell = row != null ? row.getCell(column) : null;
+        if (cell == null)
+            return null;
+        DeletionTime activeDeletion = clustering == Clustering.STATIC_CLUSTERING ? deletionInfo.getPartitionDeletion()
+                                                                                 : deletionInfo.activeDeletion(clustering);
+        return BTreeRow.filterCell(cell, row.deletion().time(), columns, activeDeletion, metadata);
+    }
+
+    private Row storedRow(ClusteringComparator comparator, Clustering<?> clustering)
+    {
+        return clustering == Clustering.STATIC_CLUSTERING ? staticRow : (Row) BTree.find(tree, comparator, clustering);
     }
 }

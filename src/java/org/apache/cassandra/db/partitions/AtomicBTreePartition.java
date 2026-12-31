@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 import com.google.common.annotations.VisibleForTesting;
 
 import org.apache.cassandra.index.transactions.UpdateTransaction;
+import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.TableMetadataRef;
 import org.apache.cassandra.config.DatabaseDescriptor;
@@ -212,6 +213,22 @@ public final class AtomicBTreePartition extends AbstractBTreePartition
     public Row getRow(Clustering<?> clustering)
     {
         return allocator.ensureOnHeap().applyToRow(super.getRow(clustering));
+    }
+
+    /**
+     * The stored cell of {@code column} in the row at {@code clustering}, or null if absent. Unlike {@link #getRow},
+     * the cell is not filtered for deletions or copied to the heap: it may be in the memtable's allocator memory, so
+     * it must not be read after the memtable is discarded.
+     */
+    public Cell<?> unsafeGetStoredCell(Clustering<?> clustering, ColumnMetadata column)
+    {
+        return holder().storedCell(metadata().comparator, clustering, column);
+    }
+
+    /** The cell of {@code column} that {@link #getRow} returns in the row at {@code clustering}, without the row. */
+    public Cell<?> getCell(Clustering<?> clustering, ColumnMetadata column)
+    {
+        return allocator.ensureOnHeap().applyToCell(holder().liveCell(metadata(), clustering, column));
     }
 
     @Override

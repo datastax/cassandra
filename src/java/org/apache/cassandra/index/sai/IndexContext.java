@@ -22,12 +22,15 @@ import java.nio.ByteBuffer;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -41,6 +44,7 @@ import io.github.jbellis.jvector.vector.VectorSimilarityFunction;
 import org.apache.cassandra.cql3.ColumnIdentifier;
 import org.apache.cassandra.cql3.Operator;
 import org.apache.cassandra.cql3.statements.schema.IndexTarget;
+import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.ClusteringComparator;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DecoratedKey;
@@ -64,6 +68,7 @@ import org.apache.cassandra.index.sai.analyzer.AbstractAnalyzer;
 import org.apache.cassandra.index.sai.disk.format.IndexFeatureSet;
 import org.apache.cassandra.index.sai.disk.format.Version;
 import org.apache.cassandra.index.sai.disk.v1.IndexWriterConfig;
+import org.apache.cassandra.index.sai.disk.vector.VectorMemtableIndex;
 import org.apache.cassandra.index.sai.disk.vector.VectorValidation;
 import org.apache.cassandra.index.sai.iterators.KeyRangeAntiJoinIterator;
 import org.apache.cassandra.index.sai.iterators.KeyRangeIterator;
@@ -147,6 +152,11 @@ public class IndexContext
     private final VectorSimilarityFunction vectorSimilarityFunction;
 
     private final ConcurrentMap<Memtable, MemtableIndex> liveMemtables = new ConcurrentHashMap<>();
+    // the model of the newest memtable index flushed so far (a StreamingAffineInt8Index.Model), which the next
+    // memtable index starts from; null until a memtable index has one (so after a restart). Memtable indexes are
+    // numbered as they are created, so a flush finishing after a newer one's keeps the newer model.
+    private final AtomicReference<StreamingIndexModel> streamingIndexModel = new AtomicReference<>();
+    private final AtomicLong streamingIndexSequence = new AtomicLong();
 
     private final IndexViewManager viewManager;
     @SuppressWarnings("OptionalUsedAsFieldOrParameterType")
@@ -293,11 +303,15 @@ public class IndexContext
      */
     public MemtableIndex initializeMemtableIndex(Memtable memtable)
     {
-        return liveMemtables.computeIfAbsent(memtable, mt -> {
+        MemtableIndex index = liveMemtables.computeIfAbsent(memtable, mt -> {
             StorageAttachedIndexGroup group = StorageAttachedIndexGroup.getIndexGroup(cfs);
             Version version = group == null ? Version.current(keyspace) : group.memtableVersion(mt);
             return MemtableIndex.createIndex(this, mt, version.canWrite(this) ? version : Version.LATEST);
         });
+        // a write racing a drop may register an index after invalidate() closed the others
+        if (dropped)
+            discardMemtable(memtable);
+        return index;
     }
 
     public void index(DecoratedKey key, Row row, Memtable mt, OpOrder.Group opGroup)
@@ -461,15 +475,38 @@ public class IndexContext
         }
     }
 
+    /**
+     * Called once a write to {@code memtable} completes, with the rows of partition {@code key} it wrote, so a vector
+     * index can read the vectors the memtable stored.
+     */
+    void attachStoredCells(DecoratedKey key, List<Clustering<?>> clusterings, Memtable memtable)
+    {
+        MemtableIndex target = liveMemtables.get(memtable);
+        if (target instanceof VectorMemtableIndex)
+            ((VectorMemtableIndex) target).attachStoredCells(key, clusterings);
+    }
+
     public void renewMemtable(Memtable renewed)
     {
         // remove every index but the one that corresponds to the post-truncate Memtable
-        liveMemtables.keySet().removeIf(m -> m != renewed);
+        liveMemtables.entrySet().removeIf(e -> {
+            if (e.getKey() == renewed)
+                return false;
+            closeStreamingIndex(e.getValue());
+            return true;
+        });
     }
 
     public void discardMemtable(Memtable discarded)
     {
-        liveMemtables.remove(discarded);
+        closeStreamingIndex(liveMemtables.remove(discarded));
+    }
+
+    /** Stops a memtable vector index's background work, which reads the memtable's vectors, before they are freed. */
+    private static void closeStreamingIndex(MemtableIndex index)
+    {
+        if (index instanceof VectorMemtableIndex)
+            ((VectorMemtableIndex) index).closeStreamingIndex();
     }
 
     public MemtableIndex getPendingMemtableIndex(LifecycleNewTracker tracker)
@@ -679,6 +716,44 @@ public class IndexContext
         return viewManager.getView();
     }
 
+    /**
+     * The model the next memtable index starts from (a {@code StreamingAffineInt8Index.Model}), or null to start cold.
+     */
+    @Nullable
+    public Object getStreamingIndexModel()
+    {
+        StreamingIndexModel current = streamingIndexModel.get();
+        return current == null ? null : current.model;
+    }
+
+    /** The number of a new memtable index: memtable indexes created later have higher numbers. */
+    public long nextStreamingIndexSequence()
+    {
+        return streamingIndexSequence.incrementAndGet();
+    }
+
+    /**
+     * Records the model of a flushed memtable index, numbered {@code sequence}, for the next memtable index to start
+     * from, unless a newer memtable index already recorded its own.
+     */
+    public void setStreamingIndexModel(Object model, long sequence)
+    {
+        streamingIndexModel.accumulateAndGet(new StreamingIndexModel(model, sequence),
+                                             (current, flushed) -> current != null && current.sequence > flushed.sequence ? current : flushed);
+    }
+
+    private static final class StreamingIndexModel
+    {
+        final Object model;
+        final long sequence;
+
+        StreamingIndexModel(Object model, long sequence)
+        {
+            this.model = model;
+            this.sequence = sequence;
+        }
+    }
+
     public View getReferencedView(long timeoutNanos)
     {
         long deadline = MonotonicClock.Global.approxTime.now() + timeoutNanos;
@@ -732,7 +807,7 @@ public class IndexContext
     public void invalidate(boolean obsolete)
     {
         dropped = true;
-        liveMemtables.clear();
+        liveMemtables.keySet().forEach(this::discardMemtable);
         viewManager.invalidate(obsolete);
         indexMetrics.ifPresent(AbstractMetrics::release);
         if (columnQueryMetrics != null)

@@ -67,6 +67,7 @@ import org.apache.cassandra.dht.Murmur3Partitioner;
 import org.apache.cassandra.exceptions.ConfigurationException;
 import org.apache.cassandra.exceptions.StartupException;
 import org.apache.cassandra.index.sai.StorageAttachedIndex;
+import org.apache.cassandra.index.sai.disk.vector.MemtableVectorType;
 import org.apache.cassandra.io.sstable.Descriptor;
 import org.apache.cassandra.io.sstable.UUIDBasedSSTableId;
 import org.apache.cassandra.io.sstable.format.bti.BtiFormat;
@@ -160,6 +161,7 @@ public class StartupChecks
                                                                       checkLegacyAuthTables,
                                                                       checkYamlConfig,
                                                                       checkTableSettings,
+                                                                      checkSaiVectorSettings,
                                                                       new DataResurrectionCheck());
 
     private final static String WARN_SUFFIX = " This will impact your level of production support.";
@@ -910,6 +912,31 @@ public class StartupChecks
             if (!DatabaseDescriptor.getGuardrailsConfig().getWriteConsistencyLevelsDisallowed().contains(ConsistencyLevel.ANY))
                 logger.warn("Guardrails value \"{}\" for write_consistency_levels_disallowed does not contain \"ANY\". {}",
                             StringUtils.join(DatabaseDescriptor.getGuardrailsConfig().getWriteConsistencyLevelsDisallowed(), ','), WARN_SUFFIX);
+        }
+    };
+
+    public static final StartupCheck checkSaiVectorSettings = new StartupCheck()
+    {
+        @Override
+        public void execute(StartupChecksOptions options) throws StartupException
+        {
+            if (options.isDisabled(getStartupCheckType()))
+                return;
+            CassandraRelevantProperties vectorType = CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_VECTOR_TYPE;
+            try
+            {
+                if (MemtableVectorType.effective() != MemtableVectorType.configured())
+                    logger.warn("{}={} needs JDK 22 or later and an off-heap memtable_allocation_type; memtable vector indexes will keep their own copy of each vector",
+                                vectorType.getKey(), vectorType.getString());
+            }
+            catch (IllegalArgumentException e)
+            {
+                throw new StartupException(StartupException.ERR_WRONG_CONFIG, e.getMessage());
+            }
+            CassandraRelevantProperties training = CassandraRelevantProperties.SAI_VECTOR_MEMTABLE_INDEX_TRAINING_VECTORS;
+            if (training.getInt() < 0)
+                throw new StartupException(StartupException.ERR_WRONG_CONFIG,
+                                           training.getKey() + " must not be negative, got " + training.getInt());
         }
     };
 

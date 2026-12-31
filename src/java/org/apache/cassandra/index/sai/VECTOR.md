@@ -47,7 +47,7 @@ reranks the candidates with full vectors and returns the best `LIMIT`. The numbe
   otherwise 1.0. This factor is not tuned for custom code sizes. If you need a specific recall, set `rerank_k` in
   `ann_options`.
 
-Memtable indexes do not compress vectors, so the code size does not change their number of candidates.
+The code size is for vectors on disk, so it does not change a memtable index's number of candidates.
 
 Create indexes with `quantization` or `quantized_bytes` only after every node and every other writer of the table's
 SSTables is upgraded; see NEWS.txt.
@@ -196,7 +196,8 @@ The `rerank_k` parameter controls the trade-off between search accuracy and late
     - Potentially lower recall
     - Fewer I/O operations
 
-- Rerankless (rerank_k <= 0):
+- Rerankless (rerank_k <= 0), on disk only (`cassandra.sai.vector.memtable_index.vector_type` sets whether memtable
+  indexes rerank):
     - Fastest searches by only computing similarity scores of quantized vectors
     - Lowest recall
     - Minimal I/O operations

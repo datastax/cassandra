@@ -38,6 +38,7 @@ import org.apache.cassandra.db.Columns;
 import org.apache.cassandra.db.DeletionPurger;
 import org.apache.cassandra.db.DeletionTime;
 import org.apache.cassandra.db.LivenessInfo;
+import org.apache.cassandra.db.RegularAndStaticColumns;
 import org.apache.cassandra.db.filter.ColumnFilter;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.schema.ColumnMetadata;
@@ -358,8 +359,7 @@ public class BTreeRow extends AbstractRow
         Map<ByteBuffer, DroppedColumn> droppedColumns = metadata.droppedColumns;
 
         boolean mayFilterColumns = filter != null && (!filter.fetchesAllColumns(isStatic()) || !filter.allFetchedColumnsAreQueried());
-        // When merging sstable data in Row.Merger#merge(), rowDeletion is removed if it doesn't supersede activeDeletion.
-        boolean mayHaveShadowed = !activeDeletion.isLive() && !deletion.time().supersedes(activeDeletion);
+        boolean mayHaveShadowed = mayHaveShadowed(activeDeletion, deletion.time());
 
         if (!mayFilterColumns && !mayHaveShadowed && droppedColumns.isEmpty())
             return this;
@@ -396,17 +396,50 @@ public class BTreeRow extends AbstractRow
             // We include the cell unless it is 1) shadowed, 2) for a dropped column or 3) skippable.
             // And a cell is skippable if it is for a column that is not queried by the user and its timestamp
             // is lower than the row timestamp (see #10657 or SerializationHelper.includes() for details).
-            boolean isForDropped = dropped != null && cell.timestamp() <= dropped.droppedTime;
-            boolean isShadowed = mayHaveShadowed && activeDeletion.deletes(cell);
             boolean isSkippable = !queriedByUserTester.test(column);
 
-            if (isForDropped || isShadowed || (isSkippable && cell.timestamp() < rowLiveness.timestamp()))
+            if (isDroppedOrShadowed(cell, dropped, mayHaveShadowed, activeDeletion)
+                || (isSkippable && cell.timestamp() < rowLiveness.timestamp()))
                 return null;
 
             // We should apply the same "optimization" as in Cell.deserialize to avoid discrepances
             // between sstables and memtables data, i.e resulting in a digest mismatch.
             return isSkippable ? cell.withSkippedValue() : cell;
         });
+    }
+
+    /**
+     * The simple cell {@code cell} of a row with deletion {@code rowDeletion}, as {@link #filter} with
+     * {@code ColumnFilter.selection(columns)} keeps it under {@code activeDeletion}, or null if it drops it: that
+     * filter for one cell, without building or filtering the row.
+     */
+    public static Cell<?> filterCell(Cell<?> cell,
+                                     DeletionTime rowDeletion,
+                                     RegularAndStaticColumns columns,
+                                     DeletionTime activeDeletion,
+                                     TableMetadata metadata)
+    {
+        ColumnMetadata column = cell.column();
+        if (!columns.columns(column.isStatic()).contains(column))
+            return null;
+        DroppedColumn dropped = metadata.droppedColumns.get(column.name.bytes);
+        return isDroppedOrShadowed(cell, dropped, mayHaveShadowed(activeDeletion, rowDeletion), activeDeletion)
+               ? null
+               : cell;
+    }
+
+    /** Whether {@code activeDeletion} may shadow data in a row with deletion {@code rowDeletion}. */
+    private static boolean mayHaveShadowed(DeletionTime activeDeletion, DeletionTime rowDeletion)
+    {
+        // When merging sstable data in Row.Merger#merge(), rowDeletion is removed if it doesn't supersede activeDeletion.
+        return !activeDeletion.isLive() && !rowDeletion.supersedes(activeDeletion);
+    }
+
+    /** Whether {@link #filter} drops simple cell {@code cell} for a dropped column or as shadowed. */
+    private static boolean isDroppedOrShadowed(Cell<?> cell, DroppedColumn dropped, boolean mayHaveShadowed, DeletionTime activeDeletion)
+    {
+        return (dropped != null && cell.timestamp() <= dropped.droppedTime)
+               || (mayHaveShadowed && activeDeletion.deletes(cell));
     }
 
     public Row withOnlyQueriedData(ColumnFilter filter)

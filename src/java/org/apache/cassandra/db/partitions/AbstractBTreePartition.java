@@ -103,12 +103,7 @@ public abstract class AbstractBTreePartition implements Partition
         }
 
         final Row row = (Row) BTree.find(holder.tree, metadata().comparator, clustering);
-        DeletionTime activeDeletion = holder.deletionInfo.getPartitionDeletion();
-        RangeTombstone rt = holder.deletionInfo.rangeCovering(clustering);
-
-        if (rt != null && rt.deletionTime().supersedes(activeDeletion))
-            activeDeletion = rt.deletionTime();
-
+        DeletionTime activeDeletion = holder.deletionInfo.activeDeletion(clustering);
 
         if (row == null)
         {

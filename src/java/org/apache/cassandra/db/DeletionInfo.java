@@ -57,6 +57,17 @@ public interface DeletionInfo extends IMeasurableMemory
 
     public RangeTombstone rangeCovering(Clustering<?> name);
 
+    /**
+     * The deletion that applies to the row of {@code clustering}: the partition deletion, or the deletion of a range
+     * tombstone covering the row if that supersedes it.
+     */
+    default DeletionTime activeDeletion(Clustering<?> clustering)
+    {
+        DeletionTime partitionDeletion = getPartitionDeletion();
+        RangeTombstone rt = rangeCovering(clustering);
+        return rt != null && rt.deletionTime().supersedes(partitionDeletion) ? rt.deletionTime() : partitionDeletion;
+    }
+
     public void collectStats(EncodingStats.Collector collector);
 
     public int dataSize();

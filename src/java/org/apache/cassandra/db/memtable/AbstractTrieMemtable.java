@@ -28,6 +28,7 @@ import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.db.BufferDecoratedKey;
+import org.apache.cassandra.db.Clustering;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DataRange;
 import org.apache.cassandra.db.DecoratedKey;
@@ -56,6 +57,7 @@ import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.TableMetadataRef;
 import org.apache.cassandra.utils.Clock;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
+import org.apache.cassandra.utils.bytecomparable.ByteSource;
 import org.apache.cassandra.utils.concurrent.OpOrder;
 import org.apache.cassandra.utils.memory.MemtableAllocator;
 import org.github.jamm.Unmetered;
@@ -570,5 +572,16 @@ public abstract class AbstractTrieMemtable extends AbstractShardedMemtable
                 metrics.contentionTime.addNano(Clock.Global.nanoTime() - lockStartTime);
             }
         }
+    }
+
+    /**
+     * What a Stage2 or Stage3 memtable stores at a row's path in its shard's trie (the row's data), or null. The path
+     * is the partition key, then the clustering's comparable bytes.
+     */
+    Object storedRowData(DecoratedKey partitionKey, Clustering<?> clustering)
+    {
+        ByteComparable rowKey = metadata().comparator.asByteComparable(clustering);
+        return getShards()[boundaries.getShardForKey(partitionKey)].data.get(
+            v -> ByteSource.concat(partitionKey.asComparableBytes(v), rowKey.asComparableBytes(v)));
     }
 }

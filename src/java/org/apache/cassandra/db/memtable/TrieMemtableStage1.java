@@ -17,6 +17,7 @@
  */
 package org.apache.cassandra.db.memtable;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -46,6 +47,7 @@ import org.apache.cassandra.db.partitions.ImmutableBTreePartition;
 import org.apache.cassandra.db.partitions.Partition;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.db.partitions.UnfilteredPartitionIterator;
+import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.db.rows.EncodingStats;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.UnfilteredRowIterator;
@@ -61,6 +63,7 @@ import org.apache.cassandra.index.transactions.UpdateTransaction;
 import org.apache.cassandra.io.sstable.SSTableReadsListener;
 import org.apache.cassandra.metrics.TableMetrics;
 import org.apache.cassandra.metrics.TrieMemtableMetricsView;
+import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.schema.TableMetadataRef;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
@@ -186,6 +189,23 @@ public class TrieMemtableStage1 extends AbstractTrieMemtable
                                                        subMap,
                                                        columnFilter,
                                                        dataRange);
+    }
+
+    /** Rows are cloned into this memtable's allocator when written (see {@link MemtableShard}), so cells stay in place. */
+    @Override
+    public ByteBuffer unsafeGetStoredCellValue(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
+    {
+        BTreePartitionData data = shards[boundaries.getShardForKey(partitionKey)].data.get(partitionKey);
+        Cell<?> cell = data != null ? data.storedCell(metadata().comparator, clustering, column) : null;
+        return cell != null ? cell.buffer() : null;
+    }
+
+    /** The cell {@link #getPartition}'s {@code getRow} returns, without building the partition or the row. */
+    @Override
+    public Cell<?> getCellForKey(DecoratedKey partitionKey, Clustering<?> clustering, ColumnMetadata column)
+    {
+        BTreePartitionData data = shards[boundaries.getShardForKey(partitionKey)].data.get(partitionKey);
+        return data != null ? allocator.ensureOnHeap().applyToCell(data.liveCell(metadata(), clustering, column)) : null;
     }
 
     public Partition getPartition(DecoratedKey key)

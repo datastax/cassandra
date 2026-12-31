@@ -87,6 +87,15 @@ public abstract class MemoryUtil
         return unsafe.getLong(buffer, DIRECT_BYTE_BUFFER_ADDRESS_OFFSET);
     }
 
+    /**
+     * The offset of byte {@code index} of a byte array, to pass with the array as {@code base} to methods that take a
+     * base and an offset, such as {@link BigEndianMemoryUtil#getFloat}.
+     */
+    public static long byteArrayOffset(int index)
+    {
+        return BYTE_ARRAY_BASE_OFFSET + index;
+    }
+
     public static long allocate(long size)
     {
         memoryAllocated.addAndGet(size);
