@@ -48,6 +48,7 @@ import org.apache.cassandra.locator.InetAddressAndPort;
 import org.apache.cassandra.net.proxy.InboundProxyHandler;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.Pair;
+import org.awaitility.Awaitility;
 
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.MINUTES;
@@ -86,6 +87,8 @@ public class ProxyHandlerConnectionsTest
         // call these to initialize everything in case a message is dropped, otherwise we will NPE in the commitlog
         CommitLog.instance.start();
         CompactionManager.instance.getPendingTasks();
+        // first reconnect waits getMinRpcTimeout() / 2 (1.5 s), after testCorruptionOnHandshake switches the corruption at 1 s
+        DatabaseDescriptor.setReadRpcTimeout(3000L);
     }
 
     @After
@@ -258,9 +261,9 @@ public class ProxyHandlerConnectionsTest
             });
             tryConnect(outbound, 1, SECONDS, false);
             Assert.assertTrue(!outbound.isConnected());
-            if (settings.right.framing == CRC)
+            if (outbound.settings().framing == CRC)
             {
-                Assert.assertEquals(2, outbound.connectionAttempts());
+                Awaitility.await().atMost(1, MINUTES).pollInterval(10, MILLISECONDS).until(() -> outbound.connectionAttempts() >= 2);
                 Assert.assertEquals(0, outbound.successfulConnections());
             }
         });
