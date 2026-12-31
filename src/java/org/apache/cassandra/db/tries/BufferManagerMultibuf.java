@@ -28,6 +28,7 @@ import org.apache.cassandra.io.compress.BufferType;
 import org.apache.cassandra.io.util.FileUtils;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.cassandra.utils.concurrent.OpOrder;
+import org.apache.cassandra.utils.memory.MemoryUtil;
 
 import static org.apache.cassandra.db.tries.InMemoryReadTrie.CELL_SIZE;
 import static org.apache.cassandra.db.tries.InMemoryReadTrie.getBufferIdx;
@@ -83,12 +84,17 @@ public class BufferManagerMultibuf implements BufferManager
         ALLOCATED_SIZE_THRESHOLD = 1024 * 1024 * limitInMB;
     }
 
+    /// Off-heap buffers start on a multiple of this, so that no 32-byte cell spans two cache lines.
+    static final int OFF_HEAP_ALIGNMENT = 64;
+
     private int allocatedPos = 0;
 
     final BufferType bufferType;    // on or off heap
     final MemoryAllocationStrategy cellAllocator;
 
     final UnsafeBuffer[] buffers;
+    /// The off-heap buffers as allocated, of which `buffers` hold aligned slices. Needed to release them.
+    final ByteBuffer[] allocatedBuffers;
 
     /// Creates a new buffer manager with the given buffer type (on- or off-heap) and expected lifetime.
     /// Short-lived managers will not recycle cells as it is simpler to throw the whole thing away at the end of its
@@ -99,6 +105,7 @@ public class BufferManagerMultibuf implements BufferManager
                                  OpOrder opOrder)
     {
         this.buffers = new UnsafeBuffer[31 - BUF_START_SHIFT]; // last one is 1G for a total of ~2G bytes
+        this.allocatedBuffers = bufferType == BufferType.ON_HEAP ? null : new ByteBuffer[buffers.length];
         this.bufferType = bufferType;
 
         switch (lifetime)
@@ -143,8 +150,7 @@ public class BufferManagerMultibuf implements BufferManager
             if (leadBit + BUF_START_SHIFT == 31)
                 throw new TrieSpaceExhaustedException();
 
-            ByteBuffer newBuffer = bufferType.allocate(BUF_START_SIZE << leadBit);
-            buffers[leadBit] = new UnsafeBuffer(newBuffer);
+            buffers[leadBit] = new UnsafeBuffer(allocateBuffer(leadBit, BUF_START_SIZE << leadBit));
             // Note: Since we are not moving existing data to a new buffer, we are okay with no happens-before enforcing
             // writes. Any reader that sees a pointer in the new buffer may only do so after reading the volatile write
             // that attached the new path.
@@ -152,6 +158,17 @@ public class BufferManagerMultibuf implements BufferManager
 
         allocatedPos += CELL_SIZE;
         return v;
+    }
+
+    private ByteBuffer allocateBuffer(int index, int size)
+    {
+        if (bufferType == BufferType.ON_HEAP)
+            return bufferType.allocate(size);
+
+        ByteBuffer allocated = bufferType.allocate(size + OFF_HEAP_ALIGNMENT);
+        allocatedBuffers[index] = allocated;
+        int start = (int) (-MemoryUtil.getAddress(allocated) & (OFF_HEAP_ALIGNMENT - 1));
+        return allocated.duplicate().position(start).limit(start + size).slice();
     }
 
     @Override
@@ -275,10 +292,10 @@ public class BufferManagerMultibuf implements BufferManager
         if (bufferType == BufferType.ON_HEAP)
             return; // no cleaning needed
 
-        for (UnsafeBuffer b : buffers)
+        for (ByteBuffer b : allocatedBuffers)
         {
             if (b != null)
-                FileUtils.clean(b.byteBuffer());
+                FileUtils.clean(b);
         }
     }
 

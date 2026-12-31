@@ -19,12 +19,20 @@
 package org.apache.cassandra.db.memtable;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.LongStream;
 
 import com.google.common.collect.ImmutableList;
 import org.junit.Assert;
@@ -39,6 +47,7 @@ import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.cql3.UntypedResultSet;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.Keyspace;
+import org.apache.cassandra.db.marshal.Int32Type;
 
 import static org.apache.cassandra.db.ColumnFamilyStore.FlushReason.UNIT_TESTS;
 
@@ -58,6 +67,7 @@ public class MemtableThreadedTest extends CQLTester
     {
         return ImmutableList.of("skiplist",
                                 "skiplist_sharded",
+                                "skiplist_sharded_locking",
                                 "trie",
                                 "trie_stage1",
                                 "trie_stage2",
@@ -82,6 +92,8 @@ public class MemtableThreadedTest extends CQLTester
     private static final int PROGRESS_UPDATE = COUNT / 15;
     private static final int READERS = 17;
     private static final int WALKERS = 3;
+    // Few partitions, so that a read overlaps several writes to its partition.
+    private static final int PERMUTED_PARTITIONS = 5;
 
     @Test
     public void testConsistentAndAtomicUpdates() throws Exception
@@ -171,9 +183,91 @@ public class MemtableThreadedTest extends CQLTester
         testAtomicUpdates(1, true, false);
     }
 
+    @Test
+    public void testConsistentAndAtomicPermutedUpdates() throws Exception
+    {
+        // As testConsistentAndAtomicUpdates, with clustering keys written in random order, so that updates land both
+        // behind and ahead of a reader's position in the partition.
+        testAtomicUpdates(3, true, true, true);
+    }
+
+    @Test
+    public void testConsistentPermutedSinglePathUpdates() throws Exception
+    {
+        testAtomicUpdates(1, false, true, true);
+    }
+
+    @Test
+    public void testConsistentMapAndSetUpdates() throws Exception
+    {
+        // Update n puts m[perm(n)] = n, then adds perm(n) to st: a reader must see m[perm(i)] = i for i in 1..size of
+        // m, and st must hold perm(i) for i in 1..size of st, which is the size of m or one less.
+        testConcurrentUpdates("CREATE TABLE %s (pk bigint PRIMARY KEY, m map<int, int>, st set<int>)",
+                              COUNT / 10,
+                              (pk, n, perm) -> {
+                                  execute("UPDATE " + table + " SET m[?] = ? WHERE pk = ?", perm[n], n, pk);
+                                  execute("UPDATE " + table + " SET st = st + ? WHERE pk = ?", Collections.singleton(perm[n]), pk);
+                              },
+                              (location, results, perm) -> {
+                                  for (var row : results)
+                                  {
+                                      Map<Integer, Integer> m = row.has("m") ? row.getMap("m", Int32Type.instance, Int32Type.instance) : Collections.emptyMap();
+                                      Set<Integer> st = row.has("st") ? row.getSet("st", Int32Type.instance) : Collections.emptySet();
+                                      Map<Integer, Integer> expectedMap = new HashMap<>();
+                                      for (int i = 1; i <= m.size(); ++i)
+                                          expectedMap.put(perm[i], i);
+                                      Assert.assertEquals("Map" + location, expectedMap, m);
+                                      Assert.assertTrue("Set size" + location, st.size() == m.size() || st.size() == m.size() - 1);
+                                      Assert.assertEquals("Set" + location, IntStream.rangeClosed(1, st.size()).mapToObj(i -> perm[i]).collect(Collectors.toSet()), st);
+                                  }
+                              });
+    }
+
+    @Test
+    public void testConsistentStaticAndRowUpdates() throws Exception
+    {
+        // Update n sets the static column to n and adds the row perm(n) in one batch: a reader must see as many rows
+        // as the static value, with the values 1..s.
+        testConcurrentUpdates("CREATE TABLE %s (pk bigint, ck int, s bigint static, v bigint, PRIMARY KEY (pk, ck))",
+                              COUNT / 4,
+                              (pk, n, perm) -> execute("BEGIN UNLOGGED BATCH\n" +
+                                                       "UPDATE " + table + " SET s = ? WHERE pk = ?\n" +
+                                                       "INSERT INTO " + table + " (pk, ck, v) VALUES (?, ?, ?)\n" +
+                                                       "APPLY BATCH",
+                                                       (long) n, pk, pk, perm[n], (long) n),
+                              (location, results, perm) -> {
+                                  long currentPk = -1;
+                                  long s = 0;
+                                  Set<Long> values = new HashSet<>();
+                                  for (var row : results)
+                                  {
+                                      long pk = row.getLong("pk");
+                                      if (pk != currentPk)
+                                      {
+                                          Assert.assertEquals("Values" + location, LongStream.rangeClosed(1, s).boxed().collect(Collectors.toSet()), values);
+                                          currentPk = pk;
+                                          s = row.getLong("s");
+                                          values.clear();
+                                      }
+                                      Assert.assertEquals("Static value" + location, s, row.getLong("s"));
+                                      values.add(row.getLong("v"));
+                                  }
+                                  Assert.assertEquals("Values" + location, LongStream.rangeClosed(1, s).boxed().collect(Collectors.toSet()), values);
+                              });
+    }
+
     public void testAtomicUpdates(int PER_MUTATION,
                                   boolean checkAtomicity,
                                   boolean checkSequence)
+    throws Exception
+    {
+        testAtomicUpdates(PER_MUTATION, checkAtomicity, checkSequence, false);
+    }
+
+    public void testAtomicUpdates(int PER_MUTATION,
+                                  boolean checkAtomicity,
+                                  boolean checkSequence,
+                                  boolean permute)
     throws Exception
     {
         Assume.assumeFalse("Cannot use skiplist_sharded in CC4 compatibility mode.",
@@ -190,7 +284,7 @@ public class MemtableThreadedTest extends CQLTester
         cfs.forceBlockingFlush(UNIT_TESTS);
 
         int ckCount = COUNT;
-        int pkCount = Math.min(100, COUNT / 10);  // to guarantee repetition
+        int pkCount = permute ? PERMUTED_PARTITIONS : Math.min(100, COUNT / 10);  // to guarantee repetition
 
         String ws;
         if (PER_MUTATION == 1)
@@ -203,6 +297,7 @@ public class MemtableThreadedTest extends CQLTester
             ws += "APPLY BATCH";
         }
         String writeStatement = ws;
+        int[] perm = randomPermutation(COUNT / pkCount + PER_MUTATION);
 
         /*
          * Adds COUNT partitions each with perPartition separate clusterings, where the sum of the values
@@ -282,9 +377,9 @@ public class MemtableThreadedTest extends CQLTester
                         for (int j = 0; j < PER_MUTATION; ++j)
                         {
 
-                            long ck = i + j;
                             long value = j == 0 ? -PER_MUTATION + 1 : 1;
                             long seq = (i / PER_MUTATION / pkCount) * PER_MUTATION + j;
+                            long ck = permute ? perm[(int) seq] : i + j;
                             values[vidx++] = pk;
                             values[vidx++] = ck;
                             values[vidx++] = value;
@@ -319,6 +414,97 @@ public class MemtableThreadedTest extends CQLTester
 
         if (!errors.isEmpty())
             Assert.fail("Got errors:\n" + errors);
+    }
+
+    interface PartitionWriter
+    {
+        void write(long pk, int n, int[] perm) throws Throwable;
+    }
+
+    interface ResultChecker
+    {
+        void check(String location, UntypedResultSet results, int[] perm);
+    }
+
+    /// Writes updates 1..count / PERMUTED_PARTITIONS to each partition in turn with `writer`, while readers check
+    /// single partitions and walkers the whole table with `checker`.
+    private void testConcurrentUpdates(String schema, int count, PartitionWriter writer, ResultChecker checker) throws Exception
+    {
+        Assume.assumeFalse("Cannot use skiplist_sharded in CC4 compatibility mode.",
+                           DatabaseDescriptor.getStorageCompatibilityMode().isBefore(5) && memtableClass.contains("sharded"));
+        keyspace = createKeyspace("CREATE KEYSPACE %s with replication = { 'class' : 'SimpleStrategy', 'replication_factor' : 1 } and durable_writes = false");
+        table = createTable(keyspace, schema + " with memtable = '" + memtableClass + "'");
+        execute("use " + keyspace + ';');
+        cfs = Keyspace.open(keyspace).getColumnFamilyStore(table);
+        cfs.disableAutoCompaction();
+
+        int pkCount = PERMUTED_PARTITIONS;
+        int perPartition = count / pkCount;
+        int[] perm = randomPermutation(perPartition + 1);
+
+        ConcurrentLinkedQueue<Throwable> errors = new ConcurrentLinkedQueue<>();
+        List<Thread> threads = new ArrayList<>();
+        AtomicBoolean writeCompleted = new AtomicBoolean(false);
+
+        for (int i = 0; i < WALKERS + READERS; ++i)
+        {
+            boolean walker = i < WALKERS;
+            threads.add(new Thread(() -> {
+                try
+                {
+                    Random r = ThreadLocalRandom.current();
+                    while (!writeCompleted.get())
+                    {
+                        if (walker)
+                            checker.check("", execute("SELECT * FROM " + table), perm);
+                        else
+                        {
+                            long pk = r.nextInt(pkCount);
+                            checker.check(" in partition " + pk, execute("SELECT * FROM " + table + " WHERE pk = ?", pk), perm);
+                        }
+                    }
+                }
+                catch (Throwable t)
+                {
+                    t.printStackTrace();
+                    errors.add(t);
+                }
+            }));
+        }
+
+        threads.add(new Thread(() -> {
+            try
+            {
+                for (int n = 1; n <= perPartition; ++n)
+                    for (long pk = 0; pk < pkCount; ++pk)
+                        writer.write(pk, n, perm);
+            }
+            catch (Throwable t)
+            {
+                t.printStackTrace();
+                errors.add(t);
+            }
+            finally
+            {
+                writeCompleted.set(true);
+            }
+        }));
+
+        for (Thread t : threads)
+            t.start();
+
+        for (Thread t : threads)
+            t.join();
+
+        if (!errors.isEmpty())
+            Assert.fail("Got errors:\n" + errors);
+    }
+
+    private static int[] randomPermutation(int size)
+    {
+        List<Integer> values = IntStream.range(0, size).boxed().collect(Collectors.toList());
+        Collections.shuffle(values);
+        return values.stream().mapToInt(Integer::intValue).toArray();
     }
 
     public void checkEntries(String location,

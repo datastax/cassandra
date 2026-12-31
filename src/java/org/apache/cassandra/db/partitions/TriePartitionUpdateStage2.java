@@ -70,6 +70,8 @@ public class TriePartitionUpdateStage2 extends TrieBackedPartitionStage2 impleme
     public static final Factory FACTORY = new TrieFactory();
 
     final int dataSize;
+    /** The part of {@link #affectedColumnCount()} that comes from the rows. */
+    final int rowsAffectedColumnCount;
 
     private TriePartitionUpdateStage2(TableMetadata metadata,
                                       DecoratedKey key,
@@ -77,11 +79,13 @@ public class TriePartitionUpdateStage2 extends TrieBackedPartitionStage2 impleme
                                       EncodingStats stats,
                                       int rowCountIncludingStatic,
                                       int dataSize,
+                                      int rowsAffectedColumnCount,
                                       Trie<Object> trie,
                                       boolean canHaveShadowedData)
     {
         super(key, columns, stats, rowCountIncludingStatic, trie, metadata, canHaveShadowedData);
         this.dataSize = dataSize;
+        this.rowsAffectedColumnCount = rowsAffectedColumnCount;
     }
 
     @Override
@@ -134,6 +138,7 @@ public class TriePartitionUpdateStage2 extends TrieBackedPartitionStage2 impleme
                                              EncodingStats.NO_STATS,
                                              0,
                                              0,
+                                             0,
                                              newTrie(MutableDeletionInfo.live()),
                                              false);
     }
@@ -155,6 +160,7 @@ public class TriePartitionUpdateStage2 extends TrieBackedPartitionStage2 impleme
                                              key,
                                              RegularAndStaticColumns.NONE,
                                              new EncodingStats(timestamp, nowInSec, LivenessInfo.NO_TTL),
+                                             0,
                                              0,
                                              0,
                                              newTrie(deletion),
@@ -181,16 +187,17 @@ public class TriePartitionUpdateStage2 extends TrieBackedPartitionStage2 impleme
         else
             columns = new RegularAndStaticColumns(Columns.NONE, Columns.from(row.columns()));
 
+        RowData data;
         try
         {
-            putInTrie(metadata.comparator, useRecursive(metadata.comparator), trie, row);
+            data = putInTrie(metadata.comparator, useRecursive(metadata.comparator), trie, row);
         }
         catch (TrieSpaceExhaustedException e)
         {
             throw new AssertionError(e);
         }
 
-        return new TriePartitionUpdateStage2(metadata, key, columns, stats, 1, row.dataSize(), trie, false);
+        return new TriePartitionUpdateStage2(metadata, key, columns, stats, 1, row.dataSize(), affectedColumnCount(data, metadata), trie, false);
     }
 
     /**
@@ -226,6 +233,7 @@ public class TriePartitionUpdateStage2 extends TrieBackedPartitionStage2 impleme
                                              iterator.stats(),
                                              builder.rowCountIncludingStatic(),
                                              builder.dataSize(),
+                                             builder.rowsAffectedColumnCount(),
                                              builder.trie(),
                                              false);
     }
@@ -307,7 +315,7 @@ public class TriePartitionUpdateStage2 extends TrieBackedPartitionStage2 impleme
         {
             throw new AssertionError(e);
         }
-        return new TriePartitionUpdateStage2(metadata, partitionKey, columns, stats, rowCountIncludingStatic, dataSize, t, canHaveShadowedData);
+        return new TriePartitionUpdateStage2(metadata, partitionKey, columns, stats, rowCountIncludingStatic, dataSize, rowsAffectedColumnCount, t, canHaveShadowedData);
     }
 
     /**
@@ -324,6 +332,29 @@ public class TriePartitionUpdateStage2 extends TrieBackedPartitionStage2 impleme
         return rowCountIncludingStatic
              + deletionInfo().rangeCount()
              + (deletionInfo().getPartitionDeletion().isLive() ? 0 : 1);
+    }
+
+    @Override
+    public int affectedRowCount()
+    {
+        DeletionInfo deletionInfo = deletionInfo();
+        // If there is a partition-level deletion, we intend to delete at least one row.
+        if (!deletionInfo.getPartitionDeletion().isLive())
+            return 1;
+
+        return rowCountIncludingStatic + (deletionInfo.hasRanges() ? deletionInfo.rangeCount() : 0);
+    }
+
+    @Override
+    public int affectedColumnCount()
+    {
+        DeletionInfo deletionInfo = deletionInfo();
+        // If there is a partition-level deletion, we intend to delete at least the columns of one row.
+        if (!deletionInfo.getPartitionDeletion().isLive())
+            return metadata().regularAndStaticColumns().size();
+
+        int count = deletionInfo.hasRanges() ? deletionInfo.rangeCount() * metadata().regularColumns().size() : 0;
+        return count + rowsAffectedColumnCount;
     }
 
     /**
@@ -438,7 +469,7 @@ public class TriePartitionUpdateStage2 extends TrieBackedPartitionStage2 impleme
                 columnSet.add(column.column());
 
         RegularAndStaticColumns columns = RegularAndStaticColumns.builder().addAll(columnSet).build();
-        return new TriePartitionUpdateStage2(metadata, partitionKey, columns, stats, rowCountIncludingStatic, dataSize, trie, false);
+        return new TriePartitionUpdateStage2(metadata, partitionKey, columns, stats, rowCountIncludingStatic, dataSize, rowsAffectedColumnCount, trie, false);
     }
 
     /**
@@ -458,6 +489,7 @@ public class TriePartitionUpdateStage2 extends TrieBackedPartitionStage2 impleme
         private final boolean useRecursive;
         private int rowCountIncludingStatic;
         private long dataSize;
+        private int rowsAffectedColumnCount;
 
         public Builder(TableMetadata metadata,
                        DecoratedKey key,
@@ -565,6 +597,7 @@ public class TriePartitionUpdateStage2 extends TrieBackedPartitionStage2 impleme
                                                                          statsCollector.get(),
                                                                          rowCountIncludingStatic,
                                                                          Ints.saturatedCast(dataSize),
+                                                                         rowsAffectedColumnCount,
                                                                          trie,
                                                                          canHaveShadowedData);
 
@@ -579,6 +612,7 @@ public class TriePartitionUpdateStage2 extends TrieBackedPartitionStage2 impleme
                 RowData rowData = (RowData) existing;
                 update = Rows.merge(rowData.toRow(update.clustering()), update);
                 dataSize += update.dataSize() - rowData.dataSize();
+                rowsAffectedColumnCount -= affectedColumnCount(rowData, metadata);
             }
             else
             {
@@ -586,7 +620,9 @@ public class TriePartitionUpdateStage2 extends TrieBackedPartitionStage2 impleme
                 dataSize += update.dataSize();
             }
 
-            return rowToData(update);
+            RowData data = rowToData(update);
+            rowsAffectedColumnCount += affectedColumnCount(data, metadata);
+            return data;
         }
 
         public RegularAndStaticColumns columns()

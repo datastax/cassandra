@@ -19,6 +19,7 @@
 package org.apache.cassandra.db.tries;
 
 import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -54,9 +55,9 @@ extends InMemoryBaseTrie<T> implements DeletionAwareTrie<T, D>
     {
         // Measuring the empty size of long-lived tries, because these are the ones for which we want to track size.
         InMemoryBaseTrie<Object> empty = new InMemoryDeletionAwareTrie<>(ByteComparable.Version.OSS50, null, BufferType.ON_HEAP, ExpectedLifetime.LONG, null);
-        EMPTY_SIZE_ON_HEAP = ObjectSizes.measureDeep(empty);
+        EMPTY_SIZE_ON_HEAP = ObjectSizes.measureDeep(empty) + 2 * ApplyState.DATA_ON_HEAP_SIZE;
         empty = new InMemoryDeletionAwareTrie<>(ByteComparable.Version.OSS50, null, BufferType.OFF_HEAP, ExpectedLifetime.LONG, null);
-        EMPTY_SIZE_OFF_HEAP = ObjectSizes.measureDeep(empty);
+        EMPTY_SIZE_OFF_HEAP = ObjectSizes.measureDeep(empty) + 2 * ApplyState.DATA_ON_HEAP_SIZE;
     }
 
     InMemoryDeletionAwareTrie(ByteComparable.Version byteComparableVersion, Predicate<T> shouldPreserveContentWithoutChildren, BufferType bufferType, ExpectedLifetime lifetime, OpOrder opOrder)
@@ -244,7 +245,7 @@ extends InMemoryBaseTrie<T> implements DeletionAwareTrie<T, D>
 
             // applyPrefixChange does not understand leaf nodes, handle upgrade from one explicitly.
             if (isLeaf(existingPreContentNode))
-                return trie.createPrefixNode(contentId, alternateBranch, updatedPostContentNode, true);
+                return trie.createPrefixNode(trie.unshareLeaf(contentId, existingPreContentNode), alternateBranch, updatedPostContentNode, true);
 
             return applyPrefixChange(updatedPostContentNode,
                                      existingPreContentNode,
@@ -285,6 +286,7 @@ extends InMemoryBaseTrie<T> implements DeletionAwareTrie<T, D>
         final boolean deletionsAtFixedPoints;
         final InMemoryRangeTrie.MutatorStatic<D, E> deletionMutator;
         final InMemoryTrie.RangeMutator<T, E> deleter;
+        BooleanSupplier existingDeletionsMayDeleteIncoming;
 
         /// See [InMemoryDeletionAwareTrie#mutator(UpsertTransformer, UpsertTransformer, UpsertTransformer, BiFunction, boolean, Predicate, Predicate)]
         /// for the meaning of the parameters.
@@ -302,9 +304,18 @@ extends InMemoryBaseTrie<T> implements DeletionAwareTrie<T, D>
                                                                          deletionTransformer,
                                                                          needsForcedCopyInDeletionBranch,
                                                                          (Consumer<D>) droppedContentCallback);
-            this.deleter = new InMemoryTrie.RangeMutator<>(applyState, existingDeleter, needsForcedCopyInDeletionBranch, droppedContentCallback);
+            this.deleter = existingDeleter != null
+                           ? new InMemoryTrie.RangeMutator<>(applyState, existingDeleter, needsForcedCopyInDeletionBranch, droppedContentCallback)
+                           : null;
             this.insertedDeleter = insertedDeleter;
             this.deletionsAtFixedPoints = deletionsAtFixedPoints;
+        }
+
+        /// Sets a check made where incoming data meets an existing deletion branch. When it returns false, the
+        /// existing deletions cannot delete any of the incoming data, and the mutator does not apply them to it.
+        public void setExistingDeletionsCheck(BooleanSupplier existingDeletionsMayDeleteIncoming)
+        {
+            this.existingDeletionsMayDeleteIncoming = existingDeletionsMayDeleteIncoming;
         }
 
         Mutator<V, E> start(DeletionAwareCursor<V, E> mutationCursor)
@@ -362,7 +373,12 @@ extends InMemoryBaseTrie<T> implements DeletionAwareTrie<T, D>
                 // incoming deletions.
                 updatedAlternateBranch = hoistOurDeletionBranches();
             }
-            ourDeletionBranch = ((InMemoryDeletionAwareTrie<T, D>) state.trie()).makeRangeCursor(Direction.FORWARD, updatedAlternateBranch);
+            boolean applyOurDeletions = insertedDeleter != null
+                                        && updatedAlternateBranch != NONE
+                                        && (existingDeletionsMayDeleteIncoming == null || existingDeletionsMayDeleteIncoming.getAsBoolean());
+            ourDeletionBranch = applyOurDeletions
+                                ? ((InMemoryDeletionAwareTrie<T, D>) state.trie()).makeRangeCursor(Direction.FORWARD, updatedAlternateBranch)
+                                : null;
 
             if (!deletionsAtFixedPoints && incomingAlternateBranch == null)
             {
@@ -374,11 +390,15 @@ extends InMemoryBaseTrie<T> implements DeletionAwareTrie<T, D>
 
             if (incomingAlternateBranch != null)
             {
-                // Duplicate cursor as we need it for both deletion and data branches.
-                RangeCursor<E> deletionBranch = incomingAlternateBranch.tailCursor(Direction.FORWARD);
+                RangeCursor<E> deletionBranch = incomingAlternateBranch;
+                if (deleter != null)
+                {
+                    // Duplicate cursor as we need it for both deletion and data branches.
+                    deletionBranch = incomingAlternateBranch.tailCursor(Direction.FORWARD);
 
-                // Delete data that is covered by the new deletions.
-                applyDeletions(incomingAlternateBranch);
+                    // Delete data that is covered by the new deletions.
+                    applyDeletions(incomingAlternateBranch);
+                }
 
                 // Merge the deletions into our deletion branch.
                 updatedAlternateBranch = mergeDeletionBranch(updatedAlternateBranch, deletionBranch);
@@ -570,10 +590,11 @@ extends InMemoryBaseTrie<T> implements DeletionAwareTrie<T, D>
     /// **Note: for code simplicity this transformer is provided only the path to the root of the deletion branch.**
     /// @param existingDeleter a function used to apply a deletion marker to potentially delete live data. This is
     /// only called if there is both content and deletion at a given covered point. It should return null if the entry
-    /// is to be deleted.
+    /// is to be deleted. Null if incoming deletions never delete existing data, which skips applying them to it.
     /// @param insertedDeleter a function used to filter incoming entries that are covered by existing deletions
     /// in this trie, called only if both an entry and a deletion apply to a given point. This function is not provided
-    /// with a path to the modified data.
+    /// with a path to the modified data. Null if existing deletions never delete incoming entries, which skips applying
+    /// them to the incoming data.
     /// @param deletionsAtFixedPoints True if deletion branches are at predetermined positions. See
     /// [DeletionAwareTrie.MergeResolver#deletionsAtFixedPoints].
     /// @param needsForcedCopyInData a predicate which decides when to fully copy a branch to provide atomicity
@@ -614,10 +635,11 @@ extends InMemoryBaseTrie<T> implements DeletionAwareTrie<T, D>
     /// **Note: for code simplicity this transformer is provided only the path to the root of the deletion branch.**
     /// @param existingDeleter a function used to apply a deletion marker to potentially delete live data. This is
     /// only called if there is both content and deletion at a given covered point. It should return null if the entry
-    /// is to be deleted.
+    /// is to be deleted. Null if incoming deletions never delete existing data, which skips applying them to it.
     /// @param insertedDeleter a function used to filter incoming entries that are covered by existing deletions
     /// in this trie, called only if both an entry and a deletion apply to a given point. This function is not provided
-    /// with a path to the modified data.
+    /// with a path to the modified data. Null if existing deletions never delete incoming entries, which skips applying
+    /// them to the incoming data.
     /// @param deletionsAtFixedPoints True if deletion branches are at predetermined positions. See
     /// [DeletionAwareTrie.MergeResolver#deletionsAtFixedPoints].
     /// @param needsForcedCopyInData a predicate which decides when to fully copy a branch to provide atomicity
@@ -659,10 +681,11 @@ extends InMemoryBaseTrie<T> implements DeletionAwareTrie<T, D>
     /// **Note: for code simplicity this transformer is provided only the path to the root of the deletion branch.**
     /// @param existingDeleter a function used to apply a deletion marker to potentially delete live data. This is
     /// only called if there is both content and deletion at a given covered point. It should return null if the entry
-    /// is to be deleted.
+    /// is to be deleted. Null if incoming deletions never delete existing data, which skips applying them to it.
     /// @param insertedDeleter a function used to filter incoming entries that are covered by existing deletions
     /// in this trie, called only if both an entry and a deletion apply to a given point. This function is not provided
-    /// with a path to the modified data.
+    /// with a path to the modified data. Null if existing deletions never delete incoming entries, which skips applying
+    /// them to the incoming data.
     /// @param deletionsAtFixedPoints True if deletion branches are at predetermined positions. See
     /// [DeletionAwareTrie.MergeResolver#deletionsAtFixedPoints].
     /// @param needsForcedCopy a predicate which decides when to fully copy a branch to provide atomicity
@@ -702,10 +725,11 @@ extends InMemoryBaseTrie<T> implements DeletionAwareTrie<T, D>
     /// **Note: for code simplicity this transformer is provided only the path to the root of the deletion branch.**
     /// @param existingDeleter a function used to apply a deletion marker to potentially delete live data. This is
     /// only called if there is both content and deletion at a given covered point. It should return null if the entry
-    /// is to be deleted.
+    /// is to be deleted. Null if incoming deletions never delete existing data, which skips applying them to it.
     /// @param insertedDeleter a function used to filter incoming entries that are covered by existing deletions
     /// in this trie, called only if both an entry and a deletion apply to a given point. This function is not provided
-    /// with a path to the modified data.
+    /// with a path to the modified data. Null if existing deletions never delete incoming entries, which skips applying
+    /// them to the incoming data.
     /// @param dataTransformer a function applied to the potentially pre-existing value for the given key, and the new
     /// value. Applied even if there's no pre-existing value in the memtable trie. The transformer can return null
     /// if the entry should not be added or preserved.
@@ -715,10 +739,11 @@ extends InMemoryBaseTrie<T> implements DeletionAwareTrie<T, D>
     /// **Note: for code simplicity this transformer is provided only the path to the root of the deletion branch.**
     /// @param existingDeleter a function used to apply a deletion marker to potentially delete live data. This is
     /// only called if there is both content and deletion at a given covered point. It should return null if the entry
-    /// is to be deleted.
+    /// is to be deleted. Null if incoming deletions never delete existing data, which skips applying them to it.
     /// @param insertedDeleter a function used to filter incoming entries that are covered by existing deletions
     /// in this trie, called only if both an entry and a deletion apply to a given point. This function is not provided
-    /// with a path to the modified data.
+    /// with a path to the modified data. Null if existing deletions never delete incoming entries, which skips applying
+    /// them to the incoming data.
     /// @param deletionsAtFixedPoints True if deletion branches are at predetermined positions. See
     /// [DeletionAwareTrie.MergeResolver#deletionsAtFixedPoints].
     /// @param needsForcedCopy a predicate which decides when to fully copy a branch to provide atomicity
