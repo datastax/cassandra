@@ -231,7 +231,7 @@ public class BtiFormatReadKeyRangeTest extends CQLTester
                 // reading the encrypted partition index without decrypting it - what readKeyRange used to do - fails
                 FileHandle.Builder bareBuilder = new FileHandle.Builder(descriptor.fileFor(BtiFormat.Components.PARTITION_INDEX));
                 assertThatThrownBy(() -> PartitionIndex.load(bareBuilder, partitioner, false, descriptor.version.getByteComparableVersion()).close())
-                    .isInstanceOf(IllegalArgumentException.class);
+                    .isInstanceOf(CorruptSSTableException.class);
             }
 
             // the index handles of a reader opened from disk (the flushed one was opened by the writer) get only the
