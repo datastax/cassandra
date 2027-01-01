@@ -22,14 +22,17 @@ import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentSkipListMap;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -44,7 +47,9 @@ import org.junit.BeforeClass;
 import org.junit.Test;
 
 import org.apache.cassandra.cql3.Operator;
+import org.apache.cassandra.cql3.statements.schema.IndexTarget;
 import org.apache.cassandra.db.Clustering;
+import org.apache.cassandra.db.ClusteringComparator;
 import org.apache.cassandra.db.ColumnFamilyStore;
 import org.apache.cassandra.db.DataRange;
 import org.apache.cassandra.db.DecoratedKey;
@@ -74,6 +79,8 @@ import org.apache.cassandra.index.sai.utils.PrimaryKeyWithScore;
 import org.apache.cassandra.inject.Injections;
 import org.apache.cassandra.inject.InvokePointBuilder;
 import org.apache.cassandra.locator.TokenMetadata;
+import org.apache.cassandra.schema.ColumnMetadata;
+import org.apache.cassandra.schema.IndexMetadata;
 import org.apache.cassandra.schema.MockSchema;
 import org.apache.cassandra.schema.TableMetadata;
 import org.apache.cassandra.service.StorageService;
@@ -250,6 +257,58 @@ public class VectorMemtableIndexTest extends SAITester
                                         10, 10, Float.NEGATIVE_INFINITY, false, Bits.ALL))
         {
             assertFalse(results.hasNext());
+        }
+    }
+
+    /**
+     * A search finds all the vectors that several threads have added to an empty graph.
+     */
+    @Test
+    public void testConcurrentFirstInserts() throws Exception
+    {
+        int writers = 4;
+        int vectors = 100;
+        IndexContext euclidean = new IndexContext(cfs.getKeyspaceName(), cfs.getTableName(), cfs.metadata().id, Int32Type.instance, new ClusteringComparator(),
+                                                  ColumnMetadata.regularColumn("ks", "tb", "val", VectorType.getInstance(FloatType.instance, 2)), IndexTarget.Type.SIMPLE,
+                                                  IndexMetadata.fromSchemaMetadata("index", IndexMetadata.Kind.CUSTOM, Map.of("similarity_function", "euclidean")), cfs);
+        List<ByteBuffer> line = new ArrayList<>();
+        for (int i = 0; i < vectors; i++)
+            line.add(VectorType.getInstance(FloatType.instance, 2).getSerializer().serializeFloatArray(new float[]{ 1000 + i, 1 }));
+        ExecutorService executor = Executors.newFixedThreadPool(writers);
+        try
+        {
+            for (int round = 0; round < 300; round++)
+            {
+                Collections.shuffle(line, getRandom().getRandom());
+                var graph = new CassandraOnHeapGraph<Integer>(euclidean, true, cfs.getCurrentMemtable());
+                CyclicBarrier start = new CyclicBarrier(writers);
+                List<Future<?>> adding = new ArrayList<>();
+                for (int w = 0; w < writers; w++)
+                {
+                    int first = w;
+                    adding.add(executor.submit(() -> {
+                        start.await();
+                        for (int i = first; i < vectors; i += writers)
+                            graph.add(line.get(i), i);
+                        return null;
+                    }));
+                }
+                for (Future<?> f : adding)
+                    f.get();
+
+                int found = 0;
+                try (var results = graph.search(new QueryContext(), vts.createFloatVector(new float[]{ 1, 1 }),
+                                                vectors, vectors, Float.NEGATIVE_INFINITY, false, Bits.ALL))
+                {
+                    for (; results.hasNext(); results.next())
+                        found++;
+                }
+                assertEquals("round " + round, vectors, found);
+            }
+        }
+        finally
+        {
+            executor.shutdown();
         }
     }
 
