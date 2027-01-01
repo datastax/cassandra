@@ -119,24 +119,23 @@ public class ConnectionTest
         timeouts.clear();
     }
 
-    private static volatile long originalRpcTimeout = 0;
+    private static volatile long originalReadRpcTimeout = 0;
 
     @BeforeClass
     public static void startup()
     {
         DatabaseDescriptor.daemonInitialization();
         CommitLog.instance.start();
-        // At the time of this commit, the default is 20 seconds and leads to significant delays
-        // in this test class, especially in testMessagePurging and testCloseIfEndpointDown.
-        originalRpcTimeout = DatabaseDescriptor.getRpcTimeout(TimeUnit.MILLISECONDS);
-        DatabaseDescriptor.setRpcTimeout(5000L);
+        // reconnect attempts wait getMinRpcTimeout() / 2, and some tests wait for them once per setting
+        originalReadRpcTimeout = DatabaseDescriptor.getReadRpcTimeout(TimeUnit.MILLISECONDS);
+        DatabaseDescriptor.setReadRpcTimeout(2000L);
     }
 
     @AfterClass
     public static void cleanup() throws InterruptedException
     {
         factory.shutdownNow();
-        DatabaseDescriptor.setRpcTimeout(originalRpcTimeout);
+        DatabaseDescriptor.setReadRpcTimeout(originalReadRpcTimeout);
     }
 
     interface SendTest
@@ -563,15 +562,28 @@ public class ConnectionTest
             long sentSize = message.serializedSize(version);
             outbound.enqueue(message);
             long timeoutMillis = 10L;
-            while (delivered.get() < 1);
-            outbound.unsafeRunOnDelivery(() -> Uninterruptibles.awaitUninterruptibly(enqueueDone, 1L, TimeUnit.DAYS));
-            message = Message.builder(Verb._TEST_1, noPayload)
-                             .withExpiresAt(approxTime.now() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis))
-                             .build();
-            for (int i = 0 ; i < count ; ++i)
-                outbound.enqueue(message);
-            Uninterruptibles.sleepUninterruptibly(timeoutMillis * 2, TimeUnit.MILLISECONDS);
-            enqueueDone.countDown();
+            Awaitility.await().atMost(1, MINUTES).pollInterval(1, MILLISECONDS).until(() -> delivered.get() >= 1);
+            CountDownLatch deliveryPaused = new CountDownLatch(1);
+            outbound.unsafeRunOnDelivery(() -> {
+                deliveryPaused.countDown();
+                Uninterruptibles.awaitUninterruptibly(enqueueDone, 1L, TimeUnit.DAYS);
+            });
+            try
+            {
+                Assert.assertTrue(deliveryPaused.await(1, MINUTES));
+                message = Message.builder(Verb._TEST_1, noPayload)
+                                 .withExpiresAt(approxTime.now() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis))
+                                 .build();
+                for (int i = 0 ; i < count ; ++i)
+                    outbound.enqueue(message);
+                // delivery expires messages by approxTime, which can lag the real time on a busy host
+                long expiresAt = message.expiresAtNanos();
+                Awaitility.await().atMost(1, MINUTES).pollInterval(1, MILLISECONDS).until(() -> approxTime.isAfter(expiresAt));
+            }
+            finally
+            {
+                enqueueDone.countDown();
+            }
             outbound.unsafeRunOnDelivery(deliveryDone::countDown);
             Assert.assertTrue(deliveryDone.await(1, MINUTES));
             Assert.assertEquals(1, delivered.get());
