@@ -1296,7 +1296,7 @@ public abstract class SSTableReader extends SSTable implements UnfilteredSource,
 
     public void createLinks(String snapshotDirectoryPath, RateLimiter rateLimiter)
     {
-        createLinks(descriptor, components(), snapshotDirectoryPath, rateLimiter);
+        createLinks(descriptor, components(), snapshotDirectoryPath, rateLimiter, tidy.global);
     }
 
     public static void createLinks(Descriptor descriptor, Set<Component> components, String snapshotDirectoryPath)
@@ -1306,16 +1306,24 @@ public abstract class SSTableReader extends SSTable implements UnfilteredSource,
 
     public static void createLinks(Descriptor descriptor, Set<Component> components, String snapshotDirectoryPath, RateLimiter limiter)
     {
+        createLinks(descriptor, components, snapshotDirectoryPath, limiter, new Object());
+    }
+
+    private static void createLinks(Descriptor descriptor, Set<Component> components, String snapshotDirectoryPath, RateLimiter limiter, Object lock)
+    {
         for (Component component : components)
         {
             // Convert a potential RemotePath to a local one since RemotePaths don't support hard links.
             File sourceFile = new File(descriptor.fileFor(component).absolutePath());
-            if (!sourceFile.exists())
-                continue;
+            File targetLink = new File(snapshotDirectoryPath, sourceFile.name());
             if (null != limiter)
                 limiter.acquire();
-            File targetLink = new File(snapshotDirectoryPath, sourceFile.name());
-            FileUtils.createHardLink(sourceFile, targetLink);
+            // a rewrite of the metadata or the index summary replaces the file, which can be missing until it's done
+            synchronized (lock)
+            {
+                if (sourceFile.exists())
+                    FileUtils.createHardLink(sourceFile, targetLink);
+            }
         }
     }
 

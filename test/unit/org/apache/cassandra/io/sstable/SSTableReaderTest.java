@@ -37,6 +37,8 @@ import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -106,6 +108,7 @@ import org.apache.cassandra.io.sstable.metadata.CompactionMetadata;
 import org.apache.cassandra.io.sstable.metadata.MetadataComponent;
 import org.apache.cassandra.io.sstable.metadata.MetadataType;
 import org.apache.cassandra.io.sstable.metadata.ValidationMetadata;
+import org.apache.cassandra.io.util.CheckedFunction;
 import org.apache.cassandra.io.util.File;
 import org.apache.cassandra.io.util.FileDataInput;
 import org.apache.cassandra.io.util.FileUtils;
@@ -2082,6 +2085,65 @@ public class SSTableReaderTest
         ColumnFamilyStore cfs = keyspace.getColumnFamilyStore(cf);
         cfs.discardSSTables(System.currentTimeMillis());
         return cfs;
+    }
+
+    @Test
+    public void testCreateLinksDuringMetadataRewrites() throws Exception
+    {
+        SSTableReader sstable = getNewSSTable(Keyspace.open(KEYSPACE1).getColumnFamilyStore(CF_STANDARD));
+        testCreateLinksDuringRewrites(sstable, i -> {
+            sstable.mutateRepairedAndReload(i, null, false);
+            return null;
+        });
+    }
+
+    @Test
+    public void testCreateLinksDuringIndexSummaryRewrites() throws Exception
+    {
+        assumeTrue(IndexSummarySupport.isSupportedBy(DatabaseDescriptor.getSelectedSSTableFormat()));
+        ColumnFamilyStore cfs = discardSSTables(KEYSPACE1, CF_STANDARD);
+        SSTableReader sstable = getNewSSTable(cfs);
+        refsToRelease.add(sstable.ref());
+        testCreateLinksDuringRewrites(sstable, i -> {
+            SSTableReader current = cfs.getLiveSSTables().iterator().next();
+            try (LifecycleTransaction txn = cfs.getTracker().tryModify(current, OperationType.UNKNOWN))
+            {
+                txn.update(((IndexSummarySupport<?>) current).cloneWithNewSummarySamplingLevel(cfs, i % 2 == 0 ? 128 : 64), true);
+                txn.finish();
+            }
+            return null;
+        });
+    }
+
+    private void testCreateLinksDuringRewrites(SSTableReader sstable, CheckedFunction<Integer, Void, Exception> rewrite) throws Exception
+    {
+        File snapshot = new File(Files.createTempDirectory("testCreateLinksDuringRewrites"));
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try
+        {
+            // a fixed number of rewrites, because they can keep the lock from the links for as long as they run
+            Future<?> rewrites = executor.submit(() -> {
+                for (int i = 1; i <= 1000; i++)
+                    rewrite.apply(i);
+                return null;
+            });
+
+            while (!rewrites.isDone())
+            {
+                sstable.createLinks(snapshot.path());
+                File[] links = snapshot.tryList();
+                assertEquals(sstable.components().size(), links.length);
+                for (File link : links)
+                    link.delete();
+            }
+
+            rewrites.get();
+        }
+        finally
+        {
+            ExecutorUtils.shutdownAndWait(1, TimeUnit.MINUTES, executor);
+            FileUtils.deleteRecursive(snapshot);
+        }
     }
 
     private <T extends SelfRefCounted<T>> T trackReleaseableRef(Supplier<T> refSupplier)
