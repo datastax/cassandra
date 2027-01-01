@@ -54,6 +54,9 @@ public class VectorKeyRestrictedOnPartitionTest extends VectorKeyRestrictedTeste
     @Test
     public void partitionRestrictedTest()
     {
+        // a graph search can miss a row, so search a single key by brute force, as the default settings do
+        setMaxBruteForceRows(1);
+
         createTable(String.format("CREATE TABLE %%s (pk int, str_val text, val vector<float, %d>, PRIMARY KEY(pk))", word2vec.dimension()));
         createVectorIndex("%s", "val");
 
