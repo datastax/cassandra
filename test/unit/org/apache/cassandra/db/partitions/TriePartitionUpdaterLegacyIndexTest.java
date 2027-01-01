@@ -22,6 +22,19 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
+import org.apache.cassandra.db.DecoratedKey;
+import org.apache.cassandra.db.RegularAndStaticColumns;
+import org.apache.cassandra.db.WriteContext;
+import org.apache.cassandra.db.memtable.Memtable;
+import org.apache.cassandra.db.rows.Cell;
+import org.apache.cassandra.db.rows.ComplexColumnData;
+import org.apache.cassandra.db.rows.Row;
+import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.transactions.IndexTransaction;
+import org.apache.cassandra.schema.ColumnMetadata;
+import org.apache.cassandra.schema.IndexMetadata;
+import org.apache.cassandra.utils.Pair;
 import org.junit.Test;
 
 import org.apache.cassandra.cql3.CQLTester;
@@ -264,6 +277,211 @@ public class TriePartitionUpdaterLegacyIndexTest extends CQLTester
         // update are reported as one range by the trie memtable and separately by the legacy ones (e.g. [10, 30]@5
         // against [10, 20]@5 and (20, 30]@5). That difference is harmless; the scenarios avoid it.
         assertEquals(expected, describe(trieCfs, trieStub.rangeTombstones));
+    }
+
+    /// The trie memtable must report one update for each row that an update writes, with its removed and its new values,
+    /// like the legacy memtables do.
+    @Test
+    public void testReportedRowsMatchLegacyMemtable()
+    {
+        String[][] updates = {
+            // several rows with collections
+            { "INSERT INTO %s (pk, ck, c) VALUES (1, 1, {1, 4}) USING TIMESTAMP 20", "INSERT INTO %s (pk, ck, c) VALUES (1, 2, {1, 4}) USING TIMESTAMP 20" },
+            // both collections of a row, and one of them
+            { "INSERT INTO %s (pk, ck, c, d) VALUES (1, 1, {1, 4}, {1, 3}) USING TIMESTAMP 20" },
+            { "UPDATE %s USING TIMESTAMP 20 SET c = {0, 1, 4} WHERE pk = 1 AND ck = 1" },
+            { "UPDATE %s USING TIMESTAMP 20 SET d = {4}, v = 2 WHERE pk = 1 AND ck = 1" },
+            // the collection is emptied
+            { "UPDATE %s USING TIMESTAMP 20 SET c = {}, v = 2 WHERE pk = 1 AND ck = 1" },
+            // the same elements
+            { "INSERT INTO %s (pk, ck, v, c, d) VALUES (1, 1, 1, {1, 2}, {1}) USING TIMESTAMP 20" },
+            // elements added and removed without a deletion of the collection
+            { "UPDATE %s USING TIMESTAMP 20 SET c = c + {7}, d = d - {1} WHERE pk = 1 AND ck = 1" },
+            // a new row
+            { "INSERT INTO %s (pk, ck, v, c) VALUES (1, 9, 1, {1, 4}) USING TIMESTAMP 20" },
+            // a row deletion and newer data
+            { "DELETE FROM %s USING TIMESTAMP 15 WHERE pk = 1 AND ck = 1", "UPDATE %s USING TIMESTAMP 20 SET c = {1, 4} WHERE pk = 1 AND ck = 1" },
+            { "DELETE FROM %s USING TIMESTAMP 15 WHERE pk = 1 AND ck = 1", "INSERT INTO %s (pk, ck, v) VALUES (1, 1, 2) USING TIMESTAMP 20" },
+            // a row deletion next to a written row
+            { "DELETE FROM %s USING TIMESTAMP 15 WHERE pk = 1 AND ck = 2", "INSERT INTO %s (pk, ck, c) VALUES (1, 1, {1, 4}) USING TIMESTAMP 20" },
+            // the static row
+            { "INSERT INTO %s (pk, sc) VALUES (1, {1, 4}) USING TIMESTAMP 20" },
+            { "INSERT INTO %s (pk, sc, ck, c) VALUES (1, {1, 4}, 1, {1, 4}) USING TIMESTAMP 20" },
+            // older than the existing row
+            { "INSERT INTO %s (pk, ck, v, c) VALUES (1, 1, 5, {1, 4}) USING TIMESTAMP 5" },
+            // expiring data
+            { "INSERT INTO %s (pk, ck, v, c) VALUES (1, 1, 1, {1, 4}) USING TIMESTAMP 20 AND TTL 10000" }
+        };
+        for (String[] update : updates)
+            assertEquals(String.join("; ", update), reportedRows("skiplist", update), reportedRows("trie", update));
+    }
+
+    /// The trie memtable applies a range deletion to the rows it covers. The values that this removes are part of the update
+    /// if the row is written again.
+    @Test
+    public void testReportedRowsBelowRangeDeletion()
+    {
+        assertEquals(ImmutableList.of("update 1@10 c=[1@10 2@10] -> 1@10 c=[1@20 4@20]"),
+                     reportedRows("trie",
+                                  "DELETE FROM %s USING TIMESTAMP 15 WHERE pk = 1 AND ck > 1",
+                                  "UPDATE %s USING TIMESTAMP 20 SET c = {1, 4} WHERE pk = 1 AND ck = 1"));
+        assertEquals(ImmutableList.of("update 2@10 v=1@10 c=[1@10 2@10] d=[1@10] -> 2 c=[1@20 4@20]"),
+                     reportedRows("trie",
+                                  "DELETE FROM %s USING TIMESTAMP 15 WHERE pk = 1 AND ck > 1",
+                                  "UPDATE %s USING TIMESTAMP 20 SET c = {1, 4} WHERE pk = 1 AND ck = 2"));
+    }
+
+    @Test
+    public void testReportedRowsOfOtherClusterings()
+    {
+        String severalColumns = "CREATE TABLE %s (pk bigint, a bigint, b bigint, v bigint, c set<bigint>, m map<bigint, bigint>, " +
+                                "PRIMARY KEY (pk, a, b)) WITH CLUSTERING ORDER BY (a DESC, b ASC) AND ";
+        String[] rows = {
+            "INSERT INTO %s (pk, a, b, v, c, m) VALUES (1, 1, 2, 1, {1, 2}, {1: 1, 2: 2}) USING TIMESTAMP 10",
+            "INSERT INTO %s (pk, a, b, v, c, m) VALUES (1, 2, 1, 1, {1, 2}, {1: 1, 2: 2}) USING TIMESTAMP 10"
+        };
+        String[] update = {
+            "INSERT INTO %s (pk, a, b, c, m) VALUES (1, 1, 2, {1, 4}, {1: 1, 4: 4}) USING TIMESTAMP 20",
+            "INSERT INTO %s (pk, a, b, c, m) VALUES (1, 2, 1, {1, 4}, {1: 1, 4: 4}) USING TIMESTAMP 20",
+            "INSERT INTO %s (pk, a, b, c, m) VALUES (1, 2, 2, {1, 4}, {1: 1, 4: 4}) USING TIMESTAMP 20"
+        };
+        assertEquals(reportedRows(severalColumns + "memtable = 'skiplist'", rows, update), reportedRows(severalColumns + "memtable = 'trie'", rows, update));
+
+        String none = "CREATE TABLE %s (pk bigint PRIMARY KEY, v bigint, c set<bigint>, m map<bigint, bigint>) WITH ";
+        rows = new String[]{ "INSERT INTO %s (pk, v, c, m) VALUES (1, 1, {1, 2}, {1: 1, 2: 2}) USING TIMESTAMP 10" };
+        update = new String[]{ "INSERT INTO %s (pk, c, m) VALUES (1, {1, 4}, {1: 1, 4: 4}) USING TIMESTAMP 20" };
+        assertEquals(reportedRows(none + "memtable = 'skiplist'", rows, update), reportedRows(none + "memtable = 'trie'", rows, update));
+    }
+
+    /// Applies the update to a partition with three rows, and describes what it reports to an index.
+    private List<String> reportedRows(String memtable, String... update)
+    {
+        String[] rows = new String[3];
+        for (int i = 0; i < rows.length; ++i)
+            rows[i] = "INSERT INTO %s (pk, ck, sc, v, c, d) VALUES (1, " + (i + 1) + ", {1, 2}, 1, {1, 2}, {1}) USING TIMESTAMP 10";
+        return reportedRows("CREATE TABLE %s (pk bigint, ck bigint, sc set<bigint> static, v bigint, c set<bigint>, d set<bigint>, " +
+                            "PRIMARY KEY (pk, ck)) WITH memtable = '" + memtable + "'",
+                            rows, update);
+    }
+
+    private List<String> reportedRows(String definition, String[] inserts, String[] update)
+    {
+        String table = createTable(definition);
+        String index = createIndex("CREATE CUSTOM INDEX ON %s(v) USING '" + StubIndex.class.getName() + "'");
+        for (String insert : inserts)
+            execute(insert);
+        StubIndex stub = (StubIndex) getCurrentColumnFamilyStore().indexManager.getIndexByName(index);
+        stub.reset();
+
+        write(table, update.length == 1 ? update[0] : "BEGIN UNLOGGED BATCH " + String.join("; ", update).replace("%s", KEYSPACE + '.' + table) + "; APPLY BATCH");
+
+        List<String> events = new ArrayList<>();
+        for (Row row : stub.rowsInserted)
+        {
+            // the trie memtable also reports a row without data for a row deletion
+            if (!row.primaryKeyLivenessInfo().isEmpty() || row.columnCount() > 0)
+                events.add("insert " + describe(row));
+        }
+        for (Pair<Row, Row> rows : stub.rowsUpdated)
+            events.add("update " + describe(rows.left) + " -> " + describe(rows.right));
+        events.sort(null);
+        return events;
+    }
+
+    /// Without the times of deletion and expiration, which depend on when the update runs.
+    private static String describe(Row row)
+    {
+        StringBuilder description = new StringBuilder(row.isStatic() ? "static" : "");
+        for (int i = 0; i < row.clustering().size(); ++i)
+            description.append(i == 0 ? "" : ":").append(LongType.instance.compose(row.clustering().bufferAt(i)));
+        if (!row.primaryKeyLivenessInfo().isEmpty())
+            description.append('@').append(row.primaryKeyLivenessInfo().timestamp());
+        if (!row.deletion().isLive())
+            description.append(" deleted@").append(row.deletion().time().markedForDeleteAt());
+        for (ColumnMetadata column : row.columns())
+        {
+            description.append(' ').append(column.name).append('=');
+            if (column.isSimple())
+            {
+                description.append(describe(row.getCell(column)));
+                continue;
+            }
+            ComplexColumnData cells = row.getComplexColumnData(column);
+            List<String> elements = new ArrayList<>();
+            if (!cells.complexDeletion().isLive())
+                elements.add("deleted@" + cells.complexDeletion().markedForDeleteAt());
+            for (Cell<?> cell : cells)
+                elements.add(LongType.instance.compose(cell.path().get(0)) + (cell.isTombstone() ? " removed@" : "@") + cell.timestamp());
+            description.append('[').append(String.join(" ", elements)).append(']');
+        }
+        return description.toString();
+    }
+
+    private static String describe(Cell<?> cell)
+    {
+        return (cell.isTombstone() ? "null" : LongType.instance.compose(cell.buffer())) + "@" + cell.timestamp();
+    }
+
+    /// Searches for a value that a row has before and after a write, whenever the write tells the indexes about a change.
+    @Test
+    public void testSearchBetweenReportedChanges()
+    {
+        createTable(TABLE + "memtable = 'trie'");
+        createIndex("CREATE INDEX ON %s(c) USING 'sai'");
+        createIndex("CREATE CUSTOM INDEX ON %s(v) USING '" + SearchingIndex.class.getName() + "'");
+        for (long ck = 1; ck <= 2; ++ck)
+            execute("INSERT INTO %s (pk, ck, v, c) VALUES (1, ?, 1, {1, 2})", ck);
+
+        List<Integer> found = new ArrayList<>();
+        SearchingIndex.search = () -> found.add(execute("SELECT ck FROM %s WHERE c CONTAINS 1").size());
+        try
+        {
+            execute("INSERT INTO %s (pk, ck, v, c) VALUES (1, 1, 1, {1, 3})");
+            write(currentTable(), "BEGIN UNLOGGED BATCH " +
+                                  "INSERT INTO %1$s (pk, ck, v, c) VALUES (1, 1, 1, {1, 4}); " +
+                                  "INSERT INTO %1$s (pk, ck, v, c) VALUES (1, 2, 1, {1, 4}); " +
+                                  "APPLY BATCH");
+        }
+        finally
+        {
+            SearchingIndex.search = () -> {};
+        }
+        assertEquals(ImmutableSet.of(2), ImmutableSet.copyOf(found));
+    }
+
+    /// Runs a search for each change of a row that it is told about.
+    public static class SearchingIndex extends StubIndex
+    {
+        private static volatile Runnable search = () -> {};
+
+        public SearchingIndex(ColumnFamilyStore baseCfs, IndexMetadata metadata)
+        {
+            super(baseCfs, metadata);
+        }
+
+        @Override
+        public Index.Indexer indexerFor(DecoratedKey key,
+                                        RegularAndStaticColumns columns,
+                                        long nowInSec,
+                                        WriteContext ctx,
+                                        IndexTransaction.Type transactionType,
+                                        Memtable memtable)
+        {
+            return new Index.Indexer()
+            {
+                @Override
+                public void insertRow(Row row)
+                {
+                    search.run();
+                }
+
+                @Override
+                public void updateRow(Row oldRowData, Row newRowData)
+                {
+                    search.run();
+                }
+            };
+        }
     }
 
     private void applyScenarios(List<List<List<String>>> scenarios, String... tables)
