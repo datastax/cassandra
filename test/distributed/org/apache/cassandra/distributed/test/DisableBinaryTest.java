@@ -42,6 +42,7 @@ import net.bytebuddy.ByteBuddy;
 import net.bytebuddy.dynamic.loading.ClassLoadingStrategy;
 import net.bytebuddy.implementation.MethodDelegation;
 import net.bytebuddy.implementation.bind.annotation.SuperCall;
+import net.bytebuddy.implementation.bind.annotation.This;
 import org.apache.cassandra.cql3.QueryOptions;
 import org.apache.cassandra.cql3.statements.SelectStatement;
 import org.apache.cassandra.distributed.Cluster;
@@ -203,9 +204,10 @@ public class DisableBinaryTest extends TestBaseImpl
                            .load(cl, ClassLoadingStrategy.Default.INJECTION);
         }
 
-        public static ResultMessage.Rows execute(QueryState state, QueryOptions options, Dispatcher.RequestTime requestTime, @SuperCall Callable<ResultMessage.Rows> r) throws Exception
+        public static ResultMessage.Rows execute(QueryState state, QueryOptions options, Dispatcher.RequestTime requestTime,
+                                                 @This SelectStatement statement, @SuperCall Callable<ResultMessage.Rows> r) throws Exception
         {
-            if (enabled.get() && !state.getClientState().isInternal)
+            if (enabled.get() && !state.getClientState().isInternal && KEYSPACE.equals(statement.keyspace()))
             {
                 latch.countDown();
                 signal.await();
