@@ -416,13 +416,37 @@ public class PendingAntiCompactionTest extends AbstractPendingAntiCompactionTest
                                                                    true,
                                                                    PreviewKind.NONE);
 
-        // attempt to anti-compact the sstable in half
+        // attempt to anti-compact the sstable in half, cancelled once the rewrite has started
         SSTableReader sstable = Iterables.getOnlyElement(cfs.getLiveSSTables());
         Token left = cfs.getPartitioner().midpoint(sstable.getFirst().getToken(), sstable.getLast().getToken());
         Token right = sstable.getLast().getToken();
         CompactionManager.instance.performAnticompaction(result.cfs,
                                                          atEndpoint(Collections.singleton(new Range<>(left, right)), NO_RANGES),
-                                                         result.refs, result.txn, sessionID, () -> true);
+                                                         result.refs, result.txn, sessionID, () -> !getCompactionsFor(cfs).isEmpty());
+    }
+
+    @Test
+    public void cancelledAntiCompactionFullyContained() throws Exception
+    {
+        cfs.disableAutoCompaction();
+        makeSSTables(1);
+
+        PendingAntiCompaction.AcquisitionCallable acquisitionCallable = new PendingAntiCompaction.AcquisitionCallable(cfs, FULL_RANGE, nextTimeUUID(), 0, 0);
+        PendingAntiCompaction.AcquireResult result = acquisitionCallable.call();
+        TimeUUID sessionID = nextTimeUUID();
+        ActiveRepairService.instance().registerParentRepairSession(sessionID,
+                                                                   InetAddressAndPort.getByName("127.0.0.1"),
+                                                                   Lists.newArrayList(cfs),
+                                                                   FULL_RANGE,
+                                                                   true, 0,
+                                                                   true,
+                                                                   PreviewKind.NONE);
+
+        Assertions.assertThatThrownBy(() -> CompactionManager.instance.performAnticompaction(result.cfs, atEndpoint(FULL_RANGE, NO_RANGES), result.refs, result.txn, sessionID, () -> true))
+                  .isInstanceOf(CompactionInterruptedException.class);
+        SSTableReader sstable = Iterables.getOnlyElement(cfs.getLiveSSTables());
+        assertFalse(sstable.isPendingRepair());
+        assertFalse(cfs.getTracker().getCompacting().contains(sstable));
     }
 
     /**

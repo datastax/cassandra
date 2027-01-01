@@ -957,6 +957,9 @@ public class CompactionManager implements CompactionManagerMBean, ICompactionMan
 
             Set<SSTableReader> sstables = new HashSet<>(validatedForRepair);
             validateSSTableBoundsForAnticompaction(sessionID, sstables, replicas);
+            // don't mark sstables pending repair for a session that has already failed
+            if (isCancelled.getAsBoolean())
+                throw new CompactionInterruptedException(PreviewKind.NONE.logPrefix(sessionID) + " anticompaction cancelled", TableOperation.StopTrigger.ANTICOMPACTION);
             mutateFullyContainedSSTables(cfs, validatedForRepair, sstables.iterator(), replicas.onlyFull().ranges(), txn, sessionID, false);
             mutateFullyContainedSSTables(cfs, validatedForRepair, sstables.iterator(), replicas.onlyTransient().ranges(), txn, sessionID, true);
 
