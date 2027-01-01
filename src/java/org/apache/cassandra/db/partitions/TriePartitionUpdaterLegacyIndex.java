@@ -18,6 +18,11 @@
 
 package org.apache.cassandra.db.partitions;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+
 import javax.annotation.Nullable;
 
 import org.apache.cassandra.db.Clustering;
@@ -35,10 +40,15 @@ import org.apache.cassandra.db.rows.CellData;
 import org.apache.cassandra.db.rows.Row;
 import org.apache.cassandra.db.rows.TrieBackedRow;
 import org.apache.cassandra.db.rows.TrieTombstoneMarker;
+import org.apache.cassandra.db.tries.DeletionAwareTrie;
+import org.apache.cassandra.db.tries.Direction;
 import org.apache.cassandra.db.tries.InMemoryDeletionAwareTrie;
+import org.apache.cassandra.db.tries.TrieEntriesWalker;
+import org.apache.cassandra.db.tries.TrieSpaceExhaustedException;
 import org.apache.cassandra.index.transactions.UpdateTransaction;
 import org.apache.cassandra.schema.ColumnMetadata;
 import org.apache.cassandra.schema.TableMetadata;
+import org.apache.cassandra.utils.FastByteOperations;
 import org.apache.cassandra.utils.bytecomparable.ByteComparable;
 
 import static org.apache.cassandra.db.memtable.TrieMemtable.PartitionData;
@@ -46,6 +56,11 @@ import static org.apache.cassandra.db.memtable.TrieMemtable.PartitionData;
 /// The function we provide to the trie utilities to perform any partition and row inserts and updates when a legacy
 /// secondary index is in use. This builds on the plain [TriePartitionUpdater] and prepares legacy interpretations of
 /// the changes for the indexing calls.
+///
+/// The trie deletes the existing data of a whole partition first, then merges its deletions, and only then adds the new
+/// data. An index must see one update of a row that has both, because it would miss the row after the removal of a value
+/// that the update writes again. The changes that the deletions make to a row which the update also has data for are kept in
+/// a [ChangedRow] until this data comes.
 public final class TriePartitionUpdaterLegacyIndex extends TriePartitionUpdater
 {
     private UpdateTransaction indexer;
@@ -67,6 +82,19 @@ public final class TriePartitionUpdaterLegacyIndex extends TriePartitionUpdater
     /// Set when we pass through a row marker ([LivenessInfo] or [TrieTombstoneMarker.LevelMarker.ROW]), which always
     /// happens before seeing any of the columns and cells of the update.
     private Columns currentColumns;
+    /// The update that is being merged.
+    private DeletionAwareTrie<Object, TrieTombstoneMarker> update;
+    /// The paths in the partition of the rows that the update has data for, in order. Null until a deletion needs them.
+    @Nullable
+    private List<byte[]> updatedRows;
+    /// For each of these rows what the deletions of the update change before the data comes, or null if nothing.
+    private ChangedRow[] changedRows;
+    /// The one of these rows that the deletions are being applied to. Null if the update has no data for the row.
+    @Nullable
+    private ChangedRow deletedRow;
+    /// The one of these rows whose data is being merged.
+    @Nullable
+    private ChangedRow mergedRow;
 
     public TriePartitionUpdaterLegacyIndex(TrieMemtable.MemtableShard owner,
                                            InMemoryDeletionAwareTrie<Object, TrieTombstoneMarker> data,
@@ -85,6 +113,61 @@ public final class TriePartitionUpdaterLegacyIndex extends TriePartitionUpdater
     }
 
     @Override
+    public void mergeUpdate(DeletionAwareTrie<Object, TrieTombstoneMarker> update) throws TrieSpaceExhaustedException
+    {
+        this.update = update;
+        try
+        {
+            super.mergeUpdate(update);
+            finishMergedRow();
+        }
+        finally
+        {
+            this.update = null;
+            updatedRows = null;
+            changedRows = null;
+            deletedRow = null;
+            mergedRow = null;
+        }
+    }
+
+    /// Returns where to keep the changes that deletions make to a row, or null if the update has no data for it.
+    ///
+    /// @param path the path of the row in the partition
+    @Nullable
+    private ChangedRow changedRow(byte[] path)
+    {
+        if (updatedRows == null)
+        {
+            updatedRows = update.contentOnlyTrie().processSkippingBranches(Direction.FORWARD,
+                                                                           LivenessInfo.class::isInstance,
+                                                                           new RowPaths(currentPartitionDepth));
+            changedRows = new ChangedRow[updatedRows.size()];
+        }
+        int index = Collections.binarySearch(updatedRows, path, FastByteOperations::compareUnsigned);
+        if (index < 0)
+            return null;
+        if (changedRows[index] == null)
+            changedRows[index] = new ChangedRow();
+        return changedRows[index];
+    }
+
+    private void startChangedRow(Clustering<?> clustering, ChangedRow row, @Nullable LivenessInfo existing, LivenessInfo updated)
+    {
+        if (existing == null && !row.existingDeletion.isLive())
+            existing = LivenessInfo.EMPTY;
+        row.isInsert = existing == null;
+        indexer.startRow(clustering, existing, row.existingDeletion, updated, row.updatedDeletion);
+    }
+
+    private void finishMergedRow()
+    {
+        if (mergedRow != null)
+            mergedRow.reportUpTo(null);
+        mergedRow = null;
+    }
+
+    @Override
     public TrieTombstoneMarker mergeMarkers(@Nullable TrieTombstoneMarker existing, TrieTombstoneMarker update)
     {
         TrieTombstoneMarker merged = super.mergeMarkers(existing, update);
@@ -92,7 +175,8 @@ public final class TriePartitionUpdaterLegacyIndex extends TriePartitionUpdater
             return null; // Note: Row markers always survive deletions and this path will never be reached for them.
 
         if (merged.hasLevelMarker(TrieTombstoneMarker.LevelMarker.ROW))
-            processRowDeletionUpdate(existing != null ? existing.applicableToPointForward() : null, merged.applicableToPointForward());
+            processRowDeletionUpdate(existing != null ? existing.applicableToPointForward() : null,
+                                     merged.applicableToPointForward());
         else if (update.isBoundary())
         {
             // Report the incoming deletion as given, including the complex deletion passed to onComplexColumnDeletion.
@@ -104,20 +188,33 @@ public final class TriePartitionUpdaterLegacyIndex extends TriePartitionUpdater
         return merged;
     }
 
-    private void processRowDeletionUpdate(DeletionTime existing, DeletionTime updated)
+    private void processRowDeletionUpdate(TrieTombstoneMarker.Covering existing, TrieTombstoneMarker.Covering updated)
     {
-        Clustering<?> clustering = metadata.comparator.clusteringFromByteComparable(
-            ByteArrayAccessor.instance,
-            byteComparableForCurrentDeletionBranchKey());
-
-        Row.Deletion updatedDeletion = updated != null ? Row.Deletion.regular(updated) : Row.Deletion.LIVE;
-        if (existing == null)
-            indexer.startRow(clustering, null, null, LivenessInfo.EMPTY, updatedDeletion);
+        byte[] path = mutator.getDeletionBranchKeyBytes();
+        Clustering<?> clustering = clusteringFromPath(path);
+        deletedRow = changedRow(path);
+        if (deletedRow != null)
+        {
+            deletedRow.setDeletions(rowDeletion(existing), rowDeletion(updated));
+        }
         else
-            indexer.startRow(clustering, LivenessInfo.EMPTY, Row.Deletion.regular(existing), LivenessInfo.EMPTY, updatedDeletion);
+        {
+            Row.Deletion updatedDeletion = updated != null ? Row.Deletion.regular(updated) : Row.Deletion.LIVE;
+            if (existing == null)
+                indexer.startRow(clustering, null, null, LivenessInfo.EMPTY, updatedDeletion);
+            else
+                indexer.startRow(clustering, LivenessInfo.EMPTY, Row.Deletion.regular(existing), LivenessInfo.EMPTY, updatedDeletion);
+        }
 
         currentRowDepth = mutator.getDeletionBranchDepth();
         currentColumns = metadata.regularAndStaticColumns().columns(clustering == Clustering.STATIC_CLUSTERING);
+    }
+
+    /// The deletion as that of a row. Range and partition deletions aren't, they are reported on their own.
+    private static Row.Deletion rowDeletion(@Nullable TrieTombstoneMarker.Covering deletion)
+    {
+        return deletion != null && deletion.deletionKind() == TrieTombstoneMarker.Kind.ROW ? Row.Deletion.regular(deletion)
+                                                                                         : Row.Deletion.LIVE;
     }
 
     private void processMarkerBoundary(TrieTombstoneMarker update)
@@ -133,7 +230,10 @@ public final class TriePartitionUpdaterLegacyIndex extends TriePartitionUpdater
         {
             byte[] cellPath = mutator.getDeletionBranchKeyBytes(currentRowDepth);
             ColumnMetadata column = TrieBackedRow.columnMetadataFromPath(cellPath, cellPath.length, currentColumns);
-            indexer.onComplexColumnDeletion(column, rightSide);
+            if (deletedRow != null)
+                deletedRow.add(new ColumnDeletion(cellPath, column, rightSide));
+            else
+                indexer.onComplexColumnDeletion(column, rightSide);
             return;
         }
         // For range tombstones, we should only report when they start and stop. This means ignoring all switches
@@ -211,7 +311,10 @@ public final class TriePartitionUpdaterLegacyIndex extends TriePartitionUpdater
         byte[] cellPath = mutator.getCurrentKeyBytes(currentRowDepth);
         Cell<?> existingAsCell = TrieBackedRow.cellFromCellData(existingContent, cellPath, cellPath.length, currentColumns);
         assert mergedCellData == null;
-        indexer.onCellUpdate(existingAsCell, null);
+        if (deletedRow != null)
+            deletedRow.add(new RemovedCell(cellPath, existingAsCell));
+        else
+            indexer.onCellUpdate(existingAsCell, null);
         return mergedCellData;
     }
 
@@ -219,13 +322,21 @@ public final class TriePartitionUpdaterLegacyIndex extends TriePartitionUpdater
     {
         DeletionTime deletion = marker.applicableToPointForward();
         LivenessInfo mergedInfo = deletion != null ? super.applyRowDeletion(existing, deletion) : existing;
-        Clustering<?> clustering = clusteringForCurrentKey();
+        byte[] path = mutator.getCurrentKeyBytes(currentPartitionDepth);
+        Clustering<?> clustering = clusteringFromPath(path);
         // Note: Earlier memtable implementations do not apply range or partition deletions to rows.
         // To emulate this behaviour, we don't set the incoming deletion time to the row, resulting
         // in empty row for indexing, which is filtered out by the indexer.
-        indexer.startRow(clustering, existing, Row.Deletion.LIVE, mergedInfo,
-                         marker.leftDeletion() != marker.rightDeletion() ? Row.Deletion.regular(deletion)
-                                                                         : Row.Deletion.LIVE);
+        Row.Deletion updatedDeletion = marker.leftDeletion() != marker.rightDeletion() ? Row.Deletion.regular(deletion)
+                                                                                      : Row.Deletion.LIVE;
+        deletedRow = changedRow(path);
+        if (deletedRow != null)
+        {
+            deletedRow.existingLiveness = existing;
+            deletedRow.updatedDeletion = updatedDeletion;
+        }
+        else
+            indexer.startRow(clustering, existing, Row.Deletion.LIVE, mergedInfo, updatedDeletion);
 
         currentRowDepth = mutator.currentDepth();
         currentColumns = metadata.regularAndStaticColumns().columns(clustering == Clustering.STATIC_CLUSTERING);
@@ -249,9 +360,16 @@ public final class TriePartitionUpdaterLegacyIndex extends TriePartitionUpdater
     @Override
     LivenessInfo applyIncomingRowMarker(@Nullable LivenessInfo existing, LivenessInfo insert)
     {
-        Clustering<?> clustering = clusteringForCurrentKey();
+        byte[] path = mutator.getCurrentKeyBytes(currentPartitionDepth);
+        Clustering<?> clustering = clusteringFromPath(path);
         LivenessInfo mergedInfo = super.applyIncomingRowMarker(existing, insert);
-        indexer.startRow(clustering, existing, Row.Deletion.LIVE, mergedInfo, Row.Deletion.LIVE);
+        finishMergedRow();
+        if (updatedRows != null)
+            mergedRow = changedRows[Collections.binarySearch(updatedRows, path, FastByteOperations::compareUnsigned)];
+        if (mergedRow == null)
+            indexer.startRow(clustering, existing, Row.Deletion.LIVE, mergedInfo, Row.Deletion.LIVE);
+        else
+            startChangedRow(clustering, mergedRow, mergedRow.existingLiveness != null ? mergedRow.existingLiveness : existing, mergedInfo);
         currentRowDepth = mutator.currentDepth();
         currentColumns = metadata.regularAndStaticColumns().columns(clustering == Clustering.STATIC_CLUSTERING);
         return mergedInfo;
@@ -275,6 +393,12 @@ public final class TriePartitionUpdaterLegacyIndex extends TriePartitionUpdater
             assert existing != null;
             existingAsCell = TrieBackedRow.cellFromCellData(existing, cellPath, cellPath.length, currentColumns);
         }
+        if (mergedRow != null)
+        {
+            Cell<?> removed = mergedRow.reportUpTo(cellPath);
+            if (existingAsCell == null)
+                existingAsCell = removed;
+        }
         indexer.onCellUpdate(existingAsCell, mergedAsCell);
 
         return mergedCellData;
@@ -286,11 +410,129 @@ public final class TriePartitionUpdaterLegacyIndex extends TriePartitionUpdater
                                          mutator.getDeletionBranchKeyBytes());
     }
 
-    private Clustering<?> clusteringForCurrentKey()
+    /// @param path the path of a row in its partition
+    private Clustering<?> clusteringFromPath(byte[] path)
     {
-        return metadata.comparator.clusteringFromByteComparable(
-            ByteArrayAccessor.instance,
-            ByteComparable.preencoded(mutator.byteComparableVersion(),
-                                      mutator.getCurrentKeyBytes(currentPartitionDepth)));
+        return metadata.comparator.clusteringFromByteComparable(ByteArrayAccessor.instance,
+                                                                ByteComparable.preencoded(mutator.byteComparableVersion(), path));
+    }
+
+    /// Collects the paths of the rows of an update in their partition.
+    private static final class RowPaths extends TrieEntriesWalker<Object, List<byte[]>>
+    {
+        private final int partitionDepth;
+        private final List<byte[]> paths = new ArrayList<>(1);
+
+        private RowPaths(int partitionDepth)
+        {
+            this.partitionDepth = partitionDepth;
+        }
+
+        @Override
+        protected void content(Object content, byte[] bytes, int byteLength)
+        {
+            paths.add(Arrays.copyOfRange(bytes, partitionDepth, byteLength));
+        }
+
+        @Override
+        public List<byte[]> complete()
+        {
+            return paths;
+        }
+    }
+
+    /// The changes that the deletions of an update make to a row.
+    private final class ChangedRow
+    {
+        /// The liveness of the row before the update, or null if it had no data.
+        @Nullable
+        private LivenessInfo existingLiveness;
+        private Row.Deletion existingDeletion = Row.Deletion.LIVE;
+        private Row.Deletion updatedDeletion = Row.Deletion.LIVE;
+        private boolean isInsert;
+        /// In the order of their paths, as the trie is walked in this order.
+        private List<ColumnDeletion> columnDeletions = Collections.emptyList();
+        private List<RemovedCell> removedCells = Collections.emptyList();
+        private int reportedDeletions;
+        private int reportedCells;
+
+        /// Called for the marker that opens the row, and for that which closes it, which has no deletions.
+        private void setDeletions(Row.Deletion existing, Row.Deletion updated)
+        {
+            if (!existing.isLive())
+                existingDeletion = existing;
+            if (!updated.isLive())
+                updatedDeletion = updated;
+        }
+
+        private void add(ColumnDeletion deletion)
+        {
+            if (columnDeletions.isEmpty())
+                columnDeletions = new ArrayList<>(1);
+            columnDeletions.add(deletion);
+        }
+
+        private void add(RemovedCell cell)
+        {
+            if (removedCells.isEmpty())
+                removedCells = new ArrayList<>();
+            removedCells.add(cell);
+        }
+
+        /// Reports the column deletions and the removed cells that come before the given path, or all if it is null.
+        ///
+        /// @return the removed cell with the given path, or null if there is none
+        @Nullable
+        private Cell<?> reportUpTo(@Nullable byte[] path)
+        {
+            for (; reportedDeletions < columnDeletions.size(); reportedDeletions++)
+            {
+                ColumnDeletion deletion = columnDeletions.get(reportedDeletions);
+                if (path != null && FastByteOperations.compareUnsigned(deletion.path, path) > 0)
+                    break;
+                // The removed cells of an existing row tell what the deletion did
+                if (isInsert)
+                    indexer.onComplexColumnDeletion(deletion.column, deletion.deletion);
+            }
+
+            while (reportedCells < removedCells.size())
+            {
+                RemovedCell removed = removedCells.get(reportedCells);
+                int cmp = path == null ? -1 : FastByteOperations.compareUnsigned(removed.path, path);
+                if (cmp > 0)
+                    break;
+                reportedCells++;
+                if (cmp == 0)
+                    return removed.cell;
+                indexer.onCellUpdate(removed.cell, null);
+            }
+            return null;
+        }
+    }
+
+    private static final class ColumnDeletion
+    {
+        private final byte[] path;
+        private final ColumnMetadata column;
+        private final DeletionTime deletion;
+
+        private ColumnDeletion(byte[] path, ColumnMetadata column, DeletionTime deletion)
+        {
+            this.path = path;
+            this.column = column;
+            this.deletion = deletion;
+        }
+    }
+
+    private static final class RemovedCell
+    {
+        private final byte[] path;
+        private final Cell<?> cell;
+
+        private RemovedCell(byte[] path, Cell<?> cell)
+        {
+            this.path = path;
+            this.cell = cell;
+        }
     }
 }
