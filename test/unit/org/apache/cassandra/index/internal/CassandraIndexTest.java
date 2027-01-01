@@ -496,6 +496,51 @@ public class CassandraIndexTest extends CQLTester
     }
 
     @Test
+    public void testClusteringIndexFindsRowsThatOutliveTheirInsert() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int, c int, a int, b int, PRIMARY KEY (k, c))");
+        createIndex("CREATE INDEX ON %s (c) USING 'legacy_local_table'");
+
+        execute("INSERT INTO %s (k, c, a) VALUES (0, 1, 1) USING TTL 1");
+        execute("UPDATE %s SET b = 1 WHERE k = 0 AND c = 1");
+        execute("INSERT INTO %s (k, c, a) VALUES (1, 1, 1) USING TTL 1");
+        execute("UPDATE %s USING TTL 1000 SET b = 1 WHERE k = 1 AND c = 1");
+        execute("INSERT INTO %s (k, c, a, b) VALUES (2, 1, 1, 1) USING TTL 1");
+
+        TimeUnit.SECONDS.sleep(3);
+
+        assertRowsIgnoringOrder(execute("SELECT * FROM %s WHERE c = 1"),
+                                row(0, 1, null, 1),
+                                row(1, 1, null, 1));
+    }
+
+    @Test
+    public void testIndexOnPartitionKeyWithStaticRowWrittenAgain() throws Throwable
+    {
+        createTable("CREATE TABLE %s (pk1 int, pk2 int, c int, s int static, v int, PRIMARY KEY ((pk1, pk2), c))");
+        createIndex("CREATE INDEX ON %s (pk2) USING 'legacy_local_table'");
+
+        execute("DELETE s FROM %s WHERE pk1 = 0 AND pk2 = 1");
+        execute("INSERT INTO %s (pk1, pk2, s) VALUES (0, 1, 9)");
+
+        assertRows(execute("SELECT * FROM %s WHERE pk2 = 1"), row(0, 1, null, 9, null));
+    }
+
+    @Test
+    public void testIndexOnMapKeysWithEqualTimestamps() throws Throwable
+    {
+        createTable("CREATE TABLE %s (k int PRIMARY KEY, m map<text, text>)");
+        createIndex("CREATE INDEX ON %s (keys(m)) USING 'legacy_local_table'");
+
+        execute("UPDATE %s USING TIMESTAMP 100 SET m['x'] = 'v0', m['y'] = 'v0' WHERE k = 0");
+        execute("UPDATE %s USING TIMESTAMP 100 SET m['x'] = 'v2' WHERE k = 0");
+        execute("DELETE m['y'] FROM %s USING TIMESTAMP 100 WHERE k = 0");
+
+        assertRows(execute("SELECT k FROM %s WHERE m CONTAINS KEY 'x'"), row(0));
+        assertEmpty(execute("SELECT k FROM %s WHERE m CONTAINS KEY 'y'"));
+    }
+
+    @Test
     public void updateTTLOnIndexedClusteringValue() throws Throwable
     {
         Util.assumeLegacySecondaryIndex();

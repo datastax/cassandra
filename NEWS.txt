@@ -118,6 +118,12 @@ Upgrading
       every node ran 5.0, although the nodes still in HCD_1 or CASSANDRA_4 stored such expirations in formats that read
       them back as invalid, expiring on 2106-02-07. Clients such as CQLSSTableWriter and the offline tools run as in
       NONE in every mode and accept them.
+    - Queries by a legacy secondary index no longer miss rows in these cases: an index on a partition key or clustering
+      column, once the TTL of a row's INSERT had passed, although a later write without a TTL or with a longer one kept
+      the row; an index on a partition key column, for a partition without rows whose static columns were deleted and
+      written again before a flush; an index on the keys of a map, for a key whose value was replaced at the same
+      timestamp. An index that misses such rows already needs to be dropped and created again. nodetool rebuild_index
+      is only enough for the partitions without rows, as it keeps the wrong entries of the other two cases.
 
 5.0.7
 ======
