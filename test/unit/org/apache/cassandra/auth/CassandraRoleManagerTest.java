@@ -255,7 +255,7 @@ public class CassandraRoleManagerTest
     {
         try
         {
-            CassandraRoleManager.updatePasswordUpdateMinInterval(100);
+            CassandraRoleManager.updatePasswordUpdateMinInterval(60_000);
 
             IRoleManager roleManager = new LocalCassandraRoleManager();
             roleManager.setup();
@@ -263,14 +263,11 @@ public class CassandraRoleManagerTest
             RoleResource role1 = RoleResource.role("test_role_1");
             RoleResource role2 = RoleResource.role("test_role_2");
 
-            RoleOptions options1 = getLoginRoleOptions("password1");
-            roleManager.createRole(AuthenticatedUser.ANONYMOUS_USER, role1, options1);
-
-            RoleOptions options2 = getLoginRoleOptions("password2");
-            roleManager.createRole(AuthenticatedUser.ANONYMOUS_USER, role2, options2);
-
-            // Wait for the rate limit interval to pass
-            Thread.sleep(150);
+            RoleOptions options = new RoleOptions();
+            options.setOption(IRoleManager.Option.SUPERUSER, false);
+            options.setOption(IRoleManager.Option.LOGIN, true);
+            roleManager.createRole(AuthenticatedUser.ANONYMOUS_USER, role1, options);
+            roleManager.createRole(AuthenticatedUser.ANONYMOUS_USER, role2, options);
 
             RoleOptions newOptions1 = getLoginRoleOptions("new_password1");
             roleManager.alterRole(AuthenticatedUser.ANONYMOUS_USER, role1, newOptions1);
@@ -283,7 +280,7 @@ public class CassandraRoleManagerTest
             }
             catch (OverloadedException e)
             {
-                assertEquals("Password for role test_role_1 can only be changed every 100ms.", e.getMessage());
+                assertEquals("Password for role test_role_1 can only be changed every 60000ms.", e.getMessage());
             }
 
             RoleOptions newOptions2 = getLoginRoleOptions("new_password2");
