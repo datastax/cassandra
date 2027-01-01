@@ -122,6 +122,9 @@ public class CassandraOnHeapGraph<T> implements Accountable
     /** minimum number of rows to perform PQ codebook generation */
     public static final int MIN_PQ_ROWS = 1024;
 
+    /** How many nodes a graph has before others are added to it at the same time. */
+    private static final int NODES_ADDED_ONE_BY_ONE = 32;
+
     private static final Logger logger = LoggerFactory.getLogger(CassandraOnHeapGraph.class);
     private static final VectorTypeSupport vts = VectorizationProvider.getInstance().getVectorTypeSupport();
 
@@ -145,6 +148,8 @@ public class CassandraOnHeapGraph<T> implements Accountable
     private final DenseIntMap<VectorPostings<T>> postingsByOrdinal;
     private final NonBlockingHashMap<T, VectorFloat<?>> vectorsByKey;
     private final AtomicInteger nextOrdinal = new AtomicInteger();
+    private final Object firstNodesLock = new Object();
+    private volatile int firstNodes;
     private final VectorSourceModel sourceModel;
     private final InvalidVectorBehavior invalidVectorBehavior;
     private final IntHashSet deletedOrdinals;
@@ -372,7 +377,7 @@ public class CassandraOnHeapGraph<T> implements Accountable
                 bytesUsed += postings.ramBytesUsed();
                 var success = postingsByOrdinal.compareAndPut(ordinal, null, postings);
                 assert success : "postingsByOrdinal already contains an entry for ordinal " + ordinal;
-                bytesUsed += builder.addGraphNode(ordinal, vector);
+                bytesUsed += addGraphNode(ordinal, vector);
 
                 // If necessary, check if the vector is unit length.
                 if (!sourceModel.hasKnownUnitLengthVectors() && allVectorsAreUnitLength)
@@ -393,6 +398,24 @@ public class CassandraOnHeapGraph<T> implements Accountable
         }
 
         return bytesUsed;
+    }
+
+    /**
+     * Concurrent inserts can each drop a link that another one counts on, and no search finds a node without links to it
+     * until the graph is flushed. That happens while the graph has only a few nodes, so the first ones are added one by one.
+     * It can still happen later, but hardly ever, to concurrent inserts of vectors that are far from all others.
+     */
+    private long addGraphNode(int ordinal, VectorFloat<?> vector)
+    {
+        if (firstNodes >= NODES_ADDED_ONE_BY_ONE)
+            return builder.addGraphNode(ordinal, vector);
+
+        synchronized (firstNodesLock)
+        {
+            long bytesUsed = builder.addGraphNode(ordinal, vector);
+            firstNodes++;
+            return bytesUsed;
+        }
     }
 
     public Collection<T> keysFromOrdinal(int node)
